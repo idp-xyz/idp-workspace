@@ -117,6 +117,7 @@ func (f *fakeCMI) serve(w http.ResponseWriter, r *http.Request) {
  {"name":"hr","displayName":"HR","scope":{"kind":"organization"},"source":"hr","status":"active","canWrite":false,"canManage":false},
  {"name":"all","displayName":"All staff\u202e","scope":{"kind":"tenant"},"source":"all-staff","status":"archived","canWrite":false,"canManage":true},
  {"name":"personal-bob-1a2b3c","displayName":"Bob's own","scope":{"kind":"subject"},"source":"member-notes","status":"active","canWrite":true,"canManage":false},
+ {"name":"odd-status","displayName":"neither active nor archived","scope":{"kind":"team"},"source":"x","status":"deleted","canWrite":true,"canManage":true},
  {"name":"Bad Name!","displayName":"not a base name","scope":{"kind":"team"},"source":"x","status":"active","canWrite":true,"canManage":true}]}`)
 	case r.Method == "GET" && path == "/v1/knowledge/documents":
 		_, _ = io.WriteString(w, `{"documents":[{"documentId":"d1","title":"Rates","uri":"kb://me/rates.pdf","status":"active","version":1}]}`)

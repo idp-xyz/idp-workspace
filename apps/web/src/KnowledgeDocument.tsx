@@ -170,7 +170,7 @@ export function KnowledgeDocument({ api, documentId, where, locator, notify, onB
         </nav>
         <section aria-label="正文">
           {direct && <p className="muted">引用的位置：{describeLocator(direct)}（大纲里没有这一项，已直接读取）</p>}
-          {wanted && !place && !direct && locKey === 'null' && outline !== null && <p className="muted">引用的位置：{wanted}，大纲里没有对应的一项。</p>}
+          {wanted && !place && !direct && outline !== null && <p className="muted">引用的位置：{wanted}，大纲里没有对应的一项。</p>}
           {place && <h3>当前位置：{labelOf(place)}</h3>}
           {readError && <p className="error" role="alert">{readError}</p>}
           {(place || direct) && passages === null && !readError && <p className="muted">读取中…</p>}

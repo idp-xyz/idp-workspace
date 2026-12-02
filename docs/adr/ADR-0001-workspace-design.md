@@ -716,3 +716,77 @@ Go（`internal/api/knowledge_test.go`，`go test ./internal/api -run Knowledge`�
 - 文档页没有地址、刷新回收件箱；文档页没有搜索与文内查找（`context/find`）。
 - 管理页没有批量操作，没有"复核到期挡在包外"（约定明说不在这一期）。
 - 没有在真实浏览器里看样式；颜色用壳的主题变量。
+
+## 30. D36：管理页用 CMI 给的 `canManage`/`canWrite`；"打开"按结构化位置 `locator`；`duplicate` 状态与导入条目的错误（2026-12-02 决策人委托维护方决定，接 D35）
+
+依据：CMI `kb5`（760afc7，契约 `idp.telos.cmi` 1.8.0）的成员路由 `GET /v1/knowledge/bases`；idp-host `loc`（a82fc3b，契约 `idp.telos.host` **1.14.0**，D101）给每个 `knowledgeSources` 条目加的可选 `locator`；`kb5-api.md` 里 CMI 一侧的补充说明与我方的补充说明。**决策人委托维护方决定**，下面是维护方的决定。契约 `idp.telos.workspace` 仍是 1.6.0（这一版还没发布，只做新增）。**没有新的迁移**：迁移 0008 的 `knowledge_sources jsonb` 本来就能装 `locator`（要装的只是 JSON，上限 1 MiB 那条检查在下面 D36-3 里照顾到了）。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D36-1 | **管理页的库来自 CMI 的成员路由，Workspace 不再自己筛**：`GET /v1/knowledge/bases` 转 CMI 的 `GET /v1/knowledge/bases`（成员本人的令牌），`canManage`、`canWrite`、`status` 原样交给页面（显示名清理成纯文字；名字不合形状、状态不是 `active`/`archived` 的一项不收；标志不是布尔值就是 502，不猜）。以前的"按 `managers` 名单与角色筛、管理员全算"整个拿掉。壳在 `me.knowledge` 为真时取一次：**只有存在 `canManage` 的库才显示"知识库管理"**，页面的库选择只列 `canManage` 的库，**只有选中的库 `canWrite` 才给上传**（归档的库：看得到文档与报错，说"现在不能上传"）；个人库在列表里（`scope` 为 `subject`，`canManage` 恒假），只是不在管理页。契约 `KnowledgeBase` 多了 `status`、`canWrite`、`canManage` | 标志在 CMI 里用 SQL 按写的规则算，Workspace 再算一遍就是第二套规则，迟早不一致 |
+| D36-2 | **Workspace 服务器自己并不拒绝非管理者的管理动作，只靠 CMI**：所有 `/v1/knowledge/…` 路由只要求 `ws-member`（管理员角色也过，与全站一样），没有"是不是这个库的管理者"的检查；上传、建版本、导入、重新处理、撤回、处理报错是否被接受都由 CMI 判定，它的 403/404 原样（经 `systemProblem`，不含地址）到页面。页面隐藏"知识库管理"与上传只是方便，不是防护。有一个用例专门证明：对六条会写的路由，CMI 回 403，页面收到 403 `FORBIDDEN`（`…IsRefusedByIdpCMIAndTheRefusalReachesThePage`）。Workspace 自己的管理员角色（`ws-admin`）也**不**等于知识库的管理权（测试：只有 `ws-admin` 而 CMI 说 `canManage` 全假的成员看不到"知识库管理"） | CMI 是判定者；Workspace 不装作是 |
+| D36-3 | **契约 1.14.0 的 `locator` 读入、校验、保存**：钉住的 HOST 契约换成 1.14.0（`tests/contracts/idp.telos.host/1.14.0/`，与 idp-host `api/contracts`（a82fc3b）逐字节相同，已用 `cmp` 核对；1.13.0 的副本用 `git rm` 去掉）。`ParseKnowledgeSources` 读每个来源的 `locator`：必须是对象、只有契约里的六个字段、类型与界限同 HOST（最多 16 个标题，标题、工作表、表名 1 到 500 字节，页与幻灯片 1 到 2^30，范围形如 `A12:F40`）、至少一个字段、**字符串里没有 NUL**（jsonb 存不了）、写成 JSON **不超过 2048 字节**（一个事项最多存 100 个来源在一列里、列上限 1 MiB；契约允许的 16×500 字节远大于任何真实的位置，超过的不存）。**不合格的 `locator` 只是不存，来源留着**（页面退回 `where`）。字符串**原样保存、不清理**（清理过的标题不再等于 CMI 大纲里的那个，对不上），只当文本显示。存储层（`KnowledgeSource.Valid`）再检查一遍。钉住测试加了一个：Workspace 读的每个 `KnowledgeSource` 与 `SourceLocator` 字段都在 1.14.0 里，契约自己的示例（含 `locator`）经读入全部保留。契约 `KnowledgeSource` 多可选的 `locator`，新定义 `SourceLocator` | 不比 HOST 更严也不更松，只多一条对本列的保护 |
+| D36-4 | **前端读 `locator` 的两条路一样**：对话页的实时事件与重建历史（`readEvidence`）、收件箱（后端存的）都用 `readLocator`（`locator.ts`，纯函数）：形状不对就没有这个字段，来源留着。`RunSources` 的 `knowledge.open(documentId, where?, locator?)`，有合格的 `locator` 才传第三个参数。壳把它记在文档页的状态里 | D34-2：一个坏的事件不能让页面崩溃 |
+| D36-5 | **"打开"的三条路**：(a) 来源有 `locator`：文档页取大纲，找**与它相同**的一项（字段与取值相同、类型严格、标题路径顺序相同、键的顺序无关：`sameLocator`），找到就打开并读那一项自己的 `locator`；(b) 大纲里没有这一项：用这个 `locator` **直接**读（`POST …/read`），页面写"引用的位置：<清理过的位置描述>（大纲里没有这一项，已直接读取）"；读失败就说原因，大纲照常可用；(c) 老的运行没有 `locator`：与 D35-12 一样按 `where` 找 `label` 相同的一项，找不到才写"大纲里没有对应的一项"（这句话只用于没有 `locator` 的来源）。**"报错"仍带 `where`**；从文档页报错时位置默认是当前打开的那一处（标签，或直接读时的位置描述）。位置描述 `describeLocator` 把标题路径写成"A › B · 第 3 页"、"第 N 张幻灯片"、"工作表 S · A12:F40"、"表 T"，每个字符串去掉控制与双向字符、整行至多 300 字符。大纲里 `locator` 不合格的项不列（读不了）。CMI 的 `label`（`A › B · Page 3`、`Slide N`、`Sheet!Range`、`Table X`）不保证与 HOST 的 `where` 同写法，所以不再靠它对 | 一个结构化位置比两边各写一行字可靠 |
+| D36-6 | **`duplicate` 状态**（别名占位的那一版，没有文本、没有原件）：列表显示"重复（只入一份）"，没有"重新处理"，文档页说明它是别名、不取大纲、没有下载；"撤回"之前问的是"删除别名“…”？这只是去掉这个重复的路径，原来的那份文档不受影响"，成功后说"已删除别名" | CMI：撤回它就是删除这个别名 |
+| D36-7 | **导入条目的 `error`**（`<代码>: 说明` 或 `internal error`）显示成"失败：说明（代码）"、"失败：内部错误"，说明清理成纯文本（`importError`） | 成员读说明，代码留给报问题 |
+| D36-8 | **取舍**：来源的 `locator` 超过 2048 字节时不存（退回 `where`）；"打开"不在文档页里高亮读出的那一处在原文里的位置（只显示那一处的文字）；直接读用的是同一个预算（6000 个 token），长章节可能只读到前面；管理页仍不显示"复核到期挡在包外"（约定不在这一期） | |
+
+**写测试的顺序与红**：测试先于实现，先在当时的代码上跑出红。Go：`TestHostContractPin`、`TestHostContractPinKnowledgeLocator`（1.14.0 的副本还不存在）、`TestContractFieldsMatchGo`（`KnowledgeSource` 的字段对不上），`TestAKnowledgeSourceKeepsItsLocator…`、`TestALocatorThatIsNotOneIsLeftOut…`、`TestTheStoreRefusesALocator…`（读入与校验还没有），`TestKnowledgeCallsCarryTheMembersOwnToken`（假 CMI 换成成员路由后 404）、`TestKnowledgeBasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags`、`TestKnowledgeBasesWhenIdpCMIAnswersSomethingElse`；`…RefusedByIdpCMIAndTheRefusalReachesThePage` 一开始就是绿的（它记下的是 Workspace 本来就这样做）。前端 19 个红：`knowledge.test.ts` 里三个 `locators` 用例、`events.test.ts` 两个、`KnowledgeCitations.test.tsx` 的 locator 两个与三个"壳"用例（`canManage` 门控）、`KnowledgeDocument.test.tsx` 的四个 locator 用例与 duplicate、`MyKnowledge.test.tsx` 的两个管理页门控与 duplicate、`KnowledgeUpload.test.tsx` 的导入错误形状。**集成**（真实 PostgreSQL，一个容器、用完删掉）：`TestWorkspaceEndToEnd/run-sources` 里加了带 `locator` 的知识来源与一个 `locator` 不合格的来源，把读入拿掉时红（`the locators: …` 没有 `locator`），恢复后绿；存储层没有改（`locator` 随 JSON 进同一列）。
+
+**拿掉一个控制、看测试失败**（每一项在实现里拿掉一次，跑相关测试，记下失败的测试，恢复；2026-12-02 自己跑过，Go 17 项、前端 24 项，共 41 项，最终每一项都至少被一个用例抓住）。**第一遍有 4 项没被抓住**：页与幻灯片的范围（读入与 `Valid` 各有一道，实验改成两道一起拿掉才算）、2048 字节（实验写法有编译错误，改了）、大纲里 `locator` 不合格的项不列（补了测试）、"大纲里没有对应的一项"只用于没有 `locator` 的来源（那一个条件与 `!direct` 重复，代码里删掉了，没有留着一个测不出来的条件）。
+
+Go（`internal/api/knowledge_test.go`、`internal/workspace/sources_test.go`、`contract_test.go`、`internal/dispatch/host_contract_test.go`）
+
+| 控制 | 抓住它的用例（失败数：前两个） |
+|---|---|
+| bases: the member route of idp-cmi, not the administrators' | 2：BasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags；CallsCarryTheMembersOwnToken |
+| bases: canManage is idp-cmi's, the workspace adds no rule (a CMI administrator role) | 1：BasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags |
+| bases: canWrite is its own flag | 1：BasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags |
+| bases: an entry that is not a base name is left out | 1：BasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags |
+| bases: an entry with a status that is not one is left out | 1：BasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags |
+| bases: the display name is cleaned | 1：BasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags |
+| bases: an answer of another shape is not guessed at | 1：BasesWhenIdpCMIAnswersSomethingElse |
+| locator: it is read from the host event | 3：AKnowledgeSourceKeepsItsLocatorAsTheHostGaveIt；ALocatorThatIsNotOneIsLeftOutAndTheSourceStays |
+| locator: a field the contract does not have makes it not a locator | 1：ALocatorThatIsNotOneIsLeftOutAndTheSourceStays |
+| locator: page and slide are integers from 1 to 2^30 | 1：ParseKnowledge… LocatorThatIsNotOne… |
+| locator: no NUL in a string (jsonb cannot hold it) | 2：ALocatorThatIsNotOneIsLeftOutAndTheSourceStays；TheStoreRefusesALocatorThatIsNotOne |
+| locator: at most 2048 bytes | 1：ALocatorThatIsNotOneIsLeftOut… |
+| locator: at most 16 headings | 2：ALocatorThatIsNotOneIsLeftOutAndTheSourceStays；ContractAndGoAgreeOnWhatARunSourceIs |
+| locator: a range is like A12:F40 | 3：ALocatorThatIsNotOneIsLeftOutAndTheSourceStays；ContractAndGoAgreeOnWhatARunSourceIs |
+| locator: at least one field | 3：ALocatorThatIsNotOneIsLeftOutAndTheSourceStays；ContractAndGoAgreeOnWhatARunSourceIs |
+| locator: the store checks it again | 2：ContractAndGoAgreeOnWhatARunSourceIs；TheStoreRefusesALocatorThatIsNotOne |
+| locator: a heading must be text of 1 to 500 bytes | 2：ALocatorThatIsNotOneIsLeftOutAndTheSourceStays；ContractAndGoAgreeOnWhatARunSourceIs |
+
+前端（`apps/web/test/…`）
+
+| 控制 | 抓住它的用例（失败数：前两个，名字缩略） |
+|---|---|
+| a locator is read only when it is one: no unknown field | 2：locators (D36) > reads a locator only when it is one, and keeps its strings；the locator of a knowledge source (idp.telos.host 1.14.0, D36) > leaves the |
+| a locator: page and slide are integers | 1：the locator of a knowledge source (idp.telos.host 1.14.0, D36) > leaves the |
+| a locator: a range is like A12:F40 | 2：locators (D36) > reads a locator only when it is one, and keeps its strings；the locator of a knowledge source (idp.telos.host 1.14.0, D36) > leaves the |
+| a locator: at most 16 headings | 2：locators (D36) > reads a locator only when it is one, and keeps its strings；the locator of a knowledge source (idp.telos.host 1.14.0, D36) > leaves the |
+| two locators are the same when the heading path has the same order | 1：locators (D36) > compares two locators by what they say, not by the order o |
+| two locators are the same whatever the order of their keys | 2：KnowledgeDocument opened at a locator (D36) > finds a sheet or a slide the ；locators (D36) > compares two locators by what they say, not by the order o |
+| two locators are the same only with the same fields | 1：locators (D36) > compares two locators by what they say, not by the order o |
+| a place is described cleaned | 2：KnowledgeDocument opened at a locator (D36) > reads the locator itself when；locators (D36) > says a place in plain words, cleaned: control and bidirect |
+| a place is described cut short | 1：locators (D36) > says a place in plain words, cleaned: control and bidirect |
+| the live event and the history keep the locator | 2：the locator of a knowledge source (idp.telos.host 1.14.0, D36) > has none f；the locator of a knowledge source (idp.telos.host 1.14.0, D36) > keeps a lo |
+| "打开" passes the locator only when it is one | 1：the locator of a citation (D36) > opens by `where` alone for a source of an |
+| "打开" carries the locator | 3：the locator of a citation (D36) > hands the structured place to "打开" togeth；the locator of a citation (D36) > opens at the place the locator names even |
+| the shell hands the locator to the document page | 1：the shell > opens a citation at its locator through the whole shell: the in |
+| the document page opens the outline entry with the same locator | 2：KnowledgeDocument opened at a locator (D36) > finds a sheet or a slide the ；KnowledgeDocument opened at a locator (D36) > opens the outline entry whose |
+| the document page reads the locator itself when the outline has none like it | 2：KnowledgeDocument opened at a locator (D36) > reads the locator itself when；KnowledgeDocument opened at a locator (D36) > tells a direct read that fail |
+| an outline entry that has no locator is not an entry | 1：KnowledgeDocument opened at a locator > lists only the outline entries it c |
+| a duplicate is said to be an alias placeholder | 1：KnowledgeDocument > says a duplicate is an alias placeholder: no original t |
+| revoking a duplicate says it is the alias that goes | 1：a document of status duplicate (an alias placeholder) > is shown as an alia |
+| the managers page works on the bases that can be managed | 2：KnowledgeAdmin > is told "no base to manage" when the member can manage non；KnowledgeAdmin > lists the bases the member can manage and no other, and of |
+| an upload is offered only where the base can take one | 1：KnowledgeAdmin > lists the bases the member can manage and no other, and of |
+| "知识库管理" only with a base the member can manage | 2：the shell > offers "我的知识库" to a member and "知识库管理" only to a manager of som；the shell > offers "知识库管理" for a base the member can manage and for no othe |
+| an import entry "internal error" is told | 2：: message" or "internal error", as text 15ms；KnowledgeUpload > shows the error of an import entry as idp-cmi writes it,  |
+| an import entry code and message are told apart | 2：: message" or "internal error", as text 15ms；KnowledgeUpload > shows the error of an import entry as idp-cmi writes it,  |
+| an import entry message is cleaned | 2：: message" or "internal error", as text 15ms；KnowledgeUpload > shows the error of an import entry as idp-cmi writes it,  |
+
+**验证**：`make test`；`apps/web`：`npm run typecheck`、`npm test`（vitest 218 个）、`vite build`；Go 集成测试（一个 PostgreSQL 容器，用完已删）。没有跑真实浏览器。
+
+**平台验收要在浏览器里补查的**：一次用知识工具的运行（idp-host 1.14.0 以上，来源带 `locator`）：来源列表"打开"直接到大纲里对应的那一项，文字就是那一处；换一份已被重新转换、大纲里没有那一项的文档，"打开"仍读出那一处并说明是直接读取；一个 1.14.0 之前的运行（没有 `locator`）仍按 `where` 打开；一个只能读、不能管理的成员没有"知识库管理"，管理者有；归档的库在管理页里说"现在不能上传"；列表里的 `duplicate` 项显示为别名，撤回前问"删除别名"。

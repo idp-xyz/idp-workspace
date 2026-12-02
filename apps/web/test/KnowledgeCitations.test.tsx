@@ -191,6 +191,33 @@ describe('the shell', () => {
     expect(none.urls.filter((u) => u.startsWith('/v1/knowledge'))).toEqual([]);
   });
 
+  it('opens a citation at its locator through the whole shell: the inbox item, the document page, the outline, the read', async () => {
+    const item = { itemId: 'r1', workspaceId: 'w1', producer: 'p', externalRef: 'run:ws_1', kind: 'run', title: 'Ask — finished', ref: { system: 'host', kind: 'run', id: 'ws_1' }, priority: 'normal', actions: [], entities: [], status: 'open',
+      knowledgeSources: [{ n: 1, title: 'Handbook', documentId: 'doc_1', where: 'words HOST used', cited: true, locator: { page: 3, headings: ['总则'] } }], version: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
+    const reads: unknown[] = [];
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+      if (url === '/shell-config.json') return json({ devMode: true, version: 't' });
+      if (url === '/v1/me') return json({ subject: 's', tenant: 't', roles: ['ws-member'], knowledge: true });
+      if (url === '/v1/workspaces') return json({ workspaces: [{ workspaceId: 'w1', name: 'us-ops', displayName: 'US' }] });
+      if (url === '/v1/knowledge/bases') return json({ knowledgeBases: [] });
+      if (url === '/v1/knowledge/documents/doc_1') return json({ documentId: 'doc_1', title: 'Handbook', uri: 'kb://ops/h.pdf', status: 'active', version: 1 });
+      if (url === '/v1/knowledge/documents/doc_1/outline') return json({ outline: [{ locator: { headings: ['总则'], page: 3 }, label: '总则 · Page 3', chunkCount: 1 }] });
+      if (url === '/v1/knowledge/documents/doc_1/read') { reads.push(JSON.parse(String(init?.body))); return json({ package: { items: [{ excerpt: 'the text of that place' }] } }); }
+      if (url.endsWith('/apps')) return json({ apps: [] });
+      if (/\/inbox(\?|$)/.test(url)) return json({ items: [item] });
+      if (url.startsWith('/v1/knowledge/reports')) return json({ reports: [] });
+      return new Promise<Response>(() => {});
+    }) as unknown as typeof fetch;
+    const store = new Map<string, string>([['idp-workspace.token', 'tok']]);
+    const api = new Api(fetcher, { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) });
+    const a = render(<App api={api} />);
+    fireEvent.click(await a.findByText('打开'));
+    expect(await a.findByText('the text of that place')).toBeTruthy();
+    expect(reads).toEqual([{ locator: { headings: ['总则'], page: 3 } }]); // the outline's own locator, found by what the source's locator says, not by the words of `where`
+    expect(a.getByText('当前位置：总则 · Page 3')).toBeTruthy();
+  });
+
   it('opens the page of "我的知识库" and "知识库管理" from the navigation', async () => {
     const m = build({ knowledge: true }, [mine, { ...ops }]);
     const a = render(<App api={m.api} />);

@@ -43,6 +43,14 @@ describe('KnowledgeDocument opened at a locator (D36)', () => {
     expect((screen.getByLabelText('位置') as HTMLInputElement).value).toBe('总则 › 适用范围 · Page 3');
   });
 
+  it('lists only the outline entries it can read: one without a locator that is one is not an entry', async () => {
+    const { f } = at(undefined, undefined, { knowledgeOutline: vi.fn(async () => [...cmiOutline, { locator: null, label: 'broken entry', chunkCount: 1 }, { locator: { page: '3' }, label: 'another broken', chunkCount: 1 }]) });
+    await screen.findByText('Slide 4');
+    expect(screen.queryByText('broken entry')).toBeNull();
+    expect(screen.queryByText('another broken')).toBeNull();
+    expect(f.raw.readPlace).not.toHaveBeenCalled();
+  });
+
   it('finds a sheet or a slide the same way', async () => {
     const { f } = at({ range: 'A12:F40', sheet: 'Q3' }, undefined);
     await waitFor(() => expect(f.raw.readPlace).toHaveBeenCalledWith('d1', { sheet: 'Q3', range: 'A12:F40' }));

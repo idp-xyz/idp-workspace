@@ -103,7 +103,7 @@ paths:
       responses: {'200': {description: '{revoked: 1}'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
   /v1/knowledge/bases:
     get:
-      summary: 'The knowledge bases the caller manages (D35; contract 1.6.0 KnowledgeBaseList): what idp-cmi shows the caller, filtered to those they are a manager of (by subject or role) or, for a CMI administrator, all; personal and archived bases are not in it; display names are cleaned to plain text. Called with the caller''s own token. Every write is still decided by idp-cmi. 404 NOT_CONFIGURED without targets.cmi. ws-member'
+      summary: 'The knowledge bases the caller can see, with what idp-cmi says they may do in each (D35, D36; contract 1.6.0 KnowledgeBaseList): idp-cmi''s member route GET /v1/knowledge/bases called with the caller''s own token; canWrite and canManage are idp-cmi''s flags, passed on unchanged (the workspace applies no role rule of its own). The caller''s own personal base is in it (scope subject, canManage false); an archived base only for administrators. Display names are cleaned to plain text; an entry that is not a base is left out. The pages use the flags to choose what to offer; every write is decided by idp-cmi. 404 NOT_CONFIGURED without targets.cmi. ws-member'
       responses: {'200': {description: the list, content: {application/json: {schema: {$ref: '#/components/schemas/KnowledgeBaseList'}}}}, '404': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
   /v1/knowledge/documents:
     get:
