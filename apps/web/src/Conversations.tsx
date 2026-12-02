@@ -6,7 +6,7 @@ import { friendly, runFailure } from './errors.ts';
 import { launchable } from './Launcher.tsx';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
-import type { CiteInfo } from './Sources.tsx';
+import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
 import { applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, turnsFromMessages, withRunFiles } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, InstalledApp, MemberFile, Workspace } from './types.ts';
@@ -72,14 +72,17 @@ export interface ConversationsProps {
   open?: string | null;
   /** goes to the connected-services page for a connection (ADR-0001 D30); absent when the workspace has no connected services */
   onOpenConnection?(id: string): void;
+  /** "open" and "report" for the knowledge sources under an answer (D35); absent when the workspace has no knowledge base */
+  knowledge?: KnowledgeActions;
 }
 
 // What a tool call that needs a connection offers (idp.host/authorization.required, ADR-0001 D30): the connection's title from the
 // member's own list (the id when it is not there) and the way to the Workspace's own page for it.
 interface ConnectionPrompt { titleOf(id: string): string; open?(id: string): void }
 const ConnectionPromptContext = createContext<ConnectionPrompt>({ titleOf: (id) => id });
+const KnowledgeContext = createContext<KnowledgeActions | undefined>(undefined);
 
-export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConnection }: ConversationsProps) {
+export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConnection, knowledge }: ConversationsProps) {
   const [roles, setRoles] = useState<string[] | null | undefined>(undefined);
   const [list, setList] = useState<Conversation[]>([]);
   const [titles, setTitles] = useState<Record<string, string>>({});
@@ -349,6 +352,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   shownAgentRef.current = shownAgent;
   return (
     <ConnectionPromptContext.Provider value={prompt}>
+    <KnowledgeContext.Provider value={knowledge}>
     <div className={`chat ${sideOpen ? 'side-open' : ''}`}>
       <aside className="chat-side" aria-label="对话列表">
         <div className="chat-side-head">
@@ -398,6 +402,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           attached={attached} uploading={uploading} onAttach={attach} onDetach={(id) => setAttached((cur) => cur.filter((f) => f.id !== id))} />
       </section>
     </div>
+    </KnowledgeContext.Provider>
     </ConnectionPromptContext.Provider>
   );
 }
@@ -446,6 +451,7 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
 }
 
 function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onDownload?(ref: string, name: string): void }) {
+  const knowledgeActions = useContext(KnowledgeContext);
   const pending = pendingConfirmations(turn);
   const ev = turn.evidence;
   const cites = useMemo(() => (ev ? citeInfo(turn.runId, ev) : null), [ev, turn.runId]);
@@ -462,7 +468,7 @@ function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload }: { turn
             <button type="button" className="secondary" onClick={onRetry}>重试</button>
           </div>
         )}
-        {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} anchor={turn.runId} />}
+        {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} anchor={turn.runId} knowledge={knowledgeActions} />}
         <RunFooter turn={turn} onCancel={onCancel} />
       </div>
     </div>

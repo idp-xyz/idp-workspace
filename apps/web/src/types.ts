@@ -25,7 +25,7 @@ export interface InboxItem {
 export interface WorkContext { workspaceId: string; subject: string; entities: Entity[]; app?: string; thread?: string; itemId?: string; version: number }
 export interface Invocation { invocationId: string; app: string; action: string; target?: Target; status: 'succeeded' | 'failed'; result?: Record<string, unknown>; error?: { code: string; message: string } }
 
-export interface Me { subject: string; tenant: string; roles: string[]; memory?: boolean; connections?: boolean }
+export interface Me { subject: string; tenant: string; roles: string[]; memory?: boolean; knowledge?: boolean; connections?: boolean }
 export interface Member { subject: string; roles: string[]; addedBy: string; addedAt: string }
 export interface Release { name: string; version: string; digest: string; status: 'published' | 'revoked'; manifest: Manifest; publishedBy: string; publishedAt: string; revocation?: { by: string; at: string; reason: string } }
 export interface InstallationRow { installationId: string; app: string; version: string; config: Record<string, unknown>; revision: number; releaseStatus: 'published' | 'revoked' }
@@ -40,3 +40,23 @@ export type ConnectionStatus = 'not_required' | 'not_connected' | 'connected' | 
 export interface ConnectionAccount { status: ConnectionStatus; reason?: string; scope?: string }
 export interface Connection { id: string; title: string; status: ConnectionStatus; reason?: string; scope?: string; reviewer?: ConnectionAccount }
 export interface ConnectionResult { connection: string; status: 'connected'; returnPath: string; reviewer?: boolean }
+
+// The knowledge pages (ADR-0001 D35; agreement docs/adr/kb5-api.md). The documents, reports and imports are idp-cmi's objects, passed through
+// by the Workspace; every field is untrusted text to the page.
+/** a knowledge base the member manages (contract KnowledgeBase, idp.telos.workspace 1.6.0) */
+export interface KbBase { name: string; displayName: string; scope: string; source?: string }
+export interface KbIngest { state?: 'queued' | 'running' | 'succeeded' | 'truncated' | 'failed' | string; error?: string; notice?: string; attempts?: number }
+export interface KbDocument {
+  documentId: string; title: string; uri: string; status: string; version?: number; knowledgeBase?: string; docType?: string; owner?: string;
+  validFrom?: string; reviewDue?: string; entities?: Entity[]; aliases?: string[]; ingest?: KbIngest;
+  original?: { mediaType: string; byteSize: number; sha256: string };
+}
+export interface KbDuplicate { documentId: string; uri: string }
+export interface KbOutlineEntry { locator: Record<string, unknown>; label: string; chunkCount: number }
+export interface KbPassage { text: string; ref?: string }
+export interface KbReport {
+  reportId: string; documentId: string; uri: string; title: string; where?: string; text: string; reportedBy: string; reportedAt: string;
+  status: 'open' | 'resolved' | string; resolvedBy?: string; resolvedAt?: string; note?: string;
+}
+export interface KbImportEntry { path: string; uri?: string; documentId?: string; duplicateOf?: KbDuplicate; error?: string }
+export interface KbImport { status: 'running' | 'done' | 'failed' | string; entries: KbImportEntry[]; counts?: Record<string, number> }

@@ -1,0 +1,151 @@
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MyKnowledge } from '../src/MyKnowledge.tsx';
+import { KnowledgeAdmin } from '../src/KnowledgeAdmin.tsx';
+import { ReportList } from '../src/KnowledgeReports.tsx';
+import type { Api } from '../src/api.ts';
+
+const docs = [
+  { documentId: 'a', title: '运价表', uri: 'kb://personal-bob-1/a.pdf', knowledgeBase: 'personal-bob-1', status: 'active', version: 2, docType: '制度', owner: 'bob', validFrom: '2026-12-01T00:00:00Z', reviewDue: '2027-06-01T00:00:00Z', ingest: { state: 'succeeded' } },
+  { documentId: 'b', title: '扫描件', uri: 'kb://personal-bob-1/b.pdf', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'failed', error: 'corrupt' } },
+  { documentId: 'c', title: '空文档', uri: 'kb://personal-bob-1/c.docx', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'failed', error: 'no_text' } },
+  { documentId: 'd', title: '正在转换的', uri: 'kb://personal-bob-1/d.pdf', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'running' } },
+  { documentId: 'e', title: '</td><img src=x onerror=alert(1)>‮', uri: 'kb://personal-bob-1/e‮.pdf', knowledgeBase: 'personal-bob-1', status: 'active', version: 1, ingest: { state: 'succeeded' } },
+];
+
+const fakeApi = (over: Record<string, unknown> = {}) => {
+  const api = {
+    knowledgeDocuments: vi.fn(async () => docs),
+    revokeDocument: vi.fn(async () => ({ status: 'revoked' })),
+    reprocessDocument: vi.fn(async () => ({ ingest: { state: 'queued' } })),
+    knowledgeReports: vi.fn(async () => []),
+    resolveReport: vi.fn(async () => ({ status: 'resolved' })),
+    createKnowledgeDocument: vi.fn(),
+    uploadOriginal: vi.fn(),
+    startImport: vi.fn(),
+    importStatus: vi.fn(),
+    ...over,
+  };
+  return { api: api as unknown as Api, raw: api };
+};
+
+describe('MyKnowledge', () => {
+  it('lists the member\'s own base with status, conversion progress and metadata, as text', async () => {
+    const f = fakeApi();
+    const { container } = render(<MyKnowledge api={f.api} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('运价表');
+    expect(f.raw.knowledgeDocuments).toHaveBeenCalledWith(expect.objectContaining({ knowledgeBase: 'me' }));
+    const row = screen.getByText('运价表').closest('tr')!;
+    for (const t of ['kb://personal-bob-1/a.pdf', '现行', '制度', 'bob', '2026-12-01', '2027-06-01', '已完成']) expect(row.textContent).toContain(t);
+    expect(row.textContent).toContain('2'); // the version
+    expect(within(screen.getByText('正在转换的').closest('tr')!).getByText('转换中')).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).not.toContain('‮');
+    expect(screen.getByText('</td><img src=x onerror=alert(1)>')).toBeTruthy();
+  });
+
+  it('offers "重新处理" for failed and no_text conversions only', async () => {
+    const f = fakeApi();
+    render(<MyKnowledge api={f.api} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('运价表');
+    const btn = (title: string) => within(screen.getByText(title).closest('tr')!).queryByText('重新处理');
+    expect(btn('运价表')).toBeNull();
+    expect(btn('正在转换的')).toBeNull();
+    expect(btn('扫描件')).toBeTruthy();
+    expect(btn('空文档')).toBeTruthy();
+    fireEvent.click(btn('空文档')!);
+    await waitFor(() => expect(f.raw.reprocessDocument).toHaveBeenCalledWith('c'));
+  });
+
+  it('revokes only after the member says yes, and then asks again', async () => {
+    const f = fakeApi();
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<MyKnowledge api={f.api} confirm={confirm} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('运价表');
+    const revoke = () => fireEvent.click(within(screen.getByText('运价表').closest('tr')!).getByText('撤回'));
+    revoke();
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(f.raw.revokeDocument).not.toHaveBeenCalled();
+    revoke();
+    await waitFor(() => expect(f.raw.revokeDocument).toHaveBeenCalledWith('a', expect.any(String)));
+    await waitFor(() => expect(f.raw.knowledgeDocuments).toHaveBeenCalledTimes(2));
+  });
+
+  it('opens a document, and has the three ways to upload', async () => {
+    const f = fakeApi();
+    const onOpen = vi.fn();
+    render(<MyKnowledge api={f.api} confirm={async () => true} notify={() => {}} onOpen={onOpen} />);
+    fireEvent.click(await screen.findByText('运价表'));
+    expect(onOpen).toHaveBeenCalledWith('a');
+    for (const l of ['选择文件', '选择文件夹', '选择 zip']) expect(screen.getByLabelText(l)).toBeTruthy();
+  });
+
+  it('says so when there is nothing yet, and when idp-cmi refuses', async () => {
+    const empty = fakeApi({ knowledgeDocuments: vi.fn(async () => []) });
+    const { unmount } = render(<MyKnowledge api={empty.api} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText(/还没有文档/);
+    unmount();
+    const bad = fakeApi({ knowledgeDocuments: vi.fn(async () => { throw Object.assign(new Error('x'), { message: 'down' }); }) });
+    render(<MyKnowledge api={bad.api} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+  });
+});
+
+const bases = [{ name: 'ops', displayName: '运营手册', scope: 'team', source: 'ops-handbook' }, { name: 'hr', displayName: '人事制度', scope: 'organization', source: 'hr' }];
+const report = { reportId: 'r1', documentId: 'a', uri: 'kb://ops/a.pdf', title: '运价表', where: '第 3 页', text: '<b>数字</b>不对‮', reportedBy: 'carol', reportedAt: '2026-12-02T08:00:00Z', status: 'open' };
+
+describe('KnowledgeAdmin', () => {
+  it('works on the base the manager picks: documents filtered by type, status, owner and review overdue', async () => {
+    const f = fakeApi({ knowledgeReports: vi.fn(async () => [report]) });
+    render(<KnowledgeAdmin api={f.api} bases={bases} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('运价表');
+    expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBase: 'ops' }));
+    fireEvent.change(screen.getByLabelText('类别筛选'), { target: { value: '制度' } });
+    fireEvent.change(screen.getByLabelText('状态筛选'), { target: { value: 'active' } });
+    fireEvent.change(screen.getByLabelText('负责人筛选'), { target: { value: 'bob' } });
+    fireEvent.click(screen.getByLabelText('复核到期'));
+    await waitFor(() => expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith({ knowledgeBase: 'ops', docType: '制度', status: 'active', owner: 'bob', reviewOverdue: 'true' }));
+    fireEvent.change(screen.getByLabelText('知识库'), { target: { value: 'hr' } });
+    await waitFor(() => expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBase: 'hr' })));
+  });
+
+  it('uploads into the picked base, and lists its open reports to resolve', async () => {
+    const f = fakeApi({ knowledgeReports: vi.fn(async () => [report]) });
+    render(<KnowledgeAdmin api={f.api} bases={bases} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('运价表');
+    expect(screen.getByLabelText('业务对象')).toBeTruthy(); // the metadata form of the upload
+    await waitFor(() => expect(f.raw.knowledgeReports).toHaveBeenCalledWith({ status: 'open', knowledgeBase: 'ops' }));
+    expect(await screen.findByText(/不对/)).toBeTruthy();
+  });
+
+  it('says so to a manager of no base (the page is not offered to them, but a stale route still tells)', () => {
+    const f = fakeApi();
+    render(<KnowledgeAdmin api={f.api} bases={[]} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    expect(screen.getByText(/没有可管理的知识库/)).toBeTruthy();
+    expect(f.raw.knowledgeDocuments).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReportList', () => {
+  it('shows a report as text only, opens its document at its place, and resolves with a note', async () => {
+    const onResolve = vi.fn(async () => {});
+    const onOpen = vi.fn();
+    const { container } = render(<ReportList reports={[report]} canResolve onResolve={onResolve} onOpen={onOpen} />);
+    expect(screen.getByText('<b>数字</b>不对')).toBeTruthy();
+    expect(container.querySelector('b')).toBeNull();
+    expect(container.textContent).not.toContain('‮');
+    for (const t of ['运价表', '第 3 页', 'carol']) expect(container.textContent).toContain(t);
+    fireEvent.click(screen.getByText('打开文档'));
+    expect(onOpen).toHaveBeenCalledWith('a', '第 3 页');
+    fireEvent.change(screen.getByLabelText('处理说明'), { target: { value: '已更正' } });
+    fireEvent.click(screen.getByText('标为已处理'));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('r1', '已更正'));
+  });
+
+  it('offers no resolve to a reader who cannot resolve, and shows a resolved one as resolved', () => {
+    render(<ReportList reports={[{ ...report, status: 'resolved', resolvedBy: 'dan', note: '好了' }]} canResolve={false} onResolve={async () => {}} onOpen={() => {}} />);
+    expect(screen.queryByText('标为已处理')).toBeNull();
+    expect(screen.getByText(/已处理/)).toBeTruthy();
+    expect(screen.getByText(/好了/)).toBeTruthy();
+  });
+});

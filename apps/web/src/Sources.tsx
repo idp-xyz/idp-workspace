@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { friendly } from './errors.ts';
 import type { KnowledgeSource, RunSource } from './types.ts';
 
 // The sources of a finished run (ADR-0001 D29 web, D32 knowledge and web together). A title and an address come from a web page, so nothing here
@@ -66,6 +68,17 @@ function clip(s: string, max: number): string {
 const cleanNums = (nums?: number[]) => (nums ?? []).filter(validN);
 const nums = (ns: number[]) => ns.map((n) => `[${n}]`).join('、');
 
+/** what a knowledge source's "open" and "report" do: the page that shows the list decides (the shell opens the document page; a report goes to idp-cmi) */
+export interface KnowledgeActions {
+  /** goes to the document page at the place the source names */
+  open(documentId: string, where?: string): void;
+  /** reports a mistake in the place; rejects with the reason when it did not go */
+  report(documentId: string, where: string | undefined, text: string): Promise<void>;
+}
+
+/** a document id as idp-cmi spells one: the source's id comes from a model run's record, so it is checked before it goes into a request */
+const DOC_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
 export interface RunSourcesProps {
   /** web sources of the run (contract `sources`) */
   sources?: RunSource[];
@@ -77,13 +90,15 @@ export interface RunSourcesProps {
   unlisted?: number[];
   /** the run's id: each entry gets an anchor (id and focus target) that the answer's citation marks point to (D34); without it the list has no anchors */
   anchor?: string;
+  /** "open" and "report" for the knowledge sources; without it the list has neither */
+  knowledge?: KnowledgeActions;
 }
 
 /**
  * The citations of a run's answer: one list of knowledge and web sources by the thread's number, and two notices
  * for numbers the lists do not explain. No dependency on the conversation layer; every string is untrusted text.
  */
-export function RunSources({ sources, knowledgeSources, unverified, unlisted, anchor }: RunSourcesProps) {
+export function RunSources({ sources, knowledgeSources, unverified, unlisted, anchor, knowledge }: RunSourcesProps) {
   const bad = cleanNums(unverified);
   const check = cleanNums(unlisted);
   const { entries } = mergeSources(sources, knowledgeSources);
@@ -110,7 +125,7 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted, an
             {entries.map((e) => (
               <li key={e.n} id={anchor ? entryId(anchor, e.n) : undefined} tabIndex={anchor ? -1 : undefined} data-kind={e.kind} className={e.kind === 'conflict' ? 'conflict' : e.cited ? 'cited' : 'uncited'}>
                 {e.kind === 'web' && <WebSource s={e.web} />}
-                {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} />}
+                {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} actions={knowledge} />}
                 {e.kind === 'conflict' && (
                   <>
                     <span className="src-n">[{e.n}]</span>{' '}
@@ -151,8 +166,8 @@ function WebSource({ s }: { s: RunSource }) {
   );
 }
 
-// A knowledge source has no link: opening a document comes with the knowledge management page.
-function KnowledgeEntry({ k }: { k: KnowledgeSource }) {
+// A knowledge source has no link: "open" is the shell's own page of the document (D35), at the place the source names; "report" says what is wrong there.
+function KnowledgeEntry({ k, actions }: { k: KnowledgeSource; actions?: KnowledgeActions }) {
   const where = clip(plainTitle(k.where ?? ''), 1000);
   const source = clip(plainTitle(k.source ?? ''), 64);
   return (
@@ -165,7 +180,50 @@ function KnowledgeEntry({ k }: { k: KnowledgeSource }) {
         <span className="src-label">位置：</span>{where ? <span>{where}</span> : <span className="src-host">（文档内位置未标明）</span>}
         {source && <>{' '}<span className="src-label">来源：</span><span className="src-source">{source}</span></>}
       </div>
+      {actions && typeof k.documentId === 'string' && DOC_ID.test(k.documentId) && <KnowledgeActionsRow documentId={k.documentId} where={where} actions={actions} />}
     </>
+  );
+}
+
+function KnowledgeActionsRow({ documentId, where, actions }: { documentId: string; where: string; actions: KnowledgeActions }) {
+  const [form, setForm] = useState(false);
+  const [place, setPlace] = useState(where);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const send = async () => {
+    if (!text.trim()) { setProblem('请写明哪里不对'); return; }
+    setBusy(true);
+    setProblem(null);
+    try {
+      await actions.report(documentId, place.trim() || undefined, text);
+      setSent(true);
+      setForm(false);
+      setText('');
+    } catch (e) {
+      setProblem(friendly(e, '报错失败'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="src-actions">
+      <button type="button" className="secondary" onClick={() => actions.open(documentId, where || undefined)}>打开</button>{' '}
+      <button type="button" className="secondary" onClick={() => { setPlace(where); setSent(false); setForm(true); }}>报错</button>
+      {sent && <span className="state done"> 已报错，负责人会看到</span>}
+      {form && (
+        <form className="kb-report" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+          <label>位置<input value={place} maxLength={1000} onChange={(e) => setPlace(e.target.value)} /></label>
+          <label>哪里不对<textarea rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} /></label>
+          {problem && <p className="error" role="alert">{problem}</p>}
+          <div className="actions">
+            <button type="submit" disabled={busy}>提交报错</button>
+            <button type="button" className="secondary" onClick={() => setForm(false)}>取消</button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }
 

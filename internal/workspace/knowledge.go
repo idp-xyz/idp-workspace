@@ -1,0 +1,48 @@
+package workspace
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+// The knowledge pages (ADR-0001 D35; contract idp.telos.workspace 1.6.0). The documents, reports and imports are idp-cmi's and pass
+// through the Workspace's routes unchanged (the agreement docs/adr/kb5-api.md); the one object the Workspace shapes itself is the
+// list of knowledge bases the caller manages, which it filters from what idp-cmi lets the caller see.
+
+// KnowledgeBaseNamePattern is what a knowledge base's name looks like in idp-cmi.
+var KnowledgeBaseNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+
+// KnowledgeBase is a knowledge base the caller may manage: the page's choice of where an upload goes. The display name is
+// cleaned to plain text (it comes from idp-cmi's configuration, not from the Workspace).
+type KnowledgeBase struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	// Scope is the kind of the base's scope: tenant, organization, team or project.
+	Scope string `json:"scope"`
+	// Source is the registered source documents of this base carry (idp-cmi: a document's source must be the base's): the page
+	// puts it on the document it creates. Absent when idp-cmi did not say.
+	Source string `json:"source,omitempty"`
+}
+
+// KnowledgeBaseList is the answer of GET /v1/knowledge/bases.
+type KnowledgeBaseList struct {
+	KnowledgeBases []KnowledgeBase `json:"knowledgeBases"`
+}
+
+// PlainText is s as one line of plain text: control, format (bidirectional) and line-separator characters removed, white
+// space collapsed, at most max characters.
+func PlainText(s string, max int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if rs := []rune(out); len(rs) > max {
+		out = string(rs[:max-1]) + "…"
+	}
+	return out
+}

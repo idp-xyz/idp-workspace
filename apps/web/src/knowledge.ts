@@ -1,0 +1,192 @@
+import type { Api } from './api.ts';
+import { friendly } from './errors.ts';
+import { plainTitle } from './Sources.tsx';
+import type { Entity, KbBase, KbDuplicate, KbImport } from './types.ts';
+
+// The logic of the knowledge pages (ADR-0001 D35; agreement docs/adr/kb5-api.md): the upload queue, the import's polling and the
+// metadata the form may send. No screen here, so that each rule can be tested alone. Everything that names a file is untrusted text
+// (a path from a folder or from inside a zip): it is cleaned with plainTitle wherever it is shown or goes into a uri.
+
+/** how many files of a folder go up at the same time (the agreement) */
+export const MAX_PARALLEL = 3;
+/** the most one original may be (the agreement; idp-cmi's limit for the type may be lower, and says so) */
+export const MAX_ORIGINAL = 50 * 1024 * 1024;
+
+/** runs worker for every item, at most `parallel` at a time, and goes on after one fails; nothing new starts once the signal aborts */
+export async function runQueue<T>(items: T[], worker: (item: T, index: number) => Promise<void>, parallel = MAX_PARALLEL, signal?: AbortSignal): Promise<void> {
+  let next = 0;
+  let firstError: unknown;
+  let failed = false;
+  const lane = async () => {
+    while (next < items.length && !signal?.aborted) {
+      const i = next++;
+      try { await worker(items[i], i); } catch (e) { if (!failed) { failed = true; firstError = e; } }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, items.length)) }, lane));
+  if (failed) throw firstError;
+}
+
+// ---- what a file is ----
+
+/** the types of the agreement (PDF, Word, PowerPoint, Excel, Markdown, plain text), by extension: the media type idp-cmi is told */
+const TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain',
+};
+
+/** the media type of a file the library takes; a file's own claim counts only when it is one of these types (a folder holds anything) */
+export function mediaTypeOf(name: string, claimed = ''): string | null {
+  const ext = /\.([A-Za-z0-9]+)$/.exec(name)?.[1].toLowerCase() ?? '';
+  const known = TYPES[ext];
+  if (!known) return null;
+  return Object.values(TYPES).includes(claimed) ? claimed : known;
+}
+
+/** the path of a file in a folder as the browser gives it, else its name */
+export function relativePathOf(f: File): string {
+  const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+  return rel ? rel : f.name;
+}
+
+const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+const HAS_HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+/** a path made safe to be a uri's tail: separators unified, empty, dot and dot-dot segments dropped, control and bidirectional characters removed */
+export function cleanPath(path: string): string {
+  return path.replace(HIDDEN, '').split(/[\\/]+/).map((s) => s.trim()).filter((s) => s !== '' && s !== '.' && s !== '..').join('/');
+}
+
+/** the uri of a document: kb://<base>/<path>; a member's own base is kb://me/ (idp-cmi names it) */
+export function kbUri(base: string | null, path: string): string { return `kb://${base ?? 'me'}/${cleanPath(path)}`; }
+
+/** "same as …, stored once": a copy of a document that is already in the base */
+export function duplicateText(d: KbDuplicate): string { return `与 ${plainTitle(d.uri)} 相同，只入一份`; }
+
+// ---- the metadata form ----
+
+export interface MetaInput { entities: string; docType: string; validFrom: string; owner: string; reviewDue: string }
+export interface UploadMeta { entities: Entity[]; docType: string; validFrom: string; owner: string; reviewDue: string }
+export type MetaErrors = Partial<Record<keyof MetaInput, string>>;
+
+const TYPE_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const ID_RE = /^[^\s\p{Cc}\p{Cf}]{1,128}$/u;
+export const MAX_ENTITIES = 32;
+
+/** "type:id" separated by commas, semicolons or new lines; said once however often it was written */
+export function parseEntities(text: string): { entities: Entity[]; error?: string } {
+  const out: Entity[] = [];
+  const seen = new Set<string>();
+  for (const part of text.split(/[,;\n，；]+/).map((s) => s.trim()).filter(Boolean)) {
+    const at = part.indexOf(':');
+    const type = at > 0 ? part.slice(0, at).trim() : '';
+    const id = at > 0 ? part.slice(at + 1).trim() : '';
+    if (!type || !id) return { entities: [], error: `业务对象要写成 类型:编号（例如 customer:C1001），“${plainTitle(part).slice(0, 40)}”不是` };
+    if (!TYPE_RE.test(type)) return { entities: [], error: `业务对象的类型“${plainTitle(type).slice(0, 40)}”不对：以字母开头，只用字母、数字、下划线、点和连字符` };
+    if (!ID_RE.test(id)) return { entities: [], error: `业务对象的编号“${plainTitle(id).slice(0, 40)}”不对：不能有空白，至多 128 个字符` };
+    if (!seen.has(`${type}\u0000${id}`)) { seen.add(`${type}\u0000${id}`); out.push({ type, id }); }
+  }
+  if (out.length > MAX_ENTITIES) return { entities: [], error: `业务对象至多 ${MAX_ENTITIES} 个` };
+  return { entities: out };
+}
+
+/** a calendar date (YYYY-MM-DD) as the instant idp-cmi takes, or null when it is not a day that exists */
+function instantOf(day: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return null;
+  return `${day}T00:00:00Z`;
+}
+
+export function validateMeta(input: MetaInput): { ok: true; meta: UploadMeta } | { ok: false; errors: MetaErrors } {
+  const errors: MetaErrors = {};
+  const ents = parseEntities(input.entities);
+  if (ents.error) errors.entities = ents.error;
+  const docType = input.docType.trim();
+  if (HAS_HIDDEN.test(docType) || Array.from(docType).length > 64) errors.docType = '类别至多 64 个字符，不能含控制字符';
+  const owner = input.owner.trim();
+  if (HAS_HIDDEN.test(owner) || Array.from(owner).length > 128) errors.owner = '负责人至多 128 个字符，不能含控制字符';
+  let validFrom = '';
+  let reviewDue = '';
+  if (input.validFrom.trim()) { validFrom = instantOf(input.validFrom.trim()) ?? ''; if (!validFrom) errors.validFrom = '生效日期不是一个存在的日期（年-月-日）'; }
+  if (input.reviewDue.trim()) { reviewDue = instantOf(input.reviewDue.trim()) ?? ''; if (!reviewDue) errors.reviewDue = '复核日期不是一个存在的日期（年-月-日）'; }
+  if (validFrom && reviewDue && reviewDue < validFrom) errors.reviewDue = '复核日期不能早于生效日期';
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  return { ok: true, meta: { entities: ents.entities, docType, validFrom, owner, reviewDue } };
+}
+
+// ---- the upload of files ----
+
+export type FileStatus = 'waiting' | 'uploading' | 'stored' | 'duplicate' | 'failed' | 'skipped';
+/** what became of one file: its path as shown (cleaned), its state, and why when it did not go */
+export interface FileResult { key: number; path: string; status: FileStatus; message?: string; documentId?: string; duplicateOf?: KbDuplicate }
+
+export interface UploadOptions { base: KbBase | null; meta: UploadMeta; parallel?: number; signal?: AbortSignal }
+
+const messageOf = (e: unknown) => friendly(e);
+
+/**
+ * Sends each file the way an ordinary upload goes (agreement, CMI 一侧 1 and 2): a version that waits for its original, with the path in
+ * its uri and the metadata the form holds, then the original; idp-cmi answers a copy of a document of the same base with duplicateOf.
+ * At most MAX_PARALLEL at a time; one file's failure is that file's result and the others go on; a result is reported at every change.
+ */
+export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, onUpdate: (r: FileResult, all: FileResult[]) => void): Promise<FileResult[]> {
+  const results: FileResult[] = files.map((f, key) => ({ key, path: plainTitle(relativePathOf(f)), status: 'waiting' }));
+  const set = (i: number, patch: Partial<FileResult>) => { results[i] = { ...results[i], ...patch }; onUpdate(results[i], results); };
+  files.forEach((_, i) => onUpdate(results[i], results));
+  await runQueue(files, async (f, i) => {
+    const path = cleanPath(relativePathOf(f));
+    const media = mediaTypeOf(f.name, f.type);
+    if (!path) return set(i, { status: 'skipped', message: '路径无效，已跳过' });
+    if (!media) return set(i, { status: 'skipped', message: '跳过：不是知识库收的类型（PDF、Word、PowerPoint、Excel、Markdown、纯文本）' });
+    if (f.size > MAX_ORIGINAL) return set(i, { status: 'failed', message: '超过 50 MiB，没有上传' });
+    set(i, { status: 'uploading' });
+    try {
+      const { base, meta } = opts;
+      const body: Record<string, unknown> = {
+        uri: kbUri(base?.name ?? null, path), title: path.split('/').pop() ?? path, text: 'placeholder', awaitsOriginal: true,
+        ...(base ? { knowledgeBase: base.name, ...(base.source ? { source: base.source } : {}) } : {}),
+        ...(meta.entities.length ? { entities: meta.entities } : {}),
+        ...(meta.docType ? { docType: meta.docType } : {}), ...(meta.owner ? { owner: meta.owner } : {}),
+        ...(meta.validFrom ? { validFrom: meta.validFrom } : {}), ...(meta.reviewDue ? { reviewDue: meta.reviewDue } : {}),
+      };
+      const doc = await api.createKnowledgeDocument(body);
+      const put = await api.uploadOriginal(doc.documentId, f, media);
+      if (put.duplicateOf) set(i, { status: 'duplicate', duplicateOf: put.duplicateOf, documentId: doc.documentId });
+      else set(i, { status: 'stored', documentId: doc.documentId });
+    } catch (e) {
+      set(i, { status: 'failed', message: messageOf(e) });
+    }
+  }, opts.parallel ?? MAX_PARALLEL, opts.signal).catch(() => {});
+  return results;
+}
+
+// ---- the import of a zip ----
+
+export interface PollOptions { intervalMs?: number; maxPolls?: number; maxErrors?: number; signal?: AbortSignal }
+
+/** asks for the import job's entries until it is done or failed (each answer goes to onUpdate); gives up after maxPolls (timedOut) or after maxErrors requests in a row that failed */
+export async function pollImport(api: Api, id: string, onUpdate: (s: KbImport) => void, opts: PollOptions = {}): Promise<KbImport & { timedOut?: boolean }> {
+  const { intervalMs = 1500, maxPolls = 800, maxErrors = 5, signal } = opts;
+  let errors = 0;
+  let last: KbImport = { status: 'running', entries: [] };
+  for (let polls = 0; polls < maxPolls && !signal?.aborted;) {
+    try {
+      last = await api.importStatus(id);
+      errors = 0;
+      polls++;
+      onUpdate(last);
+      if (last.status === 'done' || last.status === 'failed') return last;
+    } catch (e) {
+      if (++errors >= maxErrors) throw e;
+      polls++;
+    }
+    if (signal?.aborted) break;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return signal?.aborted ? last : { ...last, timedOut: true };
+}

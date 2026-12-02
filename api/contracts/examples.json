@@ -1,5 +1,5 @@
 {
-  "description": "idp.telos.workspace 1.5.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
+  "description": "idp.telos.workspace 1.6.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
   "generatedBy": "go test ./internal/workspace -run TestContract -update",
   "examples": [
     {
@@ -903,6 +903,30 @@
         "status": "connected",
         "returnPath": "/connections/linear",
         "reviewer": true
+      }
+    },
+    {
+      "definition": "KnowledgeBaseList",
+      "value": {
+        "knowledgeBases": [
+          {
+            "name": "ops-handbook",
+            "displayName": "运营手册",
+            "scope": "team",
+            "source": "ops-handbook"
+          },
+          {
+            "name": "company-policy",
+            "displayName": "公司制度",
+            "scope": "tenant"
+          }
+        ]
+      }
+    },
+    {
+      "definition": "KnowledgeBaseList",
+      "value": {
+        "knowledgeBases": []
       }
     }
   ]

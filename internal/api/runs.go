@@ -18,6 +18,7 @@ import (
 	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/dispatch"
 	"idp-workspace/internal/transport"
+	"idp-workspace/internal/workspace"
 )
 
 // Conversations with the agents (ADR-0001 D22). The shell follows a run's AG-UI events as they happen,
@@ -245,7 +246,17 @@ func relayJSON(ctx context.Context, ds *dispatch.Downstream, p authorization.Pri
 }
 
 // hostProblem is the workspace's problem for idp-host's refusal.
-func hostProblem(status int, answer []byte) error {
+func hostProblem(status int, answer []byte) error { return systemProblem("idp-host", status, answer) }
+
+var downstreamCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// addresses in a downstream's message are never passed on: the member reads what was refused, not where
+var addressInText = regexp.MustCompile(`https?://[^\s)]+`)
+
+// systemProblem is the workspace's problem for the refusal of a system it calls for the member (idp-host, idp-cmi): the status and
+// the system's own code and message pass through for a 4xx (they describe the member's object), a 5xx is only "failed", and neither
+// carries an address.
+func systemProblem(system string, status int, answer []byte) error {
 	var e struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -261,17 +272,17 @@ func hostProblem(status int, answer []byte) error {
 	}
 	switch {
 	case status >= 500:
-		return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-host failed ("+strconv.Itoa(status)+")")
+		return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", system+" failed ("+strconv.Itoa(status)+")")
 	case status == http.StatusUnauthorized:
-		return transport.Fail(http.StatusForbidden, "FORBIDDEN", "idp-host did not accept the workspace's credential for you")
+		return transport.Fail(http.StatusForbidden, "FORBIDDEN", system+" did not accept the workspace's credential for you")
 	}
-	if code == "" {
+	if !downstreamCodePattern.MatchString(code) {
 		code = "HTTP_" + strconv.Itoa(status)
 	}
 	if msg == "" {
-		msg = "idp-host refused the request"
+		msg = system + " refused the request"
 	}
-	return transport.Fail(status, code, msg)
+	return transport.Fail(status, code, workspace.PlainText(addressInText.ReplaceAllString(msg, "（地址已隐去）"), 500))
 }
 
 // relayStream copies idp-host's event stream to the client line by line, flushing each line so that text

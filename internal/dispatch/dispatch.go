@@ -442,3 +442,41 @@ func downstreamCode(raw []byte) string {
 	}
 	return e.Code
 }
+
+// Open sends one request for p with a streamed body and returns the live response: the caller reads and closes its body. No
+// overall timeout applies (an upload or a download may take as long as the ctx allows); the credential is the one this downstream
+// uses for p, never another. length is the body's size when known, -1 when not; a nil body sends none. A Failure is returned when
+// the request could not be made or sent; err is what the transport said (a body that failed to read comes back here).
+func (ds *Downstream) Open(ctx context.Context, p authorization.Principal, method, path string, header map[string]string, body io.Reader, length int64) (*http.Response, *Failure, error) {
+	token, err := ds.bearer(p)
+	if err != nil {
+		return nil, failure("TARGET_UNAVAILABLE", 0, "%v", err), nil
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(ds.Endpoint, "/")+path, body)
+	if err != nil {
+		return nil, failure("TARGET_UNAVAILABLE", 0, "%v", err), nil
+	}
+	if body != nil {
+		if length == 0 {
+			req.Body = http.NoBody
+		}
+		if length >= 0 {
+			req.ContentLength = length
+		} else {
+			req.ContentLength = -1
+		}
+	}
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	hc := ds.HTTP
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, failure("TARGET_UNAVAILABLE", 0, "%s unreachable", ds.Endpoint), err
+	}
+	return resp, nil, nil
+}

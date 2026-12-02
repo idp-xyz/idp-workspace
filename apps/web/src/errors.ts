@@ -26,6 +26,14 @@ export function friendly(e: unknown, what = ''): string {
       return `${prefix}找不到对象，它可能已被删除或不属于你`;
     case 'FORBIDDEN':
       return `${prefix}你没有权限执行这个操作`;
+    case 'TOO_LARGE':
+      return `${prefix}文件太大：${noAddress(m)}`;
+    case 'UNSUPPORTED_MEDIA':
+      return `${prefix}不支持这种文件：${noAddress(m)}`;
+    case 'RATE_LIMITED':
+      return `${prefix}请求太频繁，请稍后再试`;
+    case 'NOT_CONFIGURED':
+      return `${prefix}这个工作区没有配置知识库`;
     case 'CONFLICT':
       return `${prefix}状态已改变：${noAddress(m)}`;
     case 'UNAUTHENTICATED':

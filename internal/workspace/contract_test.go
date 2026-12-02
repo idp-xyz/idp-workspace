@@ -29,7 +29,7 @@ var update = flag.Bool("update", false, "regenerate api/contracts/examples.json 
 
 const (
 	contractDir = "../../api/contracts"
-	contractID  = "urn:idp:telos:workspace:1.5.0"
+	contractID  = "urn:idp:telos:workspace:1.6.0"
 )
 
 type noLoader struct{}
@@ -83,7 +83,7 @@ func (k *contract) schema(def string) *jsonschema.Schema {
 	return s
 }
 
-var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true}
+var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true}
 
 func (k *contract) validate(def string, raw []byte) error {
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -225,7 +225,11 @@ func buildExamples(t *testing.T) []byte {
 	add("ConnectionAuthorization", workspace.ConnectionAuthorization{URL: "https://github.example/login/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fworkspace.example%2Foauth%2Fclient%2Fgithub.json&state=Qm9iJ3Mgc3RhdGUgaXMgbm90IGEgc2VjcmV0IGhlcmU"})
 	add("ConnectionResult", workspace.ConnectionResult{Connection: "github", Status: workspace.ConnectionConnected, ReturnPath: "/connections"})
 	add("ConnectionResult", workspace.ConnectionResult{Connection: "linear", Status: workspace.ConnectionConnected, ReturnPath: "/connections/linear", Reviewer: true})
-	f := examplesFile{Description: "idp.telos.workspace 1.5.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
+	// D35: the knowledge bases the member manages
+	add("KnowledgeBaseList", workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{
+		{Name: "ops-handbook", DisplayName: "运营手册", Scope: "team", Source: "ops-handbook"}, {Name: "company-policy", DisplayName: "公司制度", Scope: "tenant"}}})
+	add("KnowledgeBaseList", workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{}})
+	f := examplesFile{Description: "idp.telos.workspace 1.6.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +291,7 @@ func TestContractFieldsMatchGo(t *testing.T) {
 		"Installation": workspace.Installation{}, "Ref": workspace.Ref{}, "Assignees": workspace.Assignees{}, "ItemAction": workspace.ItemAction{},
 		"Resolution": workspace.Resolution{}, "Entity": workspace.Entity{}, "InboxItem": workspace.InboxItem{}, "WorkContext": workspace.WorkContext{},
 		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "KnowledgeSource": workspace.KnowledgeSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
-		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}}
+		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}}
 	for def, zero := range closed {
 		d, ok := defs[def].(map[string]any)
 		if !ok {

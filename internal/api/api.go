@@ -403,12 +403,13 @@ func (a *API) Handler() http.Handler {
 			roles = []string{}
 		}
 		// memory: the workspace has a CMI target, so the shell shows the "my memory" page (no probe request that would 404)
-		transport.WriteJSON(w, 200, map[string]any{"subject": p.Subject, "tenant": p.Tenant, "roles": roles, "memory": a.CMI != nil, "connections": a.Connections != nil})
+		transport.WriteJSON(w, 200, map[string]any{"subject": p.Subject, "tenant": p.Tenant, "roles": roles, "memory": a.CMI != nil, "knowledge": a.CMI != nil, "connections": a.Connections != nil})
 	})
 	mux.Handle("GET /v1/me/memory", a.role(a.memoryList, member))
 	mux.Handle("GET /v1/me/memory/export", a.role(a.memoryExport, member))
 	mux.Handle("DELETE /v1/me/memory/{id}", a.role(a.memoryDeleteOne, member))
 	mux.Handle("DELETE /v1/me/memory", a.role(a.memoryDeleteAll, member))
+	a.knowledgeRoutes(mux) // the knowledge pages (D35): like "my memory", not under a workspace
 	mux.Handle("GET /v1/workspaces", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
 		out, err := a.Store.ListWorkspaces(r.Context(), p.Tenant, p.Subject, p.Has(authorization.RoleAdmin))
 		return 200, map[string]any{"workspaces": out}, err

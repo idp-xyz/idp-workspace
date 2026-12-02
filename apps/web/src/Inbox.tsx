@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import type { Api } from './api.ts';
 import { Markdown } from './agent/markdown.tsx';
 import { friendly } from './errors.ts';
+import { ReportsSection } from './KnowledgeReports.tsx';
 import { RunSources } from './Sources.tsx';
+import type { KnowledgeActions } from './Sources.tsx';
 import type { InboxItem, InstalledApp, Workspace } from './types.ts';
 
 const priorityLabel: Record<InboxItem['priority'], string> = { urgent: '紧急', high: '高', normal: '普通', low: '低' };
@@ -24,6 +26,12 @@ export interface InboxProps {
   onChanged(item: InboxItem): void;
   /** opens the conversation a run item belongs to (D22); absent when there is nothing to talk to */
   onOpenRun?(runId: string): void;
+  /** the workspace has a knowledge base: the inbox shows the reports on the member's documents, read from idp-cmi (D35) */
+  knowledge?: boolean;
+  /** goes to a document's page (at a place); with the reports section */
+  onOpenDocument?(documentId: string, where?: string): void;
+  /** "open" and "report" on the knowledge sources of a run item */
+  knowledgeActions?: KnowledgeActions;
 }
 
 /** a run item's title split from the state its producer appended */
@@ -34,7 +42,7 @@ export function splitTitle(title: string): { base: string; state?: string; tone?
 
 // The inbox shows what other systems own; its buttons forward actions, its marks are the member's
 // own (ADR-0001 D3). An item changes status only when its producer says so.
-export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpenRun }: InboxProps) {
+export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpenRun, knowledge, onOpenDocument, knowledgeActions }: InboxProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('open');
   const [kind, setKind] = useState<InboxItem['kind'] | ''>('');
@@ -105,7 +113,7 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
                 {item.status === 'withdrawn' && <span className="state failed">已撤回</span>}
               </div>
               {item.summary && <div className="summary"><Markdown text={item.summary} /></div>}
-              {run && <RunSources sources={item.sources} knowledgeSources={item.knowledgeSources} unverified={item.unverifiedCitations} unlisted={item.unlistedCitations} />}
+              {run && <RunSources sources={item.sources} knowledgeSources={item.knowledgeSources} unverified={item.unverifiedCitations} unlisted={item.unlistedCitations} knowledge={knowledgeActions} />}
               <div className="meta">
                 {item.entities.map((e) => <span key={`${e.type}:${e.id}`} className="entity">{e.type}:{e.id}</span>)}
                 {item.dueAt && <span>到期 {new Date(item.dueAt).toLocaleString()}</span>}
@@ -125,6 +133,7 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
           );
         })}
       </ul>
+      {knowledge && <ReportsSection api={api} query={{ assignedToMe: 'true', status: 'open' }} notify={notify} onOpen={(id, where) => onOpenDocument?.(id, where)} />}
     </section>
   );
 }

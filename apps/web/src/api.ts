@@ -1,6 +1,6 @@
 // The shell's client of the workspace API (same origin). The bearer token lives in sessionStorage
 // for the tab only; it is never given to an app frame (ADR-0001 D5).
-import type { AuditEvent, Connection, ConnectionResult, Conversation, InboxItem, InstalledApp, InstallationRow, Invocation, MemberFile, MemoryItem, Me, Member, Release, Workspace, WorkContext } from './types.ts';
+import type { AuditEvent, KbBase, KbDocument, KbDuplicate, KbImport, KbOutlineEntry, KbPassage, KbReport, Connection, ConnectionResult, Conversation, InboxItem, InstalledApp, InstallationRow, Invocation, MemberFile, MemoryItem, Me, Member, Release, Workspace, WorkContext } from './types.ts';
 import type { AGUIEvent, HostMessage, HostRun, HostToolCall } from './agent/events.ts';
 import { sseParser } from './sse.ts';
 
@@ -15,6 +15,13 @@ export class ApiError extends Error {
 }
 
 const TOKEN = 'idp-workspace.token';
+
+/** the ApiError a failed response stands for (its body is a problem document when the workspace answered) */
+async function problemOf(res: Response): Promise<ApiError> {
+  let err: { code?: string; message?: string } = {};
+  try { err = ((await res.json()) as { error?: typeof err }).error ?? {}; } catch { /* not a problem document */ }
+  return new ApiError(res.status, err.code ?? `HTTP_${res.status}`, err.message ?? res.statusText);
+}
 
 export interface Store { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 
@@ -56,6 +63,59 @@ export class Api {
   deleteAllMemory() { return this.request<{ revoked: number }>('DELETE', '/v1/me/memory'); }
 
   me() { return this.request<Me>('GET', '/v1/me'); }
+
+  // ---- the knowledge pages (D35): the member's own calls to idp-cmi, through the workspace ----
+  /** the knowledge bases the member manages (not their personal one) */
+  knowledgeBases() { return this.request<{ knowledgeBases: KbBase[] }>('GET', '/v1/knowledge/bases').then((r) => r.knowledgeBases); }
+  knowledgeDocuments(query: Record<string, string> = {}) {
+    const q = new URLSearchParams(query).toString();
+    return this.request<{ documents: KbDocument[] }>('GET', `/v1/knowledge/documents${q ? `?${q}` : ''}`).then((r) => r.documents ?? []);
+  }
+  knowledgeDocument(id: string) { return this.request<KbDocument>('GET', `/v1/knowledge/documents/${encodeURIComponent(id)}`); }
+  /** writes a version that waits for its original (the original follows with uploadOriginal) */
+  createKnowledgeDocument(body: Record<string, unknown>) { return this.request<KbDocument>('POST', '/v1/knowledge/documents', body); }
+  /** streams the file's bytes to idp-cmi; a copy of a document already in the base comes back as duplicateOf */
+  async uploadOriginal(id: string, file: Blob, mediaType: string): Promise<{ duplicateOf?: KbDuplicate } & Partial<KbDocument>> {
+    return this.sendBlob('PUT', `/v1/knowledge/documents/${encodeURIComponent(id)}/original`, file, mediaType);
+  }
+  /** a zip to the import job: the job's id; its entries are read with importStatus */
+  async startImport(file: Blob, query: Record<string, string> = {}): Promise<{ importId: string }> {
+    const q = new URLSearchParams(query).toString();
+    return this.sendBlob('POST', `/v1/knowledge/imports${q ? `?${q}` : ''}`, file, 'application/zip');
+  }
+  importStatus(id: string) { return this.request<KbImport>('GET', `/v1/knowledge/imports/${encodeURIComponent(id)}`); }
+  reprocessDocument(id: string) { return this.request<KbDocument>('POST', `/v1/knowledge/documents/${encodeURIComponent(id)}/ingest`); }
+  revokeDocument(id: string, reason = '') { return this.request<KbDocument>('DELETE', `/v1/knowledge/documents/${encodeURIComponent(id)}${reason ? `?reason=${encodeURIComponent(reason)}` : ''}`); }
+  knowledgeOutline(id: string) {
+    return this.request<KbOutlineEntry[] | { outline?: KbOutlineEntry[]; locations?: KbOutlineEntry[]; items?: KbOutlineEntry[] }>('GET', `/v1/knowledge/documents/${encodeURIComponent(id)}/outline`)
+      .then((r) => (Array.isArray(r) ? r : r?.outline ?? r?.locations ?? r?.items ?? []));
+  }
+  /** the text of one place of a document, as the passages idp-cmi reads there */
+  readPlace(id: string, locator?: Record<string, unknown>): Promise<KbPassage[]> {
+    return this.request<{ package?: { items?: { excerpt?: string; ref?: string }[] } }>('POST', `/v1/knowledge/documents/${encodeURIComponent(id)}/read`, locator ? { locator } : {})
+      .then((r) => (r?.package?.items ?? []).filter((i) => typeof i.excerpt === 'string').map((i) => ({ text: i.excerpt as string, ref: i.ref })));
+  }
+  reportKnowledge(id: string, report: { where?: string; text: string }) { return this.request<{ reportId: string }>('POST', `/v1/knowledge/documents/${encodeURIComponent(id)}/reports`, report); }
+  knowledgeReports(query: Record<string, string> = {}) {
+    const q = new URLSearchParams(query).toString();
+    return this.request<{ reports: KbReport[] } | KbReport[]>('GET', `/v1/knowledge/reports${q ? `?${q}` : ''}`).then((r) => (Array.isArray(r) ? r : r?.reports ?? []));
+  }
+  resolveReport(id: string, note: string) { return this.request<KbReport>('POST', `/v1/knowledge/reports/${encodeURIComponent(id)}/resolve`, { note }); }
+  /** the original as a file to save (the bearer cannot go on a plain link): the bytes and the name the server gave it */
+  async downloadOriginal(id: string): Promise<{ blob: Blob; name: string }> {
+    const res = await this.fetcher(`/v1/knowledge/documents/${encodeURIComponent(id)}/original`, { headers: { Authorization: `Bearer ${this.token ?? ''}` } });
+    if (!res.ok) throw await problemOf(res);
+    const m = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition') ?? '');
+    let name = 'original';
+    try { name = decodeURIComponent(m?.[1] ?? m?.[2] ?? name); } catch { /* keep the default */ }
+    return { blob: await res.blob(), name };
+  }
+  private async sendBlob<T>(method: string, path: string, file: Blob, mediaType: string): Promise<T> {
+    const res = await this.fetcher(path, { method, headers: { Authorization: `Bearer ${this.token ?? ''}`, 'Content-Type': mediaType }, body: file });
+    if (!res.ok) throw await problemOf(res);
+    const text = await res.text();
+    return (text ? JSON.parse(text) : {}) as T;
+  }
 
   // ---- connected services (D30): the member's own accounts at third parties, kept by idp-mcp-bridge ----
   connections() { return this.request<{ connections: Connection[] }>('GET', '/v1/me/connections').then((r) => r.connections); }
