@@ -105,9 +105,13 @@ const report = { reportId: 'r1', documentId: 'a', uri: 'kb://ops/a.pdf', title: 
 
 describe('a document of status orphaned (an alias whose document is gone)', () => {
   const orphans = [
-    { documentId: 'o1', title: '别名一.pdf', uri: 'kb://personal-bob-1/o1.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: 'withdrawn' },
-    { documentId: 'o2', title: '别名二.pdf', uri: 'kb://personal-bob-1/o2.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: 'replaced' },
-    { documentId: 'o3', title: '别名三.pdf', uri: 'kb://personal-bob-1/o3.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: '<b>odd</b>\u202e reason' },
+    { documentId: 'o1', title: '别名一.pdf', uri: 'kb://personal-bob-1/o1.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, duplicateOf: { reason: 'withdrawn' } },
+    { documentId: 'o2', title: '别名二.pdf', uri: 'kb://personal-bob-1/o2.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, duplicateOf: { reason: 'replaced' } },
+    { documentId: 'o3', title: '别名三.pdf', uri: 'kb://personal-bob-1/o3.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, duplicateOf: { reason: '<b>odd</b>\u202e reason' } },
+    { documentId: 'o4', title: '别名四.pdf', uri: 'kb://personal-bob-1/o4.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, duplicateOf: { reason: 'expired' } },
+    { documentId: 'o5', title: '别名五.pdf', uri: 'kb://personal-bob-1/o5.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, duplicateOf: { reason: 'erased' } },
+    { documentId: 'o6', title: '别名六.pdf', uri: 'kb://personal-bob-1/o6.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, duplicateOf: { reason: 'failed' } },
+    { documentId: 'o7', title: '别名七.pdf', uri: 'kb://personal-bob-1/o7.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: 'withdrawn' },
   ];
   it('is shown in "my knowledge base" as an alias that no longer holds, with the reason and what to do', async () => {
     const f = fakeApi({ knowledgeDocuments: vi.fn(async () => orphans) });
@@ -119,6 +123,12 @@ describe('a document of status orphaned (an alias whose document is gone)', () =
     expect(row('别名一.pdf').textContent).toMatch(/重新上传/);
     expect(row('别名二.pdf').textContent).toMatch(/已被新版本替换/);
     expect(row('别名三.pdf').textContent).toContain('<b>odd</b> reason'); // a reason it does not know is shown as text, cleaned
+    expect(row('别名四.pdf').textContent).toMatch(/已过期/);
+    expect(row('别名五.pdf').textContent).toMatch(/已被擦除/);
+    expect(row('别名六.pdf').textContent).toMatch(/转换失败/);
+    // the reason lives under duplicateOf: a `reason` at the top of the document is not where idp-cmi puts it
+    expect(row('别名七.pdf').textContent).not.toMatch(/已被撤回/);
+    expect(row('别名七.pdf').textContent).toMatch(/重新上传/);
     expect(container.querySelector('b')).toBeNull();
     expect(within(row('别名一.pdf')).queryByText('重新处理')).toBeNull();
   });
@@ -128,7 +138,7 @@ describe('a document of status orphaned (an alias whose document is gone)', () =
     const confirm = vi.fn(async () => true);
     render(<KnowledgeAdmin api={f.api} bases={bases} confirm={confirm} notify={() => {}} onOpen={() => {}} />);
     await screen.findByText('别名一.pdf');
-    expect(screen.getAllByText(/别名已失效/).length).toBe(3);
+    expect(screen.getAllByText(/别名已失效/).length).toBe(7);
     fireEvent.click(within(screen.getByText('别名一.pdf').closest('tr')!).getByText('撤回'));
     await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect((confirm.mock.calls[0] as unknown as string[])[0]).toMatch(/别名/);

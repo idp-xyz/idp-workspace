@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { KnowledgeDocument } from '../src/KnowledgeDocument.tsx';
+import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
 
 const doc = { documentId: 'd1', title: '运价表 2026', uri: 'kb://me/运价/2026.pdf', status: 'active', version: 2, aliases: ['kb://me/copy/2026-copy.pdf', 'kb://me/old‮/x.pdf'], original: { mediaType: 'application/pdf', byteSize: 10, sha256: 'ab' } };
@@ -184,13 +185,23 @@ describe('KnowledgeDocument', () => {
   });
 
   it('says an orphaned alias no longer holds, with the reason, and asks to upload again', async () => {
-    const f = fake({ knowledgeDocument: vi.fn(async () => ({ documentId: 'o', title: '别名.pdf', uri: 'kb://me/a.pdf', status: 'orphaned', version: 1, reason: 'withdrawn' })), knowledgeOutline: vi.fn(async () => []) });
+    const f = fake({ knowledgeDocument: vi.fn(async () => ({ documentId: 'o', title: '别名.pdf', uri: 'kb://me/a.pdf', status: 'orphaned', version: 1, duplicateOf: { reason: 'withdrawn' } })), knowledgeOutline: vi.fn(async () => []) });
     render(<KnowledgeDocument api={f.api} documentId="o" notify={() => {}} onBack={() => {}} />);
     await screen.findByText('别名.pdf');
     expect(screen.getByText(/别名已失效/)).toBeTruthy();
     expect(screen.getByText(/重新上传/)).toBeTruthy();
     expect(f.raw.knowledgeOutline).not.toHaveBeenCalled();
     expect(screen.queryByText('下载原件')).toBeNull();
+  });
+
+  it('tells a report that idp-cmi limited (twenty an hour) in those words, and keeps what was written', async () => {
+    const f = fake({ reportKnowledge: vi.fn(async () => { throw Object.assign(new ApiError(429, 'RATE_LIMITED', 'slow down')); }) });
+    render(<KnowledgeDocument api={f.api} documentId="d1" notify={() => {}} onBack={() => {}} />);
+    fireEvent.click(await screen.findByText('报错'));
+    fireEvent.change(screen.getByLabelText('哪里不对'), { target: { value: '错了' } });
+    fireEvent.click(screen.getByText('提交报错'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/每小时最多 20 次/));
+    expect((screen.getByLabelText('哪里不对') as HTMLTextAreaElement).value).toBe('错了');
   });
 
   it('says a document that is not there is not there, without anything else', async () => {

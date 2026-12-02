@@ -43,6 +43,7 @@ type fakeCMI struct {
 type fakeCall struct {
 	Method, URI, Auth, ContentType string
 	ContentLength                  int64
+	TransferEncoding               []string
 	Body                           []byte // JSON bodies only; an upload's body is counted, not kept
 }
 
@@ -82,7 +83,7 @@ func (f *fakeCMI) problem(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func (f *fakeCMI) serve(w http.ResponseWriter, r *http.Request) {
-	c := fakeCall{Method: r.Method, URI: r.URL.RequestURI(), Auth: r.Header.Get("Authorization"), ContentType: r.Header.Get("Content-Type"), ContentLength: r.ContentLength}
+	c := fakeCall{Method: r.Method, URI: r.URL.RequestURI(), Auth: r.Header.Get("Authorization"), ContentType: r.Header.Get("Content-Type"), ContentLength: r.ContentLength, TransferEncoding: r.TransferEncoding}
 	isUpload := (r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/original")) || (r.Method == http.MethodPost && r.URL.Path == "/v1/knowledge/imports")
 	f.mu.Lock()
 	f.calls = append(f.calls, c) // recorded when the request arrives: a refusal before idp-cmi is asked leaves nothing here

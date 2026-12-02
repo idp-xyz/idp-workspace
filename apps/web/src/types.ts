@@ -51,8 +51,8 @@ export interface KbIngest { state?: 'queued' | 'running' | 'succeeded' | 'trunca
 export interface KbDocument {
   documentId: string; title: string; uri: string; status: string; version?: number; knowledgeBase?: string; docType?: string; owner?: string;
   validFrom?: string; reviewDue?: string; entities?: Entity[]; aliases?: string[]; ingest?: KbIngest;
-  /** why an alias is orphaned (status orphaned): the document it matched was withdrawn or replaced */
-  reason?: string;
+  /** the document a duplicate is a copy of; for an alias that is orphaned (status orphaned) `reason` says why: withdrawn, expired, erased, failed or replaced */
+  duplicateOf?: { documentId?: string; uri?: string; reason?: string };
   original?: { mediaType: string; byteSize: number; sha256: string };
 }
 export interface KbDuplicate { documentId: string; uri: string }

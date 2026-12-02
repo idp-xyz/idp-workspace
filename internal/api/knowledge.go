@@ -398,6 +398,11 @@ func (a *API) knowledgeImport(w http.ResponseWriter, r *http.Request, p authoriz
 	if media != "application/zip" && media != "application/x-zip-compressed" {
 		return 0, nil, transport.Fail(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA", "an import takes a zip file")
 	}
+	// idp-cmi sizes the buffer of an import from Content-Length: a body of unknown length costs it twice the memory, so the request is
+	// sent on with the length it came with, never chunked, and one that has none is refused here
+	if r.ContentLength < 0 {
+		return 0, nil, transport.Fail(http.StatusLengthRequired, "LENGTH_REQUIRED", "an import needs its size: send the zip with a Content-Length")
+	}
 	return a.stream(w, r, p, http.MethodPost, "/v1/knowledge/imports"+kbQuery(r, kbImportQuery), map[string]string{"Content-Type": "application/zip"}, KnowledgeMaxImport, KnowledgeImportTransfer, "the zip")
 }
 

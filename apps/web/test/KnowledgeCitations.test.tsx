@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { RunSources } from '../src/Sources.tsx';
 import { Inbox } from '../src/Inbox.tsx';
 import { App } from '../src/App.tsx';
-import { Api } from '../src/api.ts';
+import { Api, ApiError } from '../src/api.ts';
 import type { InboxItem, KnowledgeSource } from '../src/types.ts';
 
 const kb = (n: number, extra: Partial<KnowledgeSource> = {}): KnowledgeSource => ({ n, title: `Doc ${n}`, documentId: `doc_${n}`, where: `第 ${n} 页`, source: 'policies', cited: true, ...extra });
@@ -36,6 +36,15 @@ describe('knowledge sources in the citation list', () => {
     fireEvent.click(screen.getByText('提交报错'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/报错失败/));
     expect((screen.getByLabelText('哪里不对') as HTMLTextAreaElement).value).toBe('错了');
+  });
+
+  it('tells a report that idp-cmi limited (twenty an hour) in those words', async () => {
+    const report = vi.fn(async () => { throw new ApiError(429, 'RATE_LIMITED', 'slow down'); });
+    render(<RunSources knowledgeSources={[kb(1)]} knowledge={{ open: () => {}, report }} />);
+    fireEvent.click(screen.getByText('报错'));
+    fireEvent.change(screen.getByLabelText('哪里不对'), { target: { value: '错了' } });
+    fireEvent.click(screen.getByText('提交报错'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/每小时最多 20 次/));
   });
 
   it('has the actions only for a document id that is one, only for knowledge, and only when the page can act', () => {

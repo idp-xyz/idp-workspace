@@ -33,15 +33,19 @@ export async function runQueue<T>(items: T[], worker: (item: T, index: number) =
 
 // ---- what a file is ----
 
-/** a file's text (UTF-8): Blob.text where there is one, a FileReader where there is not */
-function readText(f: Blob): Promise<string> {
-  if (typeof f.text === 'function') return f.text();
-  return new Promise((resolve, reject) => {
+/** a file's text, read as UTF-8 exactly as its bytes are: a byte order mark and the line ends stay (idp-cmi refuses an original that is not the text), and bytes that are not UTF-8 are an error, not a replacement character */
+async function readText(f: Blob): Promise<string> {
+  const buf = typeof f.arrayBuffer === 'function' ? await f.arrayBuffer() : await new Promise<ArrayBuffer>((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve(String(r.result ?? ''));
+    r.onload = () => resolve(r.result as ArrayBuffer);
     r.onerror = () => reject(r.error ?? new Error('unreadable'));
-    r.readAsText(f);
+    r.readAsArrayBuffer(f);
   });
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+  } catch {
+    throw new Error('这个文件不是 UTF-8 文本，知识库只收 UTF-8 的 Markdown 与纯文本：请先转成 UTF-8');
+  }
 }
 
 /** the types whose text is the file itself: nothing converts them, so their text is written with the version and the original is kept beside it */
@@ -72,7 +76,7 @@ export function relativePathOf(f: File): string {
 
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const HAS_HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
-const REFUSED_CHARS = /[\p{Cc}\p{Cf}]/u;
+const REFUSED_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029\\]/u;
 
 /**
  * Why a file's relative path cannot be a document's, or null when it can. The rules are idp-cmi's for the entries of a zip: a path of
@@ -85,7 +89,7 @@ export function pathProblem(path: string): string | null {
   const segments = p.split('/');
   if (segments.some((s) => s === '')) return '路径里有空的一段（开头或结尾的斜杠、连续的斜杠）';
   if (segments.some((s) => s === '.' || s === '..')) return '路径里有 . 或 ..，知识库不收';
-  if (REFUSED_CHARS.test(p)) return '文件名或文件夹名里有控制字符、双向字符或格式字符，知识库不收：请改了名字再传';
+  if (REFUSED_CHARS.test(p)) return '文件名或文件夹名里有控制字符、双向字符、格式字符、行或段分隔符或反斜杠（Windows 打的压缩包拿它当路径分隔符），知识库不收：请改了名字再传';
   return null;
 }
 
@@ -195,7 +199,8 @@ export async function withRetry<T>(fn: () => Promise<T>, retry: RetryOptions = {
     try {
       return await fn();
     } catch (e) {
-      if (!(e instanceof ApiError) || e.status !== 429 || attempt >= TRIES) throw e;
+      // IMPORT_LIMIT is a 429 that waiting a moment does not cure (it is the number of imports in progress): it is told, not tried again
+      if (!(e instanceof ApiError) || e.status !== 429 || e.code === 'IMPORT_LIMIT' || attempt >= TRIES) throw e;
       await (retry.sleep ?? wait)(delays[Math.min(attempt - 1, delays.length - 1)]);
     }
   }
@@ -233,14 +238,15 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
     let written: string | null = null; // the version this file has written: if anything after it fails, that version is revoked
     try {
       const { base, meta } = opts;
-      // a PDF or an Office file is a version that waits for the text its original is converted to; a Markdown or text file is its own text
+      // every version waits for its original: a PDF or an Office file for the text it is converted to, a Markdown or text file with the text it is (idp-cmi
+      // refuses its original if the bytes are not that text), so that the original is what activates the version or finds it to be a copy, as for a zip's entry
       let text = 'placeholder';
       if (isText(media)) {
         if (f.size > MAX_TEXT_BYTES) return set(i, { status: 'failed', message: '文本文件超过 900 KiB，写不进一个文档：请拆开，或转成 PDF 再上传' });
         text = await readText(f);
       }
       const body: Record<string, unknown> = {
-        uri: kbUri(base?.name ?? null, path), title: path.split('/').pop() ?? path, text, ...(isText(media) ? {} : { awaitsOriginal: true }),
+        uri: kbUri(base?.name ?? null, path), title: path.split('/').pop() ?? path, text, awaitsOriginal: true,
         ...(base ? { knowledgeBase: base.name, ...(base.source ? { source: base.source } : {}) } : {}),
         ...(meta.entities.length ? { entities: meta.entities } : {}),
         ...(meta.docType ? { docType: meta.docType } : {}), ...(meta.owner ? { owner: meta.owner } : {}),
@@ -253,6 +259,7 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
       else set(i, { status: 'stored', documentId: doc.documentId });
     } catch (e) {
       let message = messageOf(e);
+      if (e instanceof ApiError && e.status === 422 && written && isText(media)) message = `写进去的文字与文件的字节对不上，CMI 拒绝了它（${message}）：请确认文件是 UTF-8 文本`;
       if (written) {
         try { await api.revokeDocument(written, '上传没有完成，撤回写下的版本'); } catch { message += '（写下的版本没能撤回，请到列表里撤回它）'; }
       }

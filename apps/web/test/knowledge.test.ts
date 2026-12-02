@@ -65,7 +65,7 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect(updates).toContain('运价/b.docx:uploading');
   });
 
-  it('writes a Markdown or text file with its own text and stores its original with it, and says so when the text is too long to write', async () => {
+  it('writes a Markdown or text file with its own text, waiting for its original, and stores the original with it, and says so when the text is too long to write', async () => {
     const s = stub();
     const md = new File(['# 制度\n\n第一条 …'], 'rules.md');
     const big = new File(['x'.repeat(901 * 1024)], 'huge.txt');
@@ -73,7 +73,7 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect(res.map((r) => r.status)).toEqual(['stored', 'failed']);
     expect(s.created).toHaveLength(1);
     expect(s.created[0]).toMatchObject({ uri: 'kb://me/rules.md', text: '# 制度\n\n第一条 …' });
-    expect(s.created[0]).not.toHaveProperty('awaitsOriginal'); // nothing converts it: its text is the file
+    expect(s.created[0]).toMatchObject({ awaitsOriginal: true }); // the version waits for its original like a PDF's, so that the original is what activates it (or is found to be a copy), as for a zip's entry
     expect((s.raw.uploadOriginal.mock.calls[0] as unknown[])[2]).toBe('text/markdown');
     expect(res[1].message).toMatch(/900 KiB/);
   });
@@ -170,6 +170,50 @@ describe('uploadFiles (a folder, a few files)', () => {
   });
 });
 
+describe('Markdown and text files (the text is sent, the original must equal it)', () => {
+  const utf8 = (bytes: number[], name = 'a.md') => new File([new Uint8Array(bytes)], name);
+  const make = (put: (...a: unknown[]) => Promise<unknown> = async () => ({ status: 'active' })) => {
+    const created: Record<string, unknown>[] = [];
+    const raw = {
+      createKnowledgeDocument: vi.fn(async (b: Record<string, unknown>) => { created.push(b); return { documentId: 'd1', status: 'pending' }; }),
+      uploadOriginal: vi.fn(put), revokeDocument: vi.fn(async () => ({})),
+    };
+    return { api: raw as unknown as Api, raw, created };
+  };
+
+  it('keeps a byte order mark and line ends exactly, so the text is the bytes', async () => {
+    const m = make();
+    const res = await uploadFiles(m.api, [utf8([0xef, 0xbb, 0xbf, 0x61, 0x0d, 0x0a, 0x62])], { base: null, meta: noMeta }, () => {});
+    expect(res[0].status).toBe('stored');
+    expect(m.created[0].text).toBe('\ufeffa\r\nb');
+    expect(m.created[0]).toMatchObject({ awaitsOriginal: true });
+  });
+
+  it('refuses a file that is not valid UTF-8 before anything is written, and says why', async () => {
+    const m = make();
+    const res = await uploadFiles(m.api, [utf8([0x61, 0xff, 0xfe, 0x62], 'bad.txt')], { base: null, meta: noMeta }, () => {});
+    expect(res[0].status).toBe('failed');
+    expect(res[0].message).toMatch(/UTF-8/);
+    expect(m.raw.createKnowledgeDocument).not.toHaveBeenCalled();
+  });
+
+  it('tells a 422 of the original (its bytes are not the text) in words of its own, and revokes the version', async () => {
+    const m = make(async () => { throw new ApiError(422, 'INVALID', 'the original is not the text of the version'); });
+    const res = await uploadFiles(m.api, [new File(['# 制度'], 'rules.md')], { base: null, meta: noMeta }, () => {});
+    expect(res[0].status).toBe('failed');
+    expect(res[0].message).toMatch(/对不上/);
+    expect(res[0].message).toMatch(/UTF-8/);
+    expect(m.raw.revokeDocument).toHaveBeenCalledTimes(1);
+    expect(m.raw.uploadOriginal).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not take a 422 of a PDF for that', async () => {
+    const m = make(async () => { throw new ApiError(422, 'INVALID', 'media type is not accepted'); });
+    const res = await uploadFiles(m.api, [new File(['%PDF'], 'a.pdf')], { base: null, meta: noMeta }, () => {});
+    expect(res[0].message).not.toMatch(/对不上/);
+  });
+});
+
 describe('uploadFiles against idp-cmi\'s limits (429, and a version left behind)', () => {
   const tooMany = () => new ApiError(429, 'RATE_LIMITED', 'too many originals are being uploaded by this caller');
   const make = (put: (...a: unknown[]) => Promise<unknown>, extra: Record<string, unknown> = {}) => {
@@ -243,6 +287,17 @@ describe('uploadFiles against idp-cmi\'s limits (429, and a version left behind)
     expect(res[0].status).toBe('failed');
     expect(s.raw.revokeDocument).not.toHaveBeenCalled();
     expect(s.raw.uploadOriginal).not.toHaveBeenCalled();
+  });
+
+  it('does not retry the limit of imports (IMPORT_LIMIT is a 429 that waiting does not cure), and says what it is', async () => {
+    const limit = () => new ApiError(429, 'IMPORT_LIMIT', 'too many imports');
+    const api = { startImport: vi.fn(async () => { throw limit(); }) } as unknown as Api;
+    await expect(startImportWithRetry(api, new Blob(['PK']), {}, retry)).rejects.toMatchObject({ code: 'IMPORT_LIMIT' });
+    expect(api.startImport).toHaveBeenCalledTimes(1);
+    const up = make(async () => { throw limit(); });
+    const res = await run(up.api, [file('a.pdf')]);
+    expect(up.raw.uploadOriginal).toHaveBeenCalledTimes(1);
+    expect(res[0].status).toBe('failed');
   });
 
   it('retries the start of an import on a 429 as well', async () => {

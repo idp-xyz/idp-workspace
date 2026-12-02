@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { friendly } from './errors.ts';
+import { friendly, reportFailure } from './errors.ts';
 import { readLocator } from './locator.ts';
 import type { KbLocator, KnowledgeSource, RunSource } from './types.ts';
 
@@ -203,7 +203,7 @@ function KnowledgeActionsRow({ documentId, where, locator, actions }: { document
       setForm(false);
       setText('');
     } catch (e) {
-      setProblem(friendly(e, '报错失败'));
+      setProblem(reportFailure(e));
     } finally {
       setBusy(false);
     }

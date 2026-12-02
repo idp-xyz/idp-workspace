@@ -30,6 +30,8 @@ export function friendly(e: unknown, what = ''): string {
       return `${prefix}文件太大：${noAddress(m)}`;
     case 'UNSUPPORTED_MEDIA':
       return `${prefix}不支持这种文件：${noAddress(m)}`;
+    case 'IMPORT_LIMIT':
+      return `${prefix}同时进行的导入太多：每人同时最多 3 个，整个租户最多 10 个，排队的压缩包合计最多 1 GiB。等一个导入结束再传。`;
     case 'RATE_LIMITED':
       return `${prefix}请求太频繁，请稍后再试`;
     case 'NOT_CONFIGURED':
@@ -53,4 +55,10 @@ export function runFailure(code: string, message: string): string {
     case 'GUARD_BLOCKED': return '输出被内容护栏拦下';
     default: return [code, noAddress(message)].filter(Boolean).join(' ') || '运行失败';
   }
+}
+
+/** why a report did not go, in the member's words: idp-cmi takes twenty reports an hour of a member (RATE_LIMITED), anything else is told as any failure */
+export function reportFailure(e: unknown): string {
+  if (e instanceof ApiError && e.status === 429 && e.code === 'RATE_LIMITED') return '报错太频繁：每小时最多 20 次，请稍后再试';
+  return friendly(e, '报错失败');
 }

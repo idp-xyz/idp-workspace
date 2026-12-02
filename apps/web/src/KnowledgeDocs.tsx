@@ -26,12 +26,16 @@ export function ingestLabel(d: KbDocument): string {
 /** an alias placeholder (a copy that was stored once: duplicate) or an alias whose document is gone (orphaned): neither holds a document of its own */
 export const isAlias = (d: KbDocument) => d.status === 'duplicate' || d.status === 'orphaned';
 
-const ORPHAN: Record<string, string> = { withdrawn: '它对应的文档已被撤回', replaced: '它对应的文档已被新版本替换' };
+const ORPHAN: Record<string, string> = {
+  withdrawn: '它对应的文档已被撤回', expired: '它对应的文档已过期', erased: '它对应的文档已被擦除',
+  failed: '它对应的文档转换失败，已不在', replaced: '它对应的文档已被新版本替换',
+};
 
 /** for an orphaned alias, what happened and what to do, in words; '' for any other document */
 export function orphanNote(d: KbDocument): string {
   if (d.status !== 'orphaned') return '';
-  const why = d.reason ? (ORPHAN[d.reason] ?? text(d.reason, 120)) : '它对应的文档已不在';
+  const reason = d.duplicateOf?.reason; // idp-cmi puts it under duplicateOf
+  const why = reason ? (ORPHAN[reason] ?? text(reason, 120)) : '它对应的文档已不在';
   return `${why}，请重新上传`;
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../src/api.ts';
-import { friendly, runFailure } from '../src/errors.ts';
+import { friendly, reportFailure, runFailure } from '../src/errors.ts';
 
 describe('friendly', () => {
   it('says what happened in the member\'s terms and never repeats a downstream address', () => {
@@ -22,5 +22,24 @@ describe('friendly', () => {
     expect(runFailure('CANCELED', 'canceled by the owner')).toBe('已取消');
     expect(runFailure('MODEL_ERROR', 'upstream 500 at http://m/v1')).toBe('模型调用失败：upstream 500 at 目标系统');
     expect(runFailure('', '')).toBe('运行失败');
+  });
+});
+
+describe('the limits of the knowledge routes (idp-cmi kb5)', () => {
+  it('says what IMPORT_LIMIT is: three imports of a requester, ten of a tenant, 1 GiB of staged zips, and that waiting for one to end is the cure', () => {
+    const m = friendly(new ApiError(429, 'IMPORT_LIMIT', 'too many imports'), '导入失败');
+    expect(m).toMatch(/3 个/);
+    expect(m).toMatch(/10 个/);
+    expect(m).toMatch(/1 GiB/);
+    expect(m).toMatch(/等/);
+    expect(m).not.toContain('too many imports');
+  });
+
+  it('says a report rate limit as one: twenty an hour', () => {
+    const m = reportFailure(new ApiError(429, 'RATE_LIMITED', 'slow down'));
+    expect(m).toMatch(/每小时/);
+    expect(m).toMatch(/20/);
+    expect(reportFailure(new ApiError(404, 'NOT_FOUND', 'x'))).toMatch(/报错失败/);
+    expect(reportFailure(new Error('down'))).toMatch(/报错失败/);
   });
 });

@@ -650,3 +650,60 @@ func TestKnowledgeTransferWindowsDoNotOutlastIdpCMIs(t *testing.T) {
 		t.Fatalf("an import's window %v must be shorter than a file's %v", KnowledgeImportTransfer, KnowledgeFileTransfer)
 	}
 }
+
+// idp-cmi sizes the buffer of an import from Content-Length (a body of unknown length costs it twice the memory): the request the workspace sends
+// carries the length the member's request had, and is never chunked; a request without a length is refused here, before idp-cmi is asked.
+func TestKnowledgeImportGoesToIdpCMIWithItsLengthAndNeverChunked(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	body := strings.Repeat("z", 100<<10)
+	resp, raw := kbCall(t, srv, "POST", "/v1/knowledge/imports?knowledgeBase=me", "bob-token", strings.NewReader(body), map[string]string{"Content-Type": "application/zip"})
+	if resp.StatusCode != 202 {
+		t.Fatalf("%d %s", resp.StatusCode, raw)
+	}
+	c := f.callsTo("/v1/knowledge/imports")[0]
+	if c.ContentLength != int64(len(body)) {
+		t.Fatalf("idp-cmi saw a length of %d, the member sent %d", c.ContentLength, len(body))
+	}
+	for _, te := range c.TransferEncoding {
+		if te == "chunked" {
+			t.Fatalf("the import reached idp-cmi chunked: %v", c.TransferEncoding)
+		}
+	}
+}
+
+func TestKnowledgeImportWithoutALengthIsRefusedAt411BeforeIdpCMIIsAsked(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	pr, pw := io.Pipe()
+	go func() { _, _ = pw.Write([]byte("PK\x03\x04")); _ = pw.Close() }()
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/knowledge/imports?knowledgeBase=me", pr) // a body of unknown length: chunked
+	req.Header.Set("Authorization", "Bearer bob-token")
+	req.Header.Set("Content-Type", "application/zip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if code, _ := problemOf(t, raw); resp.StatusCode != 411 || code != "LENGTH_REQUIRED" || f.count() != 0 {
+		t.Fatalf("%d %s, %d calls", resp.StatusCode, raw, f.count())
+	}
+}
+
+// an original may be chunked (idp-cmi reserves for it); only an import needs the length
+func TestKnowledgeOriginalOfUnknownLengthStillGoes(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	f.docs["doc-1"] = map[string]any{"uri": "kb://me/a.pdf", "knowledgeBase": "me"}
+	srv := kbServer(t, f.downstream())
+	pr, pw := io.Pipe()
+	go func() { _, _ = pw.Write([]byte("%PDF-1.4")); _ = pw.Close() }()
+	req, _ := http.NewRequest("PUT", srv.URL+"/v1/knowledge/documents/doc-1/original", pr)
+	req.Header.Set("Authorization", "Bearer bob-token")
+	req.Header.Set("Content-Type", "application/pdf")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", err, resp)
+	}
+	resp.Body.Close()
+}

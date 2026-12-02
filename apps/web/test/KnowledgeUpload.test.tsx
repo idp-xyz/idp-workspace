@@ -121,6 +121,14 @@ describe('KnowledgeUpload', () => {
     expect(f.raw.startImport).toHaveBeenCalledTimes(2);
   });
 
+  it('says what the limit of imports is and does not try again by itself', async () => {
+    const f = fake({ startImport: vi.fn(async () => { throw new ApiError(429, 'IMPORT_LIMIT', 'too many imports'); }) });
+    render(<KnowledgeUpload api={f.api} base={null} notify={() => {}} />);
+    pick('选择 zip', [file('pack.zip', '', 'application/zip')]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/3 个.*10 个.*1 GiB/s));
+    expect(f.raw.startImport).toHaveBeenCalledTimes(1);
+  });
+
   it('says that at most two files go up at a time', () => {
     render(<KnowledgeUpload api={fake().api} base={null} notify={() => {}} />);
     expect(screen.getByText(/同时最多 2 个/)).toBeTruthy();

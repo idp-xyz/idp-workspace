@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Api } from './api.ts';
-import { friendly } from './errors.ts';
+import { friendly, reportFailure } from './errors.ts';
 import { ingestLabel, isAlias, orphanNote, statusLabel } from './KnowledgeDocs.tsx';
 import { describeLocator, readLocator, sameLocator } from './locator.ts';
 import { readableUri } from './knowledge.ts';
@@ -109,7 +109,7 @@ export function KnowledgeDocument({ api, documentId, where, locator, notify, onB
       notify('已报错，负责人会看到', 'success');
       setReporting(false);
     } catch (e) {
-      setReportError(friendly(e, '报错失败'));
+      setReportError(reportFailure(e));
     } finally {
       setSending(false);
     }
