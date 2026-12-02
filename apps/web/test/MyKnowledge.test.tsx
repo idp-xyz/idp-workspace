@@ -11,6 +11,7 @@ const docs = [
   { documentId: 'c', title: '空文档', uri: 'kb://personal-bob-1/c.docx', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'failed', error: 'no_text' } },
   { documentId: 'd', title: '正在转换的', uri: 'kb://personal-bob-1/d.pdf', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'running' } },
   { documentId: 'e', title: '</td><img src=x onerror=alert(1)>‮', uri: 'kb://personal-bob-1/e‮.pdf', knowledgeBase: 'personal-bob-1', status: 'active', version: 1, ingest: { state: 'succeeded' } },
+  { documentId: 'f', title: '别的库的文档', uri: 'kb://ops/f.pdf', knowledgeBase: 'ops', status: 'active', version: 1, ingest: { state: 'succeeded' } },
 ];
 
 const fakeApi = (over: Record<string, unknown> = {}) => {
@@ -42,6 +43,7 @@ describe('MyKnowledge', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).not.toContain('‮');
     expect(screen.getByText('</td><img src=x onerror=alert(1)>')).toBeTruthy();
+    expect(screen.queryByText('别的库的文档')).toBeNull(); // not in the member's own base: not "mine"
   });
 
   it('offers "重新处理" for failed and no_text conversions only', async () => {

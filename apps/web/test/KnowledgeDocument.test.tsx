@@ -10,7 +10,7 @@ function fake(extra: Record<string, unknown> = {}) {
   const api = {
     knowledgeDocument: vi.fn(async () => doc),
     knowledgeOutline: vi.fn(async () => outline),
-    readPlace: vi.fn(async () => [{ text: '运价：每公斤 3 元。\n<script>alert(1)</script> <b>bold</b>' }]),
+    readPlace: vi.fn(async () => [{ text: '运价：每公斤 3 元。\n<script>alert(1)</script> <b>bold</b>\u202e' }]),
     downloadOriginal: vi.fn(async () => ({ blob: new Blob(['x']), name: '运价.pdf' })),
     reportKnowledge: vi.fn(async () => ({ reportId: 'r1' })),
     ...extra,
@@ -39,6 +39,7 @@ describe('KnowledgeDocument', () => {
     await waitFor(() => expect(screen.getByText(/<script>alert\(1\)<\/script> <b>bold<\/b>/)).toBeTruthy());
     expect(container.querySelector('script')).toBeNull();
     expect(container.querySelector('b')).toBeNull();
+    expect(container.textContent).not.toContain('\u202e'); // a bidirectional override in the text of a place does not reorder what follows
     expect(screen.getByText(/运价：每公斤 3 元。/).closest('pre, p, div')).toBeTruthy();
   });
 

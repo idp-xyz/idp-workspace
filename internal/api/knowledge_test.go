@@ -561,3 +561,12 @@ func TestKnowledgeBasesAreTheOnesTheMemberManages(t *testing.T) {
 		t.Errorf("carol: %v", got)
 	}
 }
+
+func TestKnowledgeUploadWithoutAMediaTypeIsRefusedBeforeIdpCMIIsAsked(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	resp, raw := kbCall(t, srv, "PUT", "/v1/knowledge/documents/doc-1/original", "bob-token", strings.NewReader("data"), nil)
+	if code, _ := problemOf(t, raw); resp.StatusCode != 415 || code != "UNSUPPORTED_MEDIA" || f.count() != 0 {
+		t.Fatalf("%d %s, %d calls", resp.StatusCode, raw, f.count())
+	}
+}
