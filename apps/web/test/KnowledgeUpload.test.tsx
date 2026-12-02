@@ -129,6 +129,22 @@ describe('KnowledgeUpload', () => {
     expect(f.raw.startImport).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses a zip over 128 MiB on the page, says so with what to do instead, and takes one of exactly 128 MiB', async () => {
+    const f = fake();
+    render(<KnowledgeUpload api={f.api} base={null} notify={() => {}} pollMs={1} />);
+    const big = file('big.zip', '', 'application/zip');
+    Object.defineProperty(big, 'size', { value: 128 * 1024 * 1024 + 1 });
+    pick('选择 zip', [big]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/128 MiB/));
+    expect(screen.getByRole('alert').textContent).toMatch(/几个 zip/);
+    expect(screen.getByRole('alert').textContent).toMatch(/文件夹/);
+    expect(f.raw.startImport).not.toHaveBeenCalled();
+    const exact = file('exact.zip', '', 'application/zip');
+    Object.defineProperty(exact, 'size', { value: 128 * 1024 * 1024 });
+    pick('选择 zip', [exact]);
+    await waitFor(() => expect(f.raw.startImport).toHaveBeenCalledTimes(1));
+  });
+
   it('says that at most two files go up at a time', () => {
     render(<KnowledgeUpload api={fake().api} base={null} notify={() => {}} />);
     expect(screen.getByText(/同时最多 2 个/)).toBeTruthy();

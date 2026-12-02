@@ -614,8 +614,8 @@ func TestKnowledgeUploadWithoutAMediaTypeIsRefusedBeforeIdpCMIIsAsked(t *testing
 func TestKnowledgeImportOverTheZipLimitIsRefusedBeforeIdpCMIHearsOfIt(t *testing.T) {
 	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
 	srv := kbServer(t, f.downstream())
-	req, _ := http.NewRequest("POST", srv.URL+"/v1/knowledge/imports?knowledgeBase=me", io.LimitReader(zeros{}, 257<<20))
-	req.ContentLength = 257 << 20 // idp-cmi's own limit for a zip is 256 MiB (the agreement's note of the CMI side)
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/knowledge/imports?knowledgeBase=me", io.LimitReader(zeros{}, 128<<20+1))
+	req.ContentLength = 128<<20 + 1 // idp-cmi's own limit for a zip is 128 MiB: one byte more is refused here
 	req.Header.Set("Authorization", "Bearer bob-token")
 	req.Header.Set("Content-Type", "application/zip")
 	resp, err := http.DefaultClient.Do(req)
@@ -624,8 +624,28 @@ func TestKnowledgeImportOverTheZipLimitIsRefusedBeforeIdpCMIHearsOfIt(t *testing
 	}
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if code, msg := problemOf(t, raw); resp.StatusCode != 413 || code != "TOO_LARGE" || !strings.Contains(msg, "256 MiB") || f.count() != 0 {
+	code, msg := problemOf(t, raw)
+	if resp.StatusCode != 413 || code != "TOO_LARGE" || !strings.Contains(msg, "128 MiB") || !strings.Contains(msg, "several zips") || f.count() != 0 {
 		t.Fatalf("%d %s, %d calls", resp.StatusCode, raw, f.count())
+	}
+}
+
+func TestKnowledgeImportOfExactlyTheZipLimitPasses(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/knowledge/imports?knowledgeBase=me", io.LimitReader(zeros{}, 128<<20))
+	req.ContentLength = 128 << 20
+	req.Header.Set("Authorization", "Bearer bob-token")
+	req.Header.Set("Content-Type", "application/zip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if resp.StatusCode != 202 || f.uploaded != 128<<20 {
+		t.Fatalf("%d, %d bytes", resp.StatusCode, f.uploaded)
 	}
 }
 

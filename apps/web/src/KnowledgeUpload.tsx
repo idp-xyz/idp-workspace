@@ -13,6 +13,8 @@ import type { KbBase, KbImport } from './types.ts';
 const clip = (s: string, max: number) => { const c = Array.from(s); return c.length <= max ? s : c.slice(0, max - 1).join('') + '…'; };
 const LABEL: Record<FileResult['status'], string> = { waiting: '等待', uploading: '上传中', stored: '已入库', duplicate: '重复', failed: '失败', skipped: '跳过' };
 // a folder input: the attribute is not in React's typings, the browser reads it as the directory picker
+/** the most one zip may be: idp-cmi takes 128 MiB of archive (what it holds once unpacked may be up to 1 GiB) */
+const MAX_ZIP = 128 * 1024 * 1024;
 const DIRECTORY = { webkitdirectory: '' } as Record<string, string>;
 
 export interface KnowledgeUploadProps {
@@ -69,6 +71,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
     const f = list[0];
     if (!m || !f) return;
     if (!/\.zip$/i.test(f.name) && !/zip/.test(f.type)) { setProblem('这个入口只收 zip 压缩包'); return; }
+    if (f.size > MAX_ZIP) { setProblem('这个 zip 超过 128 MiB，没有上传：请拆成几个 zip 再传，或者直接上传文件夹'); return; }
     setBusy(true);
     setResults([]);
     setJob({ state: { status: 'running', entries: [] }, finished: false });

@@ -34,8 +34,8 @@ const (
 	// KnowledgeMaxOriginal is the most one original may be (the agreement: 50 MiB; idp-cmi's limit for the type may be lower).
 	KnowledgeMaxOriginal = 50 << 20
 	// KnowledgeMaxImport is the most one zip of an import may be: idp-cmi keeps the zip in its object store while it unpacks it and takes
-	// at most 256 MiB (the CMI side's note in docs/adr/kb5-api.md); what the zip holds once unpacked may be up to 1 GiB.
-	KnowledgeMaxImport = 256 << 20
+	// at most 128 MiB (the lead's decision, so that one tenant cannot send more than idp-cmi's budgets take); what the zip holds once unpacked may be up to 1 GiB.
+	KnowledgeMaxImport = 128 << 20
 	// KnowledgeFileTransfer is how long an original's upload or download may take (the server's own read and write timeouts are one minute):
 	// idp-cmi's own limit for a file, which the workspace does not outlast.
 	KnowledgeFileTransfer = 10 * time.Minute
@@ -339,13 +339,13 @@ var errBodyTooLarge = errors.New("the body is larger than the limit")
 
 // stream sends the request's body on to idp-cmi without holding it: a body declared over the limit is refused first, one that
 // turns out to be over it is cut at the limit (idp-cmi sees a body that did not finish, never a complete one).
-func (a *API) stream(w http.ResponseWriter, r *http.Request, p authorization.Principal, method, path string, header map[string]string, max int64, window time.Duration, what string) (int, any, error) {
+func (a *API) stream(w http.ResponseWriter, r *http.Request, p authorization.Principal, method, path string, header map[string]string, max int64, window time.Duration, what, hint string) (int, any, error) {
 	ds, err := a.cmi()
 	if err != nil {
 		return 0, nil, err
 	}
 	if r.ContentLength > max {
-		return 0, nil, transport.Fail(http.StatusRequestEntityTooLarge, "TOO_LARGE", what+" is larger than "+strconv.FormatInt(max>>20, 10)+" MiB")
+		return 0, nil, transport.Fail(http.StatusRequestEntityTooLarge, "TOO_LARGE", what+" is larger than "+strconv.FormatInt(max>>20, 10)+" MiB"+hint)
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(window))
@@ -364,7 +364,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, p authorization.Pri
 	resp, f, err := ds.Open(ctx, p, method, path, hdr, body, length)
 	if resp == nil {
 		if body.tripped {
-			return 0, nil, transport.Fail(http.StatusRequestEntityTooLarge, "TOO_LARGE", what+" is larger than "+strconv.FormatInt(max>>20, 10)+" MiB")
+			return 0, nil, transport.Fail(http.StatusRequestEntityTooLarge, "TOO_LARGE", what+" is larger than "+strconv.FormatInt(max>>20, 10)+" MiB"+hint)
 		}
 		return 0, nil, unreachable(f, err)
 	}
@@ -389,7 +389,7 @@ func (a *API) knowledgeUploadOriginal(w http.ResponseWriter, r *http.Request, p 
 	if media == "" {
 		return 0, nil, transport.Fail(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA", "the file's media type is required")
 	}
-	return a.stream(w, r, p, http.MethodPut, "/v1/knowledge/documents/"+id+"/original", map[string]string{"Content-Type": media}, KnowledgeMaxOriginal, KnowledgeFileTransfer, "the file")
+	return a.stream(w, r, p, http.MethodPut, "/v1/knowledge/documents/"+id+"/original", map[string]string{"Content-Type": media}, KnowledgeMaxOriginal, KnowledgeFileTransfer, "the file", "")
 }
 
 func (a *API) knowledgeImport(w http.ResponseWriter, r *http.Request, p authorization.Principal) (int, any, error) {
@@ -403,7 +403,7 @@ func (a *API) knowledgeImport(w http.ResponseWriter, r *http.Request, p authoriz
 	if r.ContentLength < 0 {
 		return 0, nil, transport.Fail(http.StatusLengthRequired, "LENGTH_REQUIRED", "an import needs its size: send the zip with a Content-Length")
 	}
-	return a.stream(w, r, p, http.MethodPost, "/v1/knowledge/imports"+kbQuery(r, kbImportQuery), map[string]string{"Content-Type": "application/zip"}, KnowledgeMaxImport, KnowledgeImportTransfer, "the zip")
+	return a.stream(w, r, p, http.MethodPost, "/v1/knowledge/imports"+kbQuery(r, kbImportQuery), map[string]string{"Content-Type": "application/zip"}, KnowledgeMaxImport, KnowledgeImportTransfer, "the zip", ": split it into several zips, or upload the folder instead")
 }
 
 // the media types an original is served as; any other is an opaque download
