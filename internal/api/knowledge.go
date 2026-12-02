@@ -149,7 +149,7 @@ func unreachable(f *dispatch.Failure, err error) error {
 	return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-cmi is unreachable")
 }
 
-func (a *API) knowledgeRoutes(mux *http.ServeMux) {
+func (a *API) knowledgeRoutes(mux *routeMux) {
 	member := authorization.RoleMember
 	mux.Handle("GET /v1/knowledge/bases", a.role(a.knowledgeBases, member))
 	mux.Handle("GET /v1/knowledge/documents", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {

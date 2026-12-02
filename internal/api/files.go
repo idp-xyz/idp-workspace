@@ -51,7 +51,7 @@ func (c *FileConfig) defaults() {
 }
 
 // fileRoutes: the member's own files in a workspace (D23).
-func (a *API) fileRoutes(mux *http.ServeMux) {
+func (a *API) fileRoutes(mux *routeMux) {
 	member := authorization.RoleMember
 	mux.Handle("POST /v1/workspaces/{ws}/files", a.role(a.uploadFile, member))
 	mux.Handle("GET /v1/workspaces/{ws}/files", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {

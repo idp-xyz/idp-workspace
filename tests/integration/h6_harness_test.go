@@ -236,6 +236,7 @@ type h6 struct {
 	done        chan struct{}
 	runs        map[string]string // thread -> its last run id
 	personTypes []string          // nil = the default list
+	backoff     time.Duration     // the retry delay of a failed erasure; 0 = 20ms
 }
 
 // newH6 builds the environment. The worker is not running until startWorker is called.
@@ -263,6 +264,7 @@ func newH6(t *testing.T) *h6 {
 		"era1":    {e.tenantA, []string{authorization.RoleEraser}},
 		"era2":    {e.tenantA, []string{authorization.RoleEraser}},
 		"erb":     {e.tenantB, []string{authorization.RoleEraser}},
+		"erb2":    {e.tenantB, []string{authorization.RoleEraser}},
 	} {
 		tok, err := identity.DevToken([]byte(devSecret), profile, name, spec.tenant, spec.roles, time.Hour)
 		if err != nil {
@@ -299,7 +301,11 @@ func (h *h6) openEraser() {
 	}
 	er.Blobs = h.blobs
 	er.PersonTypes = h.personTypes
-	er.ErasureBackoff = func(int) time.Duration { return 20 * time.Millisecond }
+	backoff := h.backoff
+	if backoff == 0 {
+		backoff = 20 * time.Millisecond
+	}
+	er.ErasureBackoff = func(int) time.Duration { return backoff }
 	h.er = er
 	h.worker = &erase.Worker{Eraser: er, Host: h.a.Dispatcher.Host, Interval: 40 * time.Millisecond, Backoff: func(int) time.Duration { return 80 * time.Millisecond }}
 	h.a.Erase = h.worker

@@ -965,3 +965,132 @@ func TestH6ProducerPayloadKeyDoesNotBlockVerification(t *testing.T) {
 		t.Errorf("another producer's payload was changed: %v", res)
 	}
 }
+
+// failed is final. An erasure that is retrying is pending (with its attempts, and the reasons in its domains); a request for the same subject
+// meanwhile returns it; after the terminal failure a new request makes a new erasure that takes over, and the old one's sealed subject goes.
+func TestH6FailedIsTerminalAndANewRequestTakesOver(t *testing.T) {
+	h := newH6(t)
+	h.backoff = 250 * time.Millisecond
+	h.setup()
+	zed := h6Subject
+	h.exec(`CREATE TABLE zz_leak (tags text[])`)
+	h.exec(`GRANT SELECT ON zz_leak TO idp_ws_eraser`)
+	h.exec(`INSERT INTO zz_leak VALUES (ARRAY[$1::text])`, zed)
+	h.startWorker()
+	id := h.requestAndApprove(zed, "key-term-0000001")
+	asked := false
+	eventually(t, "the erasure to fail for good", func() bool {
+		st := h.erasureStatus(id)
+		attempts := st["attempts"].(float64)
+		if st["status"] == "failed" {
+			if attempts < 5 {
+				t.Fatalf("failed after only %v attempts: a retrying erasure is pending", attempts)
+			}
+			return true
+		}
+		if attempts >= 1 && attempts < 5 && !asked {
+			if st["status"] != "pending" {
+				t.Fatalf("a retrying erasure is %v, not pending", st["status"])
+			}
+			asked = true
+			// while it retries, asking again returns it
+			again := h.must(200, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": zed, "reason": "again"}, "Idempotency-Key", "key-term-0000002")
+			if again["erasureId"] != id {
+				t.Fatalf("a request while retrying made another erasure: %v", again)
+			}
+		}
+		return false
+	})
+	if !asked {
+		t.Fatal("never saw the erasure retrying")
+	}
+	// the cause is fixed; the subject is not blocked by the dead erasure
+	h.exec(`DROP TABLE zz_leak`)
+	out := h.must(201, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": zed, "reason": "second try"}, "Idempotency-Key", "key-term-0000003")
+	id2 := out["erasureId"].(string)
+	if id2 == id || out["status"] != "awaiting_approval" {
+		t.Fatalf("%v", out)
+	}
+	if n := h.count(`SELECT count(*) FROM erasures WHERE id = $1::uuid AND subject_sealed IS NULL AND status = 'failed'`, id); n != 1 {
+		t.Fatalf("the dead erasure keeps the sealed subject")
+	}
+	h.must(200, "POST", "/api/v1/erasures/"+id2+"/approve", "era2", nil)
+	eventually(t, "the new erasure to verify", func() bool { return h.erasureStatus(id2)["status"] == "verified" })
+	if st := h.erasureStatus(id)["status"]; st != "failed" {
+		t.Fatalf("the old erasure is %v", st)
+	}
+	// and a request now returns the verified one
+	if again := h.must(200, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": zed, "reason": "third"}, "Idempotency-Key", "key-term-0000004"); again["erasureId"] != id2 {
+		t.Fatalf("%v", again)
+	}
+}
+
+// An erasure that errors does not hold the worker: another tenant's erasure verifies meanwhile.
+func TestH6OneFailingErasureDoesNotBlockAnotherTenant(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.exec(`CREATE TABLE zz_leak (tags text[])`)
+	h.exec(`GRANT SELECT ON zz_leak TO idp_ws_eraser`)
+	h.exec(`INSERT INTO zz_leak VALUES (ARRAY[$1::text])`, h6Subject)
+	h.startWorker()
+	a := h.requestAndApprove(h6Subject, "key-tenant-00001")
+	out := h.must(201, "POST", "/api/v1/erasures", "erb", map[string]any{"subject": "someone-in-b", "reason": "left"}, "Idempotency-Key", "key-tenant-00002")
+	b := out["erasureId"].(string)
+	h.must(200, "POST", "/api/v1/erasures/"+b+"/approve", "erb2", nil)
+	eventually(t, "tenant B's erasure to verify", func() bool { return h.must(200, "GET", "/api/v1/erasures/"+b, "erb", nil)["status"] == "verified" })
+	eventually(t, "tenant A's erasure to fail for good", func() bool { return h.erasureStatus(a)["status"] == "failed" })
+}
+
+// A token that holds only ws-eraser reaches the erasure routes and nothing else: every other route of the router is 403.
+func TestH6EraserOnlyTokenIsRefusedOnEveryOtherRoute(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.openEraser()
+	routes := h.a.Routes()
+	if len(routes) < 40 {
+		t.Fatalf("only %d routes recorded", len(routes))
+	}
+	checked := 0
+	for _, pattern := range routes {
+		method, path, _ := strings.Cut(pattern, " ")
+		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/v1/") {
+			continue // the shell's files and the open probes: no API, no data
+		}
+		if strings.HasPrefix(path, "/api/v1/erasures") {
+			continue
+		}
+		for _, seg := range []string{"{ws}", "{id}", "{run}", "{call}", "{thread}", "{app}", "{name}", "{version}", "{subject}", "{doc}"} {
+			path = strings.ReplaceAll(path, seg, "us-ops")
+		}
+		for strings.Contains(path, "{") {
+			i, j := strings.Index(path, "{"), strings.Index(path, "}")
+			path = path[:i] + "x" + path[j+1:]
+		}
+		checked++
+		st, _ := h.call(method, path, "era1", map[string]any{})
+		if st != 403 {
+			t.Errorf("%s answered an eraser-only token with %d", pattern, st)
+		}
+	}
+	if checked < 30 {
+		t.Fatalf("checked only %d routes", checked)
+	}
+}
+
+// Subjects that cannot be the subject of an erasure: 422.
+func TestH6ReservedSubjectsAreRefused(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.openEraser()
+	long := strings.Repeat("s", 513)
+	for i, subject := range []string{"", "   ", "(none)", "erased-1a2b3c4d", "deleted-user", "has\x00control", "tab\tinside", "new\nline", long} {
+		st, out := h.call("POST", "/api/v1/erasures", "era1", map[string]any{"subject": subject, "reason": "r"}, "Idempotency-Key", fmt.Sprintf("key-reserved-%04d", i))
+		if st != 422 {
+			t.Errorf("subject %q: %d %v", subject[:min(len(subject), 20)], st, out)
+		}
+	}
+	if n := h.count(`SELECT count(*) FROM erasures`); n != 0 {
+		t.Fatalf("%d erasures", n)
+	}
+	h.must(201, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": strings.Repeat("s", 512), "reason": "r"}, "Idempotency-Key", "key-reserved-long2")
+}

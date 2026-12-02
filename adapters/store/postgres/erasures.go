@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -28,7 +30,8 @@ func ErasedMarker(erasureID string) string { return "erased-" + erasureID[:8] }
 // ErasureDomains are the purge domains, in order; "verify" is the last.
 var ErasureDomains = []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "references", "invocations", "verify"}
 
-// MaxErasureAttempts is how many times a failed erasure is tried: after that it stays failed, with its reasons in its domains, for an operator.
+// MaxErasureAttempts is how many times an erasure is tried: while it still retries it is pending; after the last attempt it is failed, for good,
+// with its reasons in its domains, for an operator (a new request for the subject then makes a new erasure).
 const MaxErasureAttempts = 5
 
 const erasureCols = `id::text, status, domains, requested_by, coalesce(approved_by, ''), reason_sha256, attempts, created_at, updated_at, tenant_id::text, subject_sealed`
@@ -67,6 +70,25 @@ func (e *Eraser) needKeys() error {
 
 func sha256Hex(s string) string { return hexSHA([]byte(s)) }
 
+// ValidSubject refuses what cannot be the subject of an erasure: nothing, the placeholder "(none)", the markers a deletion or an erasure
+// writes in a name's place (erased-, deleted-), control characters, and more than 512 characters.
+func ValidSubject(subject string) error {
+	switch {
+	case strings.TrimSpace(subject) == "":
+		return errors.New("subject is required")
+	case utf8.RuneCountInString(subject) > 512:
+		return errors.New("subject is at most 512 characters")
+	case subject == "(none)", strings.HasPrefix(subject, "erased-"), strings.HasPrefix(subject, "deleted-"):
+		return errors.New("subject is a reserved name")
+	}
+	for _, r := range subject {
+		if unicode.IsControl(r) {
+			return errors.New("subject has control characters")
+		}
+	}
+	return nil
+}
+
 // RequestErasure records a request. It takes no effect until another eraser approves it. It is idempotent: a subject is one erasure
 // whoever asks and however often (created is false and the existing erasure comes back, in whatever state), and so is the same
 // Idempotency-Key from the same requester (the same key with another request is a CONFLICT). Having nothing to erase is not an error.
@@ -75,8 +97,8 @@ func (e *Eraser) RequestErasure(ctx context.Context, tenant, subject, reason, by
 	if err := e.needKeys(); err != nil {
 		return nil, false, err
 	}
-	if s := strings.TrimSpace(subject); s == "" || len(subject) > 256 {
-		return nil, false, fail("INVALID", "subject is required (at most 256 characters)")
+	if err := ValidSubject(subject); err != nil {
+		return nil, false, fail("INVALID", "%s", err)
 	}
 	if strings.TrimSpace(reason) == "" || len(reason) > 500 {
 		return nil, false, fail("INVALID", "reason is required (at most 500 characters)")
@@ -117,7 +139,7 @@ func (e *Eraser) RequestErasure(ctx context.Context, tenant, subject, reason, by
 			return err
 		}
 		if tag.RowsAffected() == 0 { // the same subject, or the same key, was recorded first
-			if row, err = scanErasure(tx.QueryRow(ctx, `SELECT `+erasureCols+` FROM erasures WHERE subject_hmac = $1`, subjH)); err == nil {
+			if row, err = scanErasure(tx.QueryRow(ctx, `SELECT `+erasureCols+` FROM erasures WHERE subject_hmac = $1 AND status <> 'failed'`, subjH)); err == nil {
 				return nil
 			} else if !isNotFound(err) {
 				return err
@@ -128,6 +150,10 @@ func (e *Eraser) RequestErasure(ctx context.Context, tenant, subject, reason, by
 			return fail("CONFLICT", "the request collided with another; repeat it")
 		}
 		created = true
+		// a terminally failed erasure of this subject is taken over by this one, which runs every domain again with its own sealed subject
+		if _, err := tx.Exec(ctx, `UPDATE erasures SET subject_sealed = NULL, updated_at = now() WHERE subject_hmac = $1 AND status = 'failed' AND id <> $2`, subjH, id); err != nil {
+			return err
+		}
 		// the record of the request names no subject and no reason
 		if err := Audit(ctx, tx, tenant, by, "erasure.request", id, map[string]any{"reasonSha256": sha256Hex(reason)}); err != nil {
 			return err
@@ -269,8 +295,8 @@ func (e *Eraser) ClaimErasures(ctx context.Context, tenant string, lease time.Du
 	var out []string
 	err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `UPDATE erasures SET status = 'running', lease_until = now() + make_interval(secs => $1), updated_at = now()
-			WHERE id IN (SELECT id FROM erasures WHERE (status = 'pending' AND not_before <= now()) OR (status = 'failed' AND attempts < $2 AND not_before <= now()) OR (status = 'running' AND lease_until < now())
-				ORDER BY not_before LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id::text`, lease.Seconds(), MaxErasureAttempts)
+			WHERE id IN (SELECT id FROM erasures WHERE (status = 'pending' AND not_before <= now()) OR (status = 'running' AND lease_until < now())
+				ORDER BY not_before LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id::text`, lease.Seconds())
 		if err != nil {
 			return err
 		}
@@ -626,7 +652,12 @@ func (e *Eraser) failErasure(ctx context.Context, tenant, id, domain string, cau
 			delay = e.ErasureBackoff(attempts)
 		}
 		delay = min(delay, 5*time.Minute)
-		_, err := tx.Exec(ctx, `UPDATE erasures SET status = 'failed', attempts = attempts + 1, lease_until = NULL, not_before = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1`, id, delay.Seconds())
+		// still trying: pending, with the attempts, the next time and the reasons in its domains; after the last attempt: failed, for good
+		next := "pending"
+		if attempts+1 >= MaxErasureAttempts {
+			next = "failed"
+		}
+		_, err := tx.Exec(ctx, `UPDATE erasures SET status = $3, attempts = attempts + 1, lease_until = NULL, not_before = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1`, id, delay.Seconds(), next)
 		return err
 	})
 	if werr != nil {

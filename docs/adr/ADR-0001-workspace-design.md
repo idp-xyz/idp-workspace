@@ -951,3 +951,15 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D37-24 | **`verify` 只查这些字段，并声明查不到的**：整库从目录列出的文本列与文本数组列（此人自己的行：`subject`、`owner`、指派……）按**相等**查；JSON 只查上面那几处（审计细节、调用 `target`、事项 `resolution` 的主体键，事项与工作上下文里人类型的实体）。不再扫别人行里任意的 JSON，所以生产者的 `input` 里有个键恰好等于此人 id 不会让验证永远失败。**不覆盖的（代码里 `VerifyNotCovered`）**：别人内容里的自由文本提到此人；此人的 id 作为非人类型的实体、作为非主体键下的值、作为键、或在生产者或应用的载荷里的别处。读不了某张表仍是错误 | 评审的小问题随 D37-23 解决 |
 
 **红与拿掉实验**：先写测试、看它们红，再改代码。红的：`TestH6ALockedObjectBlocksNobodyElse`（carol 的删除等不到完成）；`TestH6ReferencesNameOnlyPersons`（`{order, 1001}`、`ref.id`、审计里非主体键下的 `1001` 都被改成标记，人类型的该改而改了）；`TestH6PersonTypesAreConfigurable`（`badge` 没被当成人的类型）；`TestH6ProducerPayloadKeyDoesNotBlockVerification`（键等于主体 id，擦除到不了 `verified`）。（为了编译，先加了 `Eraser.PersonTypes` 字段与测试里的对象锁；清扫的测试后来补了一个没有人在等的墓碑，因为任务自己的重试会掩盖清扫。）拿掉实验 T1 到 T7 每一项都被抓住：T1 任务冲整个租户的键；T2 不清扫；T3 擦除冲整个租户的键；T4 任何类型的实体引用都改；T5 任何键下的值都改；T6 验证又去扫生产者载荷；T7 忽略配置的人类型。（T2 第一遍是绿的，补了孤立墓碑的断言后抓住。）
+
+### 终态失败、只擦除令牌、保留的主体名（接 D37-24；2026-12-02 决策人委托维护方决定）
+
+与 HOST、CMI、idp-mcp 一致。**迁移 0009 仍未推送，继续就地改**。**D37-14 里"停在 `failed`、不再重试"的说法，以及重试时用 `failed` 的做法，以下面为准。**
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D37-25 | **`failed` 就是终态**：还在重试的擦除是 `pending`，带 `attempts`、`not_before`，原因写在 `domains` 里；试满 5 次（`MaxErasureAttempts`）才是 `failed`，不再被工作线程领取。唯一索引改成 `(租户, 主体 HMAC) WHERE status <> 'failed'`：一个终态失败的擦除不再占着这个主体。之后对该主体的新请求**新建**一个擦除（201，仍要另一位批准），它自己封存主体、所有域重新做；新建时把旧的终态擦除里封存的主体清掉。重试中的擦除再被请求时仍原样返回（200）。工作线程里一个擦除出错只记日志，继续下一个擦除、下一个租户 | 运维修好原因之后要能再来一次；`failed` 不能既指"在重试"又指"完了" |
+| D37-26 | **只持有 `ws-eraser` 的令牌只能走擦除路由**：认证之后、进路由之前统一检查，主体的角色全是 `ws-eraser` 时，除 `/api/v1/erasures…` 以外的所有路径回 403（包括 `GET /v1/me`，以前只要认证就给）。新加的路由即使忘了写角色检查也是关着的。测试走路由器真实登记的全部路由（`API.Routes()`） | 评审在 idp-mcp 里发现擦除员令牌能读调用审计 |
+| D37-27 | **不能作为擦除主体的名字回 422**：空（或只有空白）、`(none)`、以 `erased-` 或 `deleted-` 开头（那是删除与擦除自己写在名字位置上的标记）、含控制字符、超过 512 个字符（以前是 256 个字节） | 防止误擦标记或占位符 |
+
+**红与拿掉实验**：先写测试、先看红。红的：`TestH6FailedIsTerminalAndANewRequestTakesOver`（重试中的擦除是 `failed`；终态失败后新请求回的是死的旧擦除）、`TestH6EraserOnlyTokenIsRefusedOnEveryOtherRoute`（`GET /v1/me` 回 200）、`TestH6ReservedSubjectsAreRefused`（`(none)`、`erased-…`、`deleted-…`、三种控制字符的名字都被收下并建了擦除）。`TestH6OneFailingErasureDoesNotBlockAnotherTenant` 写出来就是绿的（行为本来就对），是守卫。拿掉实验：U1 失败的擦除仍占着主体；U2 重试中也叫 `failed`；U3 新擦除不清旧的封存主体；U4 去掉擦除员令牌的统一拒绝；U5 保留名被收下；U6 控制字符被收下；U7 没有长度限制——全部被抓住。U8 工作线程在第一个出错的擦除后就停：**没有被抓住**，因为那只让同一轮里排在后面的租户晚一轮（40 毫秒）才被处理，行为上分不出来，守卫测试仍保留。

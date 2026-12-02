@@ -20,7 +20,7 @@ import (
 // callback page is a plain browser navigation with no Authorization header, so the page is the shell itself (served to anyone, it
 // carries no data) and the shell hands the redirect's parameters to POST /v1/me/connections/callback with the member's token. What
 // ties the callback to the person who started is the pending connect recorded for their tenant and subject.
-func (a *API) connectionRoutes(mux *http.ServeMux) {
+func (a *API) connectionRoutes(mux *routeMux) {
 	if a.Connections == nil {
 		// off: the shell's index would otherwise answer these paths (it answers every path it does not know); they are not pages
 		mux.HandleFunc("GET /oauth/", http.NotFound)

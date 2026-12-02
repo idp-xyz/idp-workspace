@@ -15,7 +15,7 @@ import (
 // answers 202 with the job's progress, and a durable job (internal/erase) does the rest. The erasure of a subject is the platform's unified
 // erasure API (POST /api/v1/erasures, approve, status) with its own role, ws-eraser.
 
-func (a *API) eraseRoutes(mux *http.ServeMux) {
+func (a *API) eraseRoutes(mux *routeMux) {
 	member, eraser := authorization.RoleMember, authorization.RoleEraser
 	mux.Handle("DELETE /v1/workspaces/{ws}/conversations/{thread}", a.role(a.conversationDelete, member))
 	mux.Handle("GET /v1/workspaces/{ws}/conversations/{thread}/deletion", a.role(a.conversationDeletion, member))

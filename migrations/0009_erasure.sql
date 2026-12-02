@@ -74,9 +74,10 @@ CREATE TABLE erasures (
   updated_at     timestamptz NOT NULL DEFAULT now(),
   verified_at    timestamptz
 );
-CREATE UNIQUE INDEX erasures_one_per_subject ON erasures (tenant_id, subject_hmac);
+-- a subject is one erasure at a time: a terminally failed one (status failed: five attempts, then an operator's job) does not hold the subject, a new request makes a new erasure
+CREATE UNIQUE INDEX erasures_one_per_subject ON erasures (tenant_id, subject_hmac) WHERE status <> 'failed';
 CREATE UNIQUE INDEX erasures_one_per_key ON erasures (tenant_id, requested_by, idem_key);
-CREATE INDEX erasures_due ON erasures (not_before) WHERE status IN ('pending', 'running', 'failed');
+CREATE INDEX erasures_due ON erasures (not_before) WHERE status IN ('pending', 'running');
 
 -- an object of a file the cleanup deleted, until the object is deleted too: the rows go in the transaction, the objects after it commits
 -- (a row never names an object that is gone), and a failed object delete is tried again from here

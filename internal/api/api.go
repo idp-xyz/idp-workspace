@@ -68,6 +68,7 @@ type API struct {
 	Version string
 
 	invocations *observability.CounterVec
+	routes      []string
 }
 
 type ctxKey int
@@ -103,6 +104,12 @@ func (a *API) authenticate(next http.Handler) http.Handler {
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 			transport.WriteProblem(w, transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "invalid token"))
+			return
+		}
+		// H6: a token that holds only ws-eraser reaches the erasure routes and nothing else, whatever a route checks (a route added without a
+		// role check fails closed)
+		if len(p.Roles) > 0 && onlyRole(p, authorization.RoleEraser) && !strings.HasPrefix(r.URL.Path, "/api/v1/erasures") {
+			transport.WriteProblem(w, transport.Fail(http.StatusForbidden, "FORBIDDEN", "this credential is for erasures only"))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey, p)))
@@ -231,7 +238,7 @@ func (a *API) Handler() http.Handler {
 	if a.Metrics != nil {
 		a.invocations = a.Metrics.Counter("idp_workspace_invocations_total", "Action invocations by target kind and status.", "target", "status")
 	}
-	mux := http.NewServeMux()
+	mux := &routeMux{ServeMux: http.NewServeMux(), patterns: &a.routes}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -660,4 +667,32 @@ func parseManifest(raw []byte) (*workspace.Manifest, []byte, string, error) {
 	}
 	sum := sha256.Sum256(canon)
 	return &m, canon, "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// routeMux is the mux that remembers the patterns registered on it, so that a test can walk the real route list.
+type routeMux struct {
+	*http.ServeMux
+	patterns *[]string
+}
+
+func (m *routeMux) Handle(pattern string, h http.Handler) {
+	*m.patterns = append(*m.patterns, pattern)
+	m.ServeMux.Handle(pattern, h)
+}
+
+func (m *routeMux) HandleFunc(pattern string, f func(http.ResponseWriter, *http.Request)) {
+	*m.patterns = append(*m.patterns, pattern)
+	m.ServeMux.HandleFunc(pattern, f)
+}
+
+// Routes are the patterns of the authenticated API and the shell, as Handler registered them (call it after Handler).
+func (a *API) Routes() []string { return append([]string(nil), a.routes...) }
+
+func onlyRole(p authorization.Principal, role string) bool {
+	for _, r := range p.Roles {
+		if r != role {
+			return false
+		}
+	}
+	return true
 }
