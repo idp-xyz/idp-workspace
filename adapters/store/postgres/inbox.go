@@ -26,6 +26,8 @@ type ItemInput struct {
 	Entities    []workspace.Entity     `json:"entities"`
 	// The web sources of a finished run (D29). Not part of the producers' API (json "-": the endpoint refuses the
 	// fields): only the run follower, which has read and checked the host's event, sets them.
+	// Thread is the conversation the run belongs to, when the follower knows it (H6): an item of a deleted conversation is not written.
+	Thread              string                      `json:"-"`
 	Sources             []workspace.RunSource       `json:"-"`
 	UnverifiedCitations []int                       `json:"-"`
 	KnowledgeSources    []workspace.KnowledgeSource `json:"-"`
@@ -187,6 +189,25 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 		knowledge, _ = json.Marshal(in.KnowledgeSources)
 	}
 	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		// H6: a run that was deleted (or erased) never gets an item again. The locks are the ones the deletion job takes, in its order, so the
+		// check and the insert are one step as far as the job is concerned: the job either sees this item (and deletes it) or this sees the tombstone.
+		if in.Thread != "" {
+			if err := lockThread(ctx, tx, tenant, in.Thread); err != nil {
+				return err
+			}
+		}
+		if run, ok := strings.CutPrefix(in.ExternalRef, "run:"); ok {
+			if err := lockRun(ctx, tx, tenant, run); err != nil {
+				return err
+			}
+			var gone bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_tombstones WHERE run = $1) OR ($2 <> '' AND EXISTS (SELECT 1 FROM thread_deletions WHERE thread_id = $2))`, run, in.Thread).Scan(&gone); err != nil {
+				return err
+			}
+			if gone {
+				return fail("GONE", "the run was deleted")
+			}
+		}
 		var id, status string
 		err := tx.QueryRow(ctx, `SELECT id::text, status FROM inbox_items WHERE workspace_id = $1 AND producer = $2 AND external_ref = $3 FOR UPDATE`, workspaceID, producer, in.ExternalRef).Scan(&id, &status)
 		switch {

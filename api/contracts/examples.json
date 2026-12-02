@@ -1,5 +1,5 @@
 {
-  "description": "idp.telos.workspace 1.6.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
+  "description": "idp.telos.workspace 1.7.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
   "generatedBy": "go test ./internal/workspace -run TestContract -update",
   "examples": [
     {
@@ -960,6 +960,141 @@
       "definition": "KnowledgeBaseList",
       "value": {
         "knowledgeBases": []
+      }
+    },
+    {
+      "definition": "ConversationDeletion",
+      "value": {
+        "threadId": "thr_ops_42",
+        "status": "deleting",
+        "requestedAt": "2026-11-04T09:00:00Z"
+      }
+    },
+    {
+      "definition": "ConversationDeletion",
+      "value": {
+        "threadId": "thr_ops_43",
+        "status": "awaiting_session",
+        "requestedAt": "2026-11-04T09:00:00Z"
+      }
+    },
+    {
+      "definition": "ConversationDeletion",
+      "value": {
+        "threadId": "thr_ops_44",
+        "status": "done",
+        "requestedAt": "2026-11-04T09:00:00Z",
+        "doneAt": "2026-11-04T09:00:03Z"
+      }
+    },
+    {
+      "definition": "Erasure",
+      "value": {
+        "erasureId": "8a1b2c3d-0000-4000-8000-000000000007",
+        "status": "awaiting_approval",
+        "domains": {
+          "audit": {
+            "status": "pending",
+            "rows": 0
+          },
+          "connections": {
+            "status": "pending",
+            "rows": 0
+          },
+          "contexts": {
+            "status": "pending",
+            "rows": 0
+          },
+          "files": {
+            "status": "pending",
+            "rows": 0
+          },
+          "inbox": {
+            "status": "pending",
+            "rows": 0
+          },
+          "invocations": {
+            "status": "pending",
+            "rows": 0
+          },
+          "jobs": {
+            "status": "pending",
+            "rows": 0
+          },
+          "marks": {
+            "status": "pending",
+            "rows": 0
+          },
+          "verify": {
+            "status": "pending",
+            "rows": 0
+          }
+        },
+        "requestedBy": "svc-eraser-1",
+        "reasonSha256": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+        "attempts": 0,
+        "createdAt": "2026-11-04T09:00:00Z",
+        "updatedAt": "2026-11-04T09:00:00Z"
+      }
+    },
+    {
+      "definition": "Erasure",
+      "value": {
+        "erasureId": "8a1b2c3d-0000-4000-8000-000000000008",
+        "status": "verified",
+        "domains": {
+          "audit": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "connections": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "contexts": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "files": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "inbox": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "invocations": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "jobs": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "marks": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "verify": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          }
+        },
+        "requestedBy": "svc-eraser-1",
+        "approvedBy": "svc-eraser-2",
+        "reasonSha256": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+        "attempts": 1,
+        "createdAt": "2026-11-04T09:00:00Z",
+        "updatedAt": "2026-11-04T09:00:03Z"
       }
     }
   ]

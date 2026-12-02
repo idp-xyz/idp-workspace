@@ -128,6 +128,7 @@ func (s *Store) ListConversations(ctx context.Context, tenant, workspaceID, subj
 				(array_agg(result->>'id' ORDER BY created_at DESC))[1]
 			FROM action_invocations
 			WHERE workspace_id = $1 AND subject = $2 AND status = 'succeeded' AND target->>'kind' = 'host.run' AND coalesce(result->>'threadId', '') <> ''
+			AND NOT EXISTS (SELECT 1 FROM thread_deletions d WHERE d.tenant_id = action_invocations.tenant_id AND d.subject = action_invocations.subject AND d.thread_id = action_invocations.result->>'threadId')
 			GROUP BY 1, 2, 3, 4 ORDER BY max(created_at) DESC LIMIT $3`, workspaceID, subject, limit)
 		if err != nil {
 			return err
@@ -166,4 +167,16 @@ func (s *Store) ListInvocations(ctx context.Context, tenant, workspaceID, subjec
 		return rows.Err()
 	})
 	return out, err
+}
+
+// Gone reports whether the member's conversation (field "threadId") or run (field "id") was deleted by them: the answer is then 410, not 404
+// (H6). A deletion job is the proof; the run is known through its tombstone, which names its thread.
+func (s *Store) Gone(ctx context.Context, tenant, subject, field, value string) (bool, error) {
+	q := `SELECT EXISTS (SELECT 1 FROM thread_deletions WHERE subject = $1 AND thread_id = $2)`
+	if field == "id" {
+		q = `SELECT EXISTS (SELECT 1 FROM run_tombstones t JOIN thread_deletions d ON d.thread_id = t.thread_id WHERE d.subject = $1 AND t.run = $2)`
+	}
+	var gone bool
+	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error { return tx.QueryRow(ctx, q, subject, value).Scan(&gone) })
+	return gone, err
 }

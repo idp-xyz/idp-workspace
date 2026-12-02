@@ -2,14 +2,14 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
 import type { Api } from './api.ts';
 import { connectionPath } from './connections.ts';
-import { friendly, runFailure } from './errors.ts';
-import { launchable } from './Launcher.tsx';
+import { friendly, isGone, runFailure } from './errors.ts';
+import { forgetThread, launchable } from './Launcher.tsx';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
 import { applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, turnsFromMessages, withRunFiles } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, ToolStep, Turn } from './agent/events.ts';
-import type { ActionContract, Conversation, InstalledApp, MemberFile, Workspace } from './types.ts';
+import type { ActionContract, Conversation, ConversationDeletion, InstalledApp, MemberFile, Workspace } from './types.ts';
 
 // Conversations with the agents (ADR-0001 D22): a member talks to an agent an installed app offers
 // (a host.run action that takes a message), sees the run as it happens - the words as they stream, each
@@ -59,7 +59,8 @@ function takesMessage(schema: Record<string, unknown>): boolean {
   return required.every((r) => r === 'message');
 }
 
-const TITLE_KEY = (ws: string, thread: string) => `idp.conversation-title/${ws}/${thread}`;
+// The browser keeps the member's choice of agent (an app/action name) and nothing they wrote: a conversation's title is read from idp-host
+// (the thread's first message) when the list is shown and lives in memory only (H6).
 const AGENT_KEY = (ws: string) => `idp.conversation-agent/${ws}`;
 
 export interface ConversationsProps {
@@ -74,6 +75,8 @@ export interface ConversationsProps {
   onOpenConnection?(id: string): void;
   /** "open" and "report" for the knowledge sources under an answer (D35); absent when the workspace has no knowledge base */
   knowledge?: KnowledgeActions;
+  /** how often the progress of a deletion is asked for, in milliseconds (default 1500) */
+  pollMs?: number;
 }
 
 // What a tool call that needs a connection offers (idp.host/authorization.required, ADR-0001 D30): the connection's title from the
@@ -82,10 +85,12 @@ interface ConnectionPrompt { titleOf(id: string): string; open?(id: string): voi
 const ConnectionPromptContext = createContext<ConnectionPrompt>({ titleOf: (id) => id });
 const KnowledgeContext = createContext<KnowledgeActions | undefined>(undefined);
 
-export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConnection, knowledge }: ConversationsProps) {
+export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConnection, knowledge, pollMs = 1500 }: ConversationsProps) {
   const [roles, setRoles] = useState<string[] | null | undefined>(undefined);
   const [list, setList] = useState<Conversation[]>([]);
   const [titles, setTitles] = useState<Record<string, string>>({});
+  // conversations the member asked to delete and the job has not finished (H6): thread -> status
+  const [deleting, setDeleting] = useState<Record<string, ConversationDeletion['status']>>({});
   const [agentKey, setAgentKey] = useState<string>(() => localStorage.getItem(AGENT_KEY(ws.name)) ?? '');
   const [threadId, setThreadId] = useState<string | null>(open ?? null);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -134,29 +139,70 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
 
   const refreshList = useCallback(() => api.conversations(ws.name).then(setList).catch(() => {}), [api, ws]);
   useEffect(() => { void refreshList(); }, [refreshList]);
+  // a deletion that was under way when the page was loaded: its progress is shown again
+  useEffect(() => {
+    let on = true;
+    api.conversationDeletions(ws.name).then((ds) => {
+      if (on && ds.length) setDeleting((cur) => ({ ...cur, ...Object.fromEntries(ds.filter((d) => d.status !== 'done').map((d) => [d.threadId, d.status])) }));
+    }).catch(() => {});
+    return () => { on = false; };
+  }, [api, ws]);
 
-  // a conversation's title is its first question; read once from idp-host, kept in this browser
+  /** the conversation is gone (the member deleted it, here or in another tab): forget its id everywhere, say so, and leave the member in a new conversation */
+  const gone = useCallback((thread: string, say = true) => {
+    forgetThread(sessionStorage, thread);
+    setList((l) => l.filter((c) => c.threadId !== thread));
+    setThreadId((cur) => (cur === thread ? null : cur));
+    if (say) notify('这个会话已删除', 'info');
+  }, [notify]);
+
+  // the progress of the deletions in flight, until each job is done
+  const deletingKeys = Object.keys(deleting).sort().join('|');
+  useEffect(() => {
+    if (!deletingKeys) return;
+    let on = true;
+    (async () => {
+      while (on) {
+        await new Promise((r) => setTimeout(r, pollMs));
+        for (const th of deletingKeys.split('|')) {
+          if (!on) return;
+          try {
+            const j = await api.conversationDeletion(ws.name, th);
+            if (!on) return;
+            if (j.status === 'done') {
+              setDeleting((cur) => Object.fromEntries(Object.entries(cur).filter(([k]) => k !== th)));
+              notify('会话已删除', 'success');
+            } else {
+              setDeleting((cur) => (cur[th] && cur[th] !== j.status ? { ...cur, [th]: j.status } : cur));
+            }
+          } catch { /* asked again at the next round */ }
+        }
+      }
+    })();
+    return () => { on = false; };
+  }, [deletingKeys, api, ws, notify, pollMs]);
+
+  // a conversation's title is its first question, read from idp-host through the workspace (and kept in memory only: nothing the member
+  // wrote goes into the browser's storage). A conversation idp-host no longer has is dropped from the list.
   useEffect(() => {
     const missing = list.filter((c) => !titles[c.threadId]).slice(0, 25);
     if (missing.length === 0) return;
     let on = true;
     (async () => {
       for (const c of missing) {
-        const cached = localStorage.getItem(TITLE_KEY(ws.name, c.threadId));
-        let title = cached ?? '';
-        if (!title) {
-          try {
-            const msgs = await api.threadMessages(ws.name, c.threadId);
-            title = msgs.find((m) => m.role === 'user')?.content?.trim() ?? '';
-            if (title) localStorage.setItem(TITLE_KEY(ws.name, c.threadId), title.slice(0, 200));
-          } catch { title = ''; }
+        let title = '';
+        try {
+          const msgs = await api.threadMessages(ws.name, c.threadId);
+          title = msgs.find((m) => m.role === 'user')?.content?.trim().slice(0, 200) ?? '';
+        } catch (e) {
+          if (isGone(e)) { if (on) gone(c.threadId, false); continue; }
         }
         if (!on) return;
         setTitles((t) => ({ ...t, [c.threadId]: title || '（无标题）' }));
       }
     })();
     return () => { on = false; };
-  }, [api, ws, list, titles]);
+  }, [api, ws, list, titles, gone]);
 
   useEffect(() => { if (open) { setThreadId(open); setSideOpen(false); } }, [open]);
   useEffect(() => { if (agent) localStorage.setItem(AGENT_KEY(ws.name), agent.key); }, [agent, ws]);
@@ -208,7 +254,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     setTurns([]);
     (async () => {
       try {
-        const [messages, runs] = await Promise.all([api.threadMessages(ws.name, threadId), api.threadRuns(ws.name, threadId).catch(() => [])]);
+        const [messages, runs] = await Promise.all([api.threadMessages(ws.name, threadId), api.threadRuns(ws.name, threadId).catch((e) => { if (isGone(e)) throw e; return []; })]);
         if (!on) return;
         const ordered = runs.slice().sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
         let ts = turnsFromMessages(messages, ordered);
@@ -229,13 +275,16 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
         const delivered = await api.files(ws.name).catch(() => [] as MemberFile[]);
         if (on && delivered.length) setTurns((cur) => withRunFiles(cur, delivered));
       } catch (e) {
-        if (on) notify(friendly(e, '读取对话失败'), 'error');
+        if (on) {
+          if (isGone(e)) gone(threadId); // deleted: said so, and a new conversation is what is left
+          else notify(friendly(e, '读取对话失败'), 'error');
+        }
       } finally {
         if (on) setLoading(false);
       }
     })();
     return () => { on = false; };
-  }, [api, ws, threadId, followRun, stopFollowing, notify]);
+  }, [api, ws, threadId, followRun, stopFollowing, notify, gone]);
   useEffect(() => () => stopFollowing(), [stopFollowing]);
 
   // The agent of the conversation that is open owns its idp-host thread; a message always goes to it, never to
@@ -261,7 +310,6 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
       }
       if (!threadId && res.threadId) {
         skipLoad.current = res.threadId;
-        localStorage.setItem(TITLE_KEY(ws.name, res.threadId), question.slice(0, 200));
         setTitles((t) => ({ ...t, [res.threadId!]: question }));
         setList((l) => [{ threadId: res.threadId!, app: agent.app.manifest.name, action: agent.contract.name, agent: agent.agent, runs: 1, firstAt: new Date().toISOString(), lastAt: new Date().toISOString(), lastRunId: res.id! }, ...l]);
         setThreadId(res.threadId);
@@ -270,8 +318,29 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
       setTurns((ts) => ts.map((t, i) => (i === index ? start : t)));
       followRun(res.id, index, '', start);
     } catch (e) {
+      if (isGone(e) && threadId) { // the conversation was deleted (in another tab): the question is kept for the new conversation this leaves
+        gone(threadId);
+        setDraft(question);
+        return;
+      }
       const message = friendly(e);
       setTurns((ts) => ts.map((t, i) => (i === index && t.kind === 'assistant' ? { ...t, status: 'failed', error: { code: 'INVOKE', message } } : t)));
+    }
+  };
+
+  /** deletes the open conversation after asking; the workspace answers at once and a durable job finishes (idp-host, then this workspace) */
+  const remove = async (c: Conversation) => {
+    if (!(await confirm('删除这个会话？\n\n它的消息、运行记录、收件箱里的结果和智能体交付的文件都会被永久删除，不能恢复。'))) return;
+    try {
+      const job = await api.deleteConversation(ws.name, c.threadId);
+      forgetThread(sessionStorage, c.threadId);
+      if (threadId === c.threadId) { stopFollowing(); setThreadId(null); setTurns([]); }
+      setList((l) => l.filter((x) => x.threadId !== c.threadId));
+      if (job.status === 'done') notify('会话已删除', 'success');
+      else setDeleting((cur) => ({ ...cur, [c.threadId]: job.status }));
+    } catch (e) {
+      if (isGone(e)) gone(c.threadId);
+      else notify(friendly(e, '删除会话失败'), 'error');
     }
   };
 
@@ -365,13 +434,18 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           </label>
         </div>
         <ul className="chat-list">
-          {list.length === 0 && <li className="muted empty">还没有对话</li>}
+          {list.length === 0 && Object.keys(deleting).length === 0 && <li className="muted empty">还没有对话</li>}
           {list.map((c) => (
             <li key={c.threadId}>
               <button type="button" className={`chat-item ${c.threadId === threadId ? 'active' : ''}`} onClick={() => select(c)}>
                 <span className="chat-item-title">{titles[c.threadId] ?? '…'}</span>
                 <span className="chat-item-meta">{agents.find((a) => a.key === `${c.app}/${c.action}`)?.title ?? c.agent} · {when(c.lastAt)}</span>
               </button>
+            </li>
+          ))}
+          {Object.entries(deleting).map(([th, st]) => (
+            <li key={`deleting-${th}`} className="chat-item deleting">
+              <div role="status">{st === 'awaiting_session' ? '等你重新登录后继续删除这个会话（重新登录，或刷新页面，就会继续）' : '正在删除会话…'}</div>
             </li>
           ))}
         </ul>
@@ -384,6 +458,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
             {shownAgent ? <span className="muted"> · 智能体 {shownAgent.agent}</span> : current && <span className="muted"> · 这个智能体已不可用</span>}
           </div>
           {live?.kind === 'assistant' && busy && <button type="button" className="secondary" onClick={() => cancel(live)}>停止</button>}
+          {current && <button type="button" className="ghost danger" aria-label="删除会话" onClick={() => remove(current)}>删除会话</button>}
         </div>
         <div className="transcript" role="log" aria-live="polite">
           {loading && <p className="muted">正在读取对话…</p>}

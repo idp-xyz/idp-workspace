@@ -142,6 +142,19 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 	if err != nil {
 		return 0, nil, err
 	}
+	// H6: nothing continues a conversation the member deleted (idp-host would refuse with 410 too), and nobody starts anything once their erasure is approved
+	if thread := firstNonEmpty(in.ThreadID, wctxThread(wctx)); thread != "" {
+		if gone, err := a.Store.Gone(r.Context(), p.Tenant, p.Subject, "threadId", thread); err != nil {
+			return 0, nil, err
+		} else if gone {
+			return 0, nil, transport.Fail(http.StatusGone, "GONE", "this conversation was deleted")
+		}
+	}
+	if erased, err := a.Store.SubjectErased(r.Context(), p.Tenant, p.Subject); err != nil {
+		return 0, nil, err
+	} else if erased {
+		return 0, nil, transport.Fail(http.StatusConflict, "SUBJECT_ERASED", "an erasure of this subject was approved")
+	}
 	if in.ThreadID != "" { // this call's thread, without touching the stored work context
 		c := workspace.WorkContext{WorkspaceID: m.Workspace.ID, Subject: p.Subject}
 		if wctx != nil {
@@ -230,4 +243,11 @@ func overlaps(a, b []string) bool {
 		}
 	}
 	return false
+}
+
+func wctxThread(c *workspace.WorkContext) string {
+	if c == nil {
+		return ""
+	}
+	return c.Thread
 }

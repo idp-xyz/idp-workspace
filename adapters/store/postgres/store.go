@@ -45,6 +45,8 @@ type Store struct {
 	Now  func() time.Time // injectable clock (tests)
 	// Blobs keeps members' file contents in an object store (D24); nil = in the database.
 	Blobs Blobs
+	// Keys is the erasure master key's derivations (H6): the HMAC of a subject, to ask whether an erasure was approved for one; nil = not configured.
+	Keys *Keys
 }
 
 // Open connects as the service role and verifies that RLS applies to it.
@@ -58,8 +60,9 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	var super, bypass bool
-	err = pool.QueryRow(ctx, `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`).Scan(&super, &bypass)
+	var super, bypass, eraser bool
+	err = pool.QueryRow(ctx, `SELECT rolsuper, rolbypassrls, (SELECT coalesce(bool_or(pg_has_role(current_user, e.oid, 'member')), false) FROM pg_roles e WHERE e.rolname = '`+EraserRole+`')
+		FROM pg_roles WHERE rolname = current_user`).Scan(&super, &bypass, &eraser)
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("database unreachable or role unknown: %w", err)
@@ -67,6 +70,10 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if super || bypass {
 		pool.Close()
 		return nil, errors.New("refusing to run as a superuser or BYPASSRLS role: row-level security would not apply; connect as a member of " + AppRole)
+	}
+	if eraser { // H6: the two logins stay apart; the erasure login is IDP_ERASER_DATABASE_URL's
+		pool.Close()
+		return nil, errors.New("refusing to run as a member of " + EraserRole + ": the erasure login is for IDP_ERASER_DATABASE_URL, the service connects as a member of " + AppRole)
 	}
 	var version int
 	if err := pool.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&version); err != nil {

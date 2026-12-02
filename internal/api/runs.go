@@ -44,6 +44,12 @@ func (a *API) owned(r *http.Request, p authorization.Principal, m *postgres.Memb
 	if !hostID.MatchString(value) {
 		return transport.Fail(http.StatusNotFound, "NOT_FOUND", "no such "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" in this workspace")
 	}
+	// H6: what the member deleted answers 410, not 404, so that a tab holding the old id can say so
+	if gone, err := a.Store.Gone(r.Context(), p.Tenant, p.Subject, field, value); err != nil {
+		return err
+	} else if gone {
+		return transport.Fail(http.StatusGone, "GONE", "this "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" was deleted")
+	}
 	if _, err := a.Store.InvocationByResult(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, field, value); err != nil {
 		var se *postgres.Error
 		if errors.As(err, &se) && se.Code == "NOT_FOUND" {
@@ -74,7 +80,20 @@ func (a *API) conversations(r *http.Request, p authorization.Principal) (int, an
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	out, err := a.Store.ListConversations(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, limit)
-	return 200, map[string]any{"conversations": out}, err
+	if err != nil {
+		return 0, nil, err
+	}
+	// deletions in progress: the member's session is alive now, so a job that waits for it is given the credential; the page shows the progress
+	deleting := []workspace.ConversationDeletion{}
+	if a.Erase != nil {
+		a.adoptDeletions(r, p)
+		if jobs, err := a.Erase.Eraser.PendingDeletions(r.Context(), p.Tenant, p.Subject); err == nil {
+			for _, j := range jobs {
+				deleting = append(deleting, j.View())
+			}
+		}
+	}
+	return 200, map[string]any{"conversations": out, "deletions": deleting}, nil
 }
 
 func (a *API) runGet(r *http.Request, p authorization.Principal) (int, any, error) {

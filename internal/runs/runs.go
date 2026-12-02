@@ -62,6 +62,7 @@ type Run struct {
 	Subject   string
 	Token     string // the credential the run was created with
 	RunID     string
+	Thread    string // the conversation the run is in, when known: an item of a deleted conversation is not written (H6)
 	Title     string // what the member asked for (the action's title)
 	Entities  []workspace.Entity
 }
@@ -69,6 +70,9 @@ type Run struct {
 // Started puts the "running" item; call it before Follow.
 func (f *Follower) Started(ctx context.Context, r Run) error {
 	_, _, err := f.Store.PutItem(ctx, r.Tenant, r.Workspace, Producer, f.item(r, r.Title+" — running", "The agent run "+r.RunID+" has started."))
+	if deleted(err) {
+		return nil
+	}
 	return err
 }
 
@@ -148,6 +152,12 @@ func (f *Follower) Follow(r Run) {
 	f.put(r, title, summary, nil, src)
 }
 
+// deleted reports whether the item was refused because its run (or conversation) was deleted: that is no failure to log (H6).
+func deleted(err error) bool {
+	var se *postgres.Error
+	return errors.As(err, &se) && se.Code == "GONE"
+}
+
 // sourceSet is what the follower keeps of the host's idp.host/run.sources event, after checking it.
 type sourceSet struct {
 	sources    []workspace.RunSource
@@ -166,7 +176,7 @@ func (f *Follower) put(r Run, title, summary string, due *time.Time, src *source
 		in.Sources, in.UnverifiedCitations = src.sources, src.unverified
 		in.KnowledgeSources, in.UnlistedCitations = src.knowledge, src.unlisted
 	}
-	if _, _, err := f.Store.PutItem(context.Background(), r.Tenant, r.Workspace, Producer, in); err != nil && f.Log != nil {
+	if _, _, err := f.Store.PutItem(context.Background(), r.Tenant, r.Workspace, Producer, in); err != nil && f.Log != nil && !deleted(err) {
 		f.Log.Warn("run item not put into the inbox", "run", r.RunID, "error", err)
 	}
 }
@@ -175,7 +185,7 @@ func (f *Follower) item(r Run, title, summary string) postgres.ItemInput {
 	if len(title) > 300 {
 		title = title[:299] + "…"
 	}
-	return postgres.ItemInput{ExternalRef: "run:" + r.RunID, Kind: workspace.ItemRun, Title: title, Summary: summary,
+	return postgres.ItemInput{Thread: r.Thread, ExternalRef: "run:" + r.RunID, Kind: workspace.ItemRun, Title: title, Summary: summary,
 		Ref:       workspace.Ref{System: "host", Kind: "run", ID: r.RunID},
 		Assignees: workspace.Assignees{Subjects: []string{r.Subject}, Roles: []string{}}, Priority: "normal", Entities: r.Entities}
 }

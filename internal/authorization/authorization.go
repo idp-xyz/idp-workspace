@@ -12,6 +12,9 @@ const (
 	RoleAdmin    = "ws-admin"
 	RoleMember   = "ws-member"
 	RoleProducer = "ws-producer"
+	// RoleEraser (H6) requests and approves the erasure of a subject: only that, and no read of content. An administrator does not hold it
+	// by being one: the two-person rule needs erasers who are not the people who run the workspace.
+	RoleEraser = "ws-eraser"
 )
 
 // Principal is an authenticated caller.

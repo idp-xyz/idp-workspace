@@ -24,6 +24,7 @@ import (
 	"idp-workspace/internal/canonical"
 	"idp-workspace/internal/connections"
 	"idp-workspace/internal/dispatch"
+	"idp-workspace/internal/erase"
 	"idp-workspace/internal/observability"
 	"idp-workspace/internal/runs"
 	"idp-workspace/internal/schema"
@@ -58,6 +59,8 @@ type API struct {
 	AppTokens *apptoken.Signer
 	// Connections is the connected services (D30); nil = off: no routes, no page, nothing in /v1/me.
 	Connections *connections.Service
+	// Erase is the worker of the deletion jobs and the subject erasures (H6, D37); nil = the deletion and erasure routes answer 503 NOT_CONFIGURED.
+	Erase *erase.Worker
 	// Files keeps members' files and signs runs' tickets for them (D23).
 	Files   FileConfig
 	Log     *slog.Logger
@@ -151,7 +154,7 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &pb):
 	case errors.As(err, &se):
-		status := map[string]int{"NOT_FOUND": 404, "CONFLICT": 409, "FORBIDDEN": 403, "INVALID": 422, "QUOTA": 409, "TICKET_SPENT": 409, "TICKET_ENDED": 401}[se.Code]
+		status := map[string]int{"NOT_FOUND": 404, "CONFLICT": 409, "FORBIDDEN": 403, "INVALID": 422, "QUOTA": 409, "TICKET_SPENT": 409, "TICKET_ENDED": 401, "GONE": 410, "NOT_CONFIGURED": 503}[se.Code]
 		if status == 0 {
 			status = 500
 		}
@@ -621,6 +624,7 @@ func (a *API) Handler() http.Handler {
 	})
 	mux.Handle("POST /v1/workspaces/{ws}/apps/{app}/token", a.role(a.appToken, member))
 	a.connectionRoutes(mux)
+	a.eraseRoutes(mux)
 	mux.HandleFunc("GET /", a.web)
 	return a.authenticate(mux)
 }

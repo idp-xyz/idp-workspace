@@ -418,6 +418,38 @@ type Conversation struct {
 	LastRunID string    `json:"lastRunId"`
 }
 
+// ConversationDeletion is the progress of deleting one conversation (H6, D37): the member asked, and a durable job does the rest. status is
+// "deleting" while the job works or retries, "awaiting_session" while idp-host needs a credential of the member's that is no longer valid
+// (the job goes on at the member's next request), and "done" when idp-host and this workspace no longer hold the conversation.
+type ConversationDeletion struct {
+	ThreadID    string     `json:"threadId"`
+	Status      string     `json:"status"`
+	RequestedAt time.Time  `json:"requestedAt"`
+	DoneAt      *time.Time `json:"doneAt,omitempty"`
+}
+
+// ErasureDomain is one purge domain of a subject erasure.
+type ErasureDomain struct {
+	Status string     `json:"status"` // pending | done | failed
+	Rows   int        `json:"rows"`
+	At     *time.Time `json:"at,omitempty"`
+	Error  string     `json:"error,omitempty"`
+}
+
+// Erasure is the erasure of a subject (H6, D37): requested by one eraser, approved by another, the subject kept only as an HMAC.
+// The record is kept for good as the record of the processing: it names the requester, the approver and the digest of the reason.
+type Erasure struct {
+	ID           string                   `json:"erasureId"`
+	Status       string                   `json:"status"` // awaiting_approval | pending | running | verified | failed
+	Domains      map[string]ErasureDomain `json:"domains"`
+	RequestedBy  string                   `json:"requestedBy"`
+	ApprovedBy   string                   `json:"approvedBy,omitempty"`
+	ReasonSHA256 string                   `json:"reasonSha256"`
+	Attempts     int                      `json:"attempts"`
+	CreatedAt    time.Time                `json:"createdAt"`
+	UpdatedAt    time.Time                `json:"updatedAt"`
+}
+
 // Problem is a stable error code with a safe message.
 type Problem struct {
 	Code    string `json:"code"`

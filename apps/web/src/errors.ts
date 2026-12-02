@@ -4,6 +4,9 @@ import { ApiError } from './api.ts';
 // codes are the workspace's (ADR-0001 D4: INVALID_INPUT, TARGET_REJECTED, TARGET_UNAVAILABLE) and the
 // relayed ones of idp-host (D22).
 
+/** a conversation (or run) the member deleted: idp-host and the workspace answer 410 GONE for its id for good */
+export function isGone(e: unknown): boolean { return e instanceof ApiError && (e.status === 410 || e.code === 'GONE'); }
+
 const noAddress = (s: string) => s.replace(/https?:\/\/[^\s)]+/g, '目标系统').replace(/\s+/g, ' ').trim();
 
 export function friendly(e: unknown, what = ''): string {
@@ -22,6 +25,8 @@ export function friendly(e: unknown, what = ''): string {
       return `${prefix}输入不符合要求：${noAddress(m)}`;
     case 'INVALID':
       return `${prefix}请求无效：${noAddress(m)}`;
+    case 'GONE':
+      return `${prefix}这个会话已删除`;
     case 'NOT_FOUND':
       return `${prefix}找不到对象，它可能已被删除或不属于你`;
     case 'FORBIDDEN':

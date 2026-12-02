@@ -28,6 +28,7 @@ function fakeApi(opts: { conversations?: Conversation[]; scripts?: Script[]; old
   const api = {
     workspace: async () => ({ workspace: ws, roles: ['approver'], member: true }),
     conversations: async () => [...started, ...(opts.conversations ?? [])],
+    conversationDeletions: async () => [],
     threadMessages: async (_w: string, t: string) => (t === 'thr_old'
       ? [{ id: 'u1', role: 'user', content: 'Where is order 1001?' }, { id: 'a1', role: 'assistant', content: 'Order 1001 waits for customs.' }]
       : [{ id: 'u1', role: 'user', content: 'first question' }]),

@@ -6,6 +6,8 @@ button { font: inherit; border: 1px solid var(--accent); background: var(--accen
 button.secondary { background: var(--card); color: var(--accent); }
 button.ghost { background: transparent; color: var(--muted); border-color: transparent; padding: 2px 8px; }
 button.ghost:hover { color: var(--ink); background: var(--soft); }
+button.ghost.danger:hover { color: #b42318; }
+.chat-item.deleting { color: var(--muted); font-size: 13px; }
 button:disabled { opacity: .5; cursor: default; }
 input, select, textarea { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 code, pre, .mono { font-family: ui-monospace, Consolas, "SF Mono", monospace; }

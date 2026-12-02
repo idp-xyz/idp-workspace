@@ -1,12 +1,22 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError } from './api.ts';
+import { isGone } from './errors.ts';
 import type { Api } from './api.ts';
 import type { ActionContract, InstalledApp, Workspace } from './types.ts';
 
 // Starting an action that no inbox item carries (ADR-0001 D19): the shell renders a form from the
 // action's input schema and forwards the call; the workspace checks membership, roles and the schema
 // again. An eer.decision decides an open item, so it stays on that item.
+
+const THREAD_KEY_PREFIX = 'idp.thread/';
+
+/** removes a conversation's id from the tab's storage (every action that remembered it): the member deleted it, or it is gone (H6) */
+export function forgetThread(store: Pick<Storage, 'length' | 'key' | 'getItem' | 'removeItem'>, thread: string): void {
+  const keys: string[] = [];
+  for (let i = 0; i < store.length; i++) { const k = store.key(i); if (k && k.startsWith(THREAD_KEY_PREFIX) && store.getItem(k) === thread) keys.push(k); }
+  keys.forEach((k) => store.removeItem(k));
+}
 
 export interface Field {
   name: string;
@@ -103,7 +113,7 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
   const [values, setValues] = useState<Record<string, string | boolean>>({});
   const [busy, setBusy] = useState(false);
   // a conversation: an action that starts idp-host runs names the thread of the previous run, so the agent has the history
-  const threadKey = `idp.thread/${ws.name}/${app.manifest.name}/${contract.name}`;
+  const threadKey = `${THREAD_KEY_PREFIX}${ws.name}/${app.manifest.name}/${contract.name}`;
   const [thread, setThread] = useState<string>(() => sessionStorage.getItem(threadKey) ?? '');
   const newConversation = () => { sessionStorage.removeItem(threadKey); setThread(''); };
   const submit = async (e: FormEvent) => {
@@ -128,6 +138,12 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
         setValues({});
       }
     } catch (err) {
+      if (isGone(err) && thread) { // H6: the conversation was deleted (here or in another tab): forget it, the next message starts a new one
+        forgetThread(sessionStorage, thread);
+        setThread('');
+        notify(`${contract.title}：这个会话已删除，再发起一次会开始新的对话`, 'error');
+        return;
+      }
       notify(err instanceof ApiError ? `${contract.title} 失败：${err.code} ${err.message}` : String(err), 'error');
     } finally {
       setBusy(false);

@@ -21,6 +21,8 @@ components:
     thread: {name: thread, in: path, required: true, schema: {type: string}, description: 'an idp-host thread the caller''s runs from this workspace named'}
   schemas:
     Workspace: {$ref: 'contracts/schema.json#/$defs/Workspace'}
+    ConversationDeletion: {$ref: 'contracts/schema.json#/$defs/ConversationDeletion'}
+    Erasure: {$ref: 'contracts/schema.json#/$defs/Erasure'}
     AppManifest: {$ref: 'contracts/schema.json#/$defs/AppManifest'}
     AppRelease: {$ref: 'contracts/schema.json#/$defs/AppRelease'}
     Installation: {$ref: 'contracts/schema.json#/$defs/Installation'}
@@ -77,6 +79,15 @@ paths:
   /api/v1/workspaces/{ws}/installations:
     parameters: [{$ref: '#/components/parameters/ws'}]
     get: {summary: 'Every installation of the workspace, revoked releases included (releaseStatus). ws-admin', responses: {'200': {description: '{installations}'}}}
+  /api/v1/erasures:
+    post: {summary: 'H6 (1.7.0): request the erasure of a subject (role ws-eraser only; an administrator is not one). Idempotency-Key is required. 201 new / 200 the existing erasure of the subject (or of the key). Awaits another eraser''s approval; the requester being the subject is 409. The subject is kept only as an HMAC.', requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [subject, reason], properties: {subject: {type: string}, reason: {type: string}}}}}}, responses: {'200': {description: Erasure (existing)}, '201': {description: Erasure (new)}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}}
+    get: {summary: 'H6: the tenant''s erasures, newest first. ws-eraser (or ws-admin)', responses: {'200': {description: '{erasures: [Erasure]}'}}}
+  /api/v1/erasures/{id}/approve:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    post: {summary: 'H6: approve (ws-eraser, another than the requester: 409 otherwise). The subject''s runs are tombstoned and the purge begins. Approving again returns the erasure as it is. Another tenant''s id: 404.', responses: {'200': {description: Erasure}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
+  /api/v1/erasures/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    get: {summary: 'H6: the status of an erasure (awaiting_approval, pending, running, verified, failed) and its domains. ws-eraser (or ws-admin)', responses: {'200': {description: Erasure}, '404': {$ref: '#/components/responses/Error'}}}
   /api/v1/audit:
     get: {summary: 'Administrative audit of the tenant. ws-admin', responses: {'200': {description: '{events}'}}}
 
@@ -268,7 +279,13 @@ paths:
   # and only for a run or a thread the caller started from this workspace (anything else is 404).
   /v1/workspaces/{ws}/conversations:
     parameters: [{$ref: '#/components/parameters/ws'}]
-    get: {summary: 'The caller''s conversations in this workspace: their succeeded host.run invocations grouped by the idp-host thread, newest first (?limit=, default 50). ws-member', responses: {'200': {description: '{conversations: [{threadId, app, action, agent, runs, firstAt, lastAt, lastRunId}]}'}}}
+    get: {summary: 'The caller''s conversations in this workspace: their succeeded host.run invocations grouped by the idp-host thread, newest first (?limit=, default 50). ws-member', responses: {'200': {description: '{conversations: [{threadId, app, action, agent, runs, firstAt, lastAt, lastRunId}], deletions: [ConversationDeletion]} (1.7.0: a conversation the member asked to delete is no longer listed, and deletions are the ones not finished; this request also hands a waiting deletion job the caller''s credential)'}}}
+  /v1/workspaces/{ws}/conversations/{thread}:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/thread'}]
+    delete: {summary: 'H6 (1.7.0): delete the caller''s own conversation. A durable job tombstones the runs here, deletes the thread at idp-host with the caller''s credential (idp-host redacts what it passed to idp-cmi), then cleans this workspace (invocation results, inbox items and marks, work contexts, delivered files and objects, ticket uses). 202 with ConversationDeletion; asking again returns the job (200). Another member''s, another tenant''s or an unknown thread: 404. ws-member', responses: {'200': {description: ConversationDeletion (the job exists)}, '202': {description: ConversationDeletion (new)}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}}
+  /v1/workspaces/{ws}/conversations/{thread}/deletion:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/thread'}]
+    get: {summary: 'H6 (1.7.0): the progress of the caller''s deletion of this conversation; 404 when they asked for none. ws-member', responses: {'200': {description: ConversationDeletion}, '404': {$ref: '#/components/responses/Error'}}}
   /v1/workspaces/{ws}/runs/{run}:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
     get: {summary: 'The run, as idp-host answers it. ws-member', responses: {'200': {description: 'the idp-host run'}, '404': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}}

@@ -13,6 +13,7 @@ function build(events: AGUIEvent[], connections: () => Promise<{ id: string; tit
   const api = {
     workspace: async () => ({ workspace: ws, roles: [], member: true }),
     conversations: async () => [],
+    conversationDeletions: async () => [],
     threadMessages: async () => [],
     threadRuns: async () => [],
     invoke: async () => ({ invocationId: 'i1', app: 'orders', action: 'order.review', status: 'succeeded', result: { system: 'host', kind: 'run', id: 'ws_1', threadId: 'thr_1' } }),

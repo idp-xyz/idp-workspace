@@ -1,6 +1,6 @@
 // The shell's client of the workspace API (same origin). The bearer token lives in sessionStorage
 // for the tab only; it is never given to an app frame (ADR-0001 D5).
-import type { AuditEvent, KbBase, KbDocument, KbDuplicate, KbImport, KbOutlineEntry, KbPassage, KbReport, Connection, ConnectionResult, Conversation, InboxItem, InstalledApp, InstallationRow, Invocation, MemberFile, MemoryItem, Me, Member, Release, Workspace, WorkContext } from './types.ts';
+import type { AuditEvent, ConversationDeletion, KbBase, KbDocument, KbDuplicate, KbImport, KbOutlineEntry, KbPassage, KbReport, Connection, ConnectionResult, Conversation, InboxItem, InstalledApp, InstallationRow, Invocation, MemberFile, MemoryItem, Me, Member, Release, Workspace, WorkContext } from './types.ts';
 import type { AGUIEvent, HostMessage, HostRun, HostToolCall } from './agent/events.ts';
 import { sseParser } from './sse.ts';
 
@@ -202,6 +202,17 @@ export class Api {
   // ---- conversations with the agents (D22): the member's own runs and threads, relayed to idp-host ----
   conversations(ws: string, limit = 50) {
     return this.request<{ conversations: Conversation[] }>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/conversations?limit=${limit}`).then((r) => r.conversations);
+  }
+  /** the member's deletions of conversations that are not finished (H6): what the page shows progress of after a reload */
+  conversationDeletions(ws: string) {
+    return this.request<{ deletions?: ConversationDeletion[] }>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/conversations?limit=1`).then((r) => r.deletions ?? []);
+  }
+  /** deletes the member's conversation: 202 with the job (the workspace hides it at once; idp-host and this workspace are cleaned by a durable job) */
+  deleteConversation(ws: string, threadId: string) {
+    return this.request<ConversationDeletion>('DELETE', `/v1/workspaces/${encodeURIComponent(ws)}/conversations/${encodeURIComponent(threadId)}`);
+  }
+  conversationDeletion(ws: string, threadId: string) {
+    return this.request<ConversationDeletion>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/conversations/${encodeURIComponent(threadId)}/deletion`);
   }
   run(ws: string, runId: string) { return this.request<HostRun>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}`); }
   runToolCalls(ws: string, runId: string) {

@@ -57,7 +57,8 @@ func (a *API) web(w http.ResponseWriter, r *http.Request) {
 // follow puts the "running" item and follows the run in the background (D11).
 func (a *API) follow(r *http.Request, p authorization.Principal, workspaceID, title string, result json.RawMessage, wctx *workspace.WorkContext) {
 	var res struct {
-		ID string `json:"id"`
+		ID       string `json:"id"`
+		ThreadID string `json:"threadId"`
 	}
 	if json.Unmarshal(result, &res) != nil || res.ID == "" || a.Dispatcher == nil || a.Dispatcher.Host == nil {
 		return
@@ -66,7 +67,7 @@ func (a *API) follow(r *http.Request, p authorization.Principal, workspaceID, ti
 	if err != nil {
 		return
 	}
-	run := runs.Run{Tenant: p.Tenant, Workspace: workspaceID, Subject: p.Subject, Token: token, RunID: res.ID, Title: title}
+	run := runs.Run{Tenant: p.Tenant, Workspace: workspaceID, Subject: p.Subject, Token: token, RunID: res.ID, Thread: res.ThreadID, Title: title}
 	if wctx != nil {
 		run.Entities = wctx.Entities
 	}

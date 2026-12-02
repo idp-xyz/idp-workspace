@@ -29,7 +29,7 @@ var update = flag.Bool("update", false, "regenerate api/contracts/examples.json 
 
 const (
 	contractDir = "../../api/contracts"
-	contractID  = "urn:idp:telos:workspace:1.6.0"
+	contractID  = "urn:idp:telos:workspace:1.7.0"
 )
 
 type noLoader struct{}
@@ -83,7 +83,7 @@ func (k *contract) schema(def string) *jsonschema.Schema {
 	return s
 }
 
-var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true}
+var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true, "ConversationDeletion": true, "Erasure": true}
 
 func (k *contract) validate(def string, raw []byte) error {
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -230,7 +230,20 @@ func buildExamples(t *testing.T) []byte {
 	add("KnowledgeBaseList", workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{
 		{Name: "ops-handbook", DisplayName: "运营手册", Scope: "team", Source: "ops-handbook", Status: "active", CanWrite: true, CanManage: true}, {Name: "company-policy", DisplayName: "公司制度", Scope: "tenant", Status: "archived", CanManage: true}, {Name: "personal-bob-1a2b3c", DisplayName: "我的知识库", Scope: "subject", Source: "member-notes", Status: "active", CanWrite: true}}})
 	add("KnowledgeBaseList", workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{}})
-	f := examplesFile{Description: "idp.telos.workspace 1.6.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
+	// H6 (D37): deleting a conversation, and the erasure of a subject in its states
+	finished := at.Add(3 * time.Second)
+	add("ConversationDeletion", workspace.ConversationDeletion{ThreadID: "thr_ops_42", Status: "deleting", RequestedAt: at})
+	add("ConversationDeletion", workspace.ConversationDeletion{ThreadID: "thr_ops_43", Status: "awaiting_session", RequestedAt: at})
+	add("ConversationDeletion", workspace.ConversationDeletion{ThreadID: "thr_ops_44", Status: "done", RequestedAt: at, DoneAt: &finished})
+	pending := map[string]workspace.ErasureDomain{}
+	verified := map[string]workspace.ErasureDomain{}
+	for _, dom := range []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "invocations", "verify"} {
+		pending[dom] = workspace.ErasureDomain{Status: "pending"}
+		verified[dom] = workspace.ErasureDomain{Status: "done", Rows: 2, At: &finished}
+	}
+	add("Erasure", workspace.Erasure{ID: "8a1b2c3d-0000-4000-8000-000000000007", Status: "awaiting_approval", Domains: pending, RequestedBy: "svc-eraser-1", ReasonSHA256: strings.Repeat("7e", 32), CreatedAt: at, UpdatedAt: at})
+	add("Erasure", workspace.Erasure{ID: "8a1b2c3d-0000-4000-8000-000000000008", Status: "verified", Domains: verified, RequestedBy: "svc-eraser-1", ApprovedBy: "svc-eraser-2", ReasonSHA256: strings.Repeat("7e", 32), Attempts: 1, CreatedAt: at, UpdatedAt: finished})
+	f := examplesFile{Description: "idp.telos.workspace 1.7.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +305,7 @@ func TestContractFieldsMatchGo(t *testing.T) {
 		"Installation": workspace.Installation{}, "Ref": workspace.Ref{}, "Assignees": workspace.Assignees{}, "ItemAction": workspace.ItemAction{},
 		"Resolution": workspace.Resolution{}, "Entity": workspace.Entity{}, "InboxItem": workspace.InboxItem{}, "WorkContext": workspace.WorkContext{},
 		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "KnowledgeSource": workspace.KnowledgeSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
-		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}}
+		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}, "ConversationDeletion": workspace.ConversationDeletion{}, "Erasure": workspace.Erasure{}, "ErasureDomain": workspace.ErasureDomain{}}
 	for def, zero := range closed {
 		d, ok := defs[def].(map[string]any)
 		if !ok {

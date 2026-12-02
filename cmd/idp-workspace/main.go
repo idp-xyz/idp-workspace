@@ -4,13 +4,18 @@
 //	idp-workspace [serve]                          run the API
 //	idp-workspace migrate                          apply schema migrations (owner connection)
 //	idp-workspace ensure-login USER                create/update a login role in idp_ws_app; password from IDP_APP_DB_PASSWORD[_FILE]
+//	idp-workspace ensure-eraser-login USER         create/update the erasure login (member of idp_ws_eraser only, H6); password from IDP_ERASER_DB_PASSWORD[_FILE]
 //	idp-workspace seed-tenant SLUG [ID]            create a tenant, print TENANT_ID=<id>
 //	idp-workspace dev-token TENANT SUBJECT ROLE..  print a development token (dev mode only)
 //
 // Environment:
 //
 //	IDP_DATABASE_URL             service connection (a member of idp_ws_app, never a superuser)
-//	IDP_MIGRATION_DATABASE_URL   schema owner connection (migrate, ensure-login, seed-tenant)
+//	IDP_MIGRATION_DATABASE_URL   schema owner connection (migrate, ensure-login, ensure-eraser-login, seed-tenant)
+//	IDP_ERASER_DATABASE_URL      erasure connection (a member of idp_ws_eraser, never of idp_ws_app; H6): deleting conversations and erasing subjects; off when
+//	                             unset (those routes then answer 503)
+//	IDP_WORKSPACE_ERASURE_KEY[_FILE]  master key (>= 32 bytes) of the HMAC of an erased subject and of the sealing of a deleting member's credential;
+//	                             without it no erasure can be requested and a deletion job holds the credential in memory only
 //	IDP_WORKSPACE_LISTEN         default 127.0.0.1:8560
 //	IDP_WORKSPACE_WEB_DIR        the built web shell (apps/web/dist) served at / (ADR-0001 D9); unset = API only
 //	IDP_WORKSPACE_OIDC_CLIENT_ID the shell's public OIDC client (authorization code + PKCE at IDP_WORKSPACE_ISSUER, ADR-0001 D14); IDP_WORKSPACE_OIDC_SCOPE (default "openid")
@@ -58,6 +63,7 @@ import (
 	"idp-workspace/internal/config"
 	"idp-workspace/internal/connections"
 	"idp-workspace/internal/dispatch"
+	"idp-workspace/internal/erase"
 	"idp-workspace/internal/files"
 	"idp-workspace/internal/observability"
 	"idp-workspace/internal/runs"
@@ -124,6 +130,12 @@ func main() {
 			break
 		}
 		err = postgres.EnsureLogin(context.Background(), env("IDP_MIGRATION_DATABASE_URL", ""), os.Args[2], secret("IDP_APP_DB_PASSWORD"))
+	case "ensure-eraser-login":
+		if len(os.Args) < 3 {
+			err = errors.New("usage: idp-workspace ensure-eraser-login USER")
+			break
+		}
+		err = postgres.EnsureEraserLogin(context.Background(), env("IDP_MIGRATION_DATABASE_URL", ""), os.Args[2], secret("IDP_ERASER_DB_PASSWORD"))
 	case "seed-tenant":
 		if len(os.Args) < 3 {
 			err = errors.New("usage: idp-workspace seed-tenant SLUG [ID]")
@@ -275,11 +287,31 @@ func serve(log *slog.Logger) error {
 	default:
 		return fmt.Errorf("IDP_WORKSPACE_FILE_STORE must be postgres or s3, not %q", kind)
 	}
+	var keys *postgres.Keys // H6: the master key of the erasure machinery
+	if k := secret("IDP_WORKSPACE_ERASURE_KEY"); k != "" {
+		if keys, err = postgres.NewKeys([]byte(k)); err != nil {
+			return fmt.Errorf("IDP_WORKSPACE_ERASURE_KEY: %w", err)
+		}
+		store.Keys = keys
+	}
+	var eraseWorker *erase.Worker
+	if url := env("IDP_ERASER_DATABASE_URL", ""); url != "" { // H6: deletion and erasure run under their own database role
+		er, err := postgres.OpenEraser(ctx, url, keys)
+		if err != nil {
+			return fmt.Errorf("IDP_ERASER_DATABASE_URL: %w", err)
+		}
+		defer er.Close()
+		er.Blobs = store.Blobs
+		eraseWorker = &erase.Worker{Eraser: er, Host: d.Host, Log: log}
+		if keys == nil {
+			log.Warn("no erasure key: a subject cannot be erased, and a conversation deletion keeps the member's credential in memory only (it is lost at a restart)")
+		}
+	}
 	metrics := observability.NewMetrics()
 	if ms := observability.ServeMetrics(env("IDP_METRICS_LISTEN", ""), metrics, log); ms != nil {
 		defer ms.Close()
 	}
-	a := &api.API{Store: store, Auth: verifier, Dispatcher: d, CMI: cmi, Log: log, Metrics: metrics, Version: version, DevMode: verifier.Dev(), WebDir: env("IDP_WORKSPACE_WEB_DIR", "")}
+	a := &api.API{Erase: eraseWorker, Store: store, Auth: verifier, Dispatcher: d, CMI: cmi, Log: log, Metrics: metrics, Version: version, DevMode: verifier.Dev(), WebDir: env("IDP_WORKSPACE_WEB_DIR", "")}
 	if c := cfg.Targets.Connections; c != nil {
 		a.Connections = &connections.Service{Bridge: bridgeAPI, PublicURL: c.PublicURL, TestOrigins: c.TestOrigins, Pending: store, Log: log, Audit: a.AuditConnection}
 		log.Info("connected services on", "callback", a.Connections.CallbackURL())
@@ -324,6 +356,10 @@ func serve(log *slog.Logger) error {
 		a.Files.Tickets = &files.Ticketer{Signer: a.AppTokens, TTL: time.Duration(ticketMin) * time.Minute}
 		d.Tickets, d.DeliverFiles, d.DeliverBytes = a.Files.Tickets, int(runFiles), fileMB<<20
 		internal = &http.Server{Addr: addr, Handler: a.InternalHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 120 * time.Second}
+	}
+	if eraseWorker != nil {
+		eraseWorker.Eraser.TicketKeep = time.Duration(ticketMin)*time.Minute + time.Minute
+		go eraseWorker.Run(ctx)
 	}
 	go func() { // expired files go
 		t := time.NewTicker(time.Hour)
