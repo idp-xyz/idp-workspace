@@ -62,6 +62,35 @@ var (
 	kbImportQuery = []string{"knowledgeBase", "pathPrefix", "docType", "validFrom", "owner", "reviewDue", "entities", "sensitivity"}
 )
 
+// the cursor of a page of an import's entries is the position idp-cmi gave as `next` (a whole number); the page size is 1 to 1000. The status of an
+// import is paged by them, so they must reach idp-cmi; a value that is neither is refused here and never forwarded
+var importCursor = regexp.MustCompile(`^[0-9]{1,9}$`)
+
+func importPageQuery(r *http.Request) (string, error) {
+	vals, err := url.ParseQuery(r.URL.RawQuery) // a query that does not parse is not quietly read as having no cursor
+	if err != nil {
+		return "", transport.Fail(http.StatusUnprocessableEntity, "INVALID", "the query does not parse")
+	}
+	q := url.Values{}
+	if after := vals.Get("after"); after != "" {
+		if !importCursor.MatchString(after) {
+			return "", transport.Fail(http.StatusUnprocessableEntity, "INVALID", "after is the cursor a page gave (next): a whole number")
+		}
+		q.Set("after", after)
+	}
+	if limit := vals.Get("limit"); limit != "" {
+		n, err := strconv.Atoi(limit)
+		if err != nil || n < 1 || n > 1000 || strconv.Itoa(n) != limit {
+			return "", transport.Fail(http.StatusUnprocessableEntity, "INVALID", "limit is a whole number from 1 to 1000")
+		}
+		q.Set("limit", limit)
+	}
+	if len(q) == 0 {
+		return "", nil
+	}
+	return "?" + q.Encode(), nil
+}
+
 func kbQuery(r *http.Request, allowed []string) string {
 	q := url.Values{}
 	for _, k := range allowed {
@@ -183,7 +212,11 @@ func (a *API) knowledgeRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return 0, nil, err
 		}
-		return a.cmiJSON(r, p, http.MethodGet, "/v1/knowledge/imports/"+id, nil, nil)
+		q, err := importPageQuery(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		return a.cmiJSON(r, p, http.MethodGet, "/v1/knowledge/imports/"+id+q, nil, nil)
 	}, member))
 	mux.Handle("GET /v1/knowledge/reports", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
 		return a.cmiJSON(r, p, http.MethodGet, "/v1/knowledge/reports"+kbQuery(r, kbReportQuery), nil, nil)

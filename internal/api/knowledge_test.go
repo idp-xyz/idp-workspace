@@ -727,3 +727,99 @@ func TestKnowledgeOriginalOfUnknownLengthStillGoes(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+// the pages of an import's status: `after` and `limit` reach idp-cmi (they once did not: every page was the first), and nothing else of the
+// query does; a value that is not one is refused here
+func TestKnowledgeImportStatusForwardsTheCursorAndTheLimit(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	get := func(q string) (int, struct {
+		Entries []struct{ Path string } `json:"entries"`
+		Next    string                  `json:"next"`
+	}) {
+		resp, raw := kbCall(t, srv, "GET", "/v1/knowledge/imports/imp-1"+q, "bob-token", nil, nil)
+		var out struct {
+			Entries []struct{ Path string } `json:"entries"`
+			Next    string                  `json:"next"`
+		}
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+	st, first := get("")
+	if st != 200 || len(first.Entries) != 100 || first.Next != "100" {
+		t.Fatalf("first page: %d %d %q", st, len(first.Entries), first.Next)
+	}
+	st, second := get("?after=100")
+	if st != 200 || second.Entries[0].Path != "f100.pdf" || second.Next != "200" {
+		t.Fatalf("after=100 did not reach idp-cmi: %d %+v %q", st, second.Entries[:1], second.Next)
+	}
+	st, small := get("?limit=2&after=3")
+	if st != 200 || len(small.Entries) != 2 || small.Entries[0].Path != "f3.pdf" || small.Next != "5" {
+		t.Fatalf("limit=2&after=3: %d %+v %q", st, small.Entries, small.Next)
+	}
+	st, last := get("?after=200&limit=1000")
+	if st != 200 || len(last.Entries) != 50 || last.Next != "" {
+		t.Fatalf("the last page has no next: %d %d %q", st, len(last.Entries), last.Next)
+	}
+	// every entry once when a reader follows next
+	seen := map[string]int{}
+	after := ""
+	for i := 0; i < 10; i++ {
+		_, pg := get(after)
+		for _, e := range pg.Entries {
+			seen[e.Path]++
+		}
+		if pg.Next == "" {
+			break
+		}
+		after = "?after=" + pg.Next
+	}
+	if len(seen) != 250 {
+		t.Fatalf("%d entries read", len(seen))
+	}
+	for p, n := range seen {
+		if n != 1 {
+			t.Fatalf("%s read %d times", p, n)
+		}
+	}
+	for _, c := range f.callsTo("/v1/knowledge/imports/") {
+		if strings.Contains(c.URI, "subject") {
+			t.Fatalf("%s: naming another member is not forwarded", c.URI)
+		}
+	}
+	n := f.count()
+	get("?subject=alice&after=1")
+	if u := f.callsTo("/v1/knowledge/imports/"); strings.Contains(u[len(u)-1].URI, "subject") || !strings.Contains(u[len(u)-1].URI, "after=1") {
+		t.Fatalf("%s", u[len(u)-1].URI)
+	}
+	_ = n
+}
+
+func TestKnowledgeImportStatusRefusesACursorOrALimitThatIsNotOneBeforeIdpCMIIsAsked(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	for _, q := range []string{"?after=abc", "?after=-1", "?after=1.5", "?after=", "?after=%20", "?after=1;2", "?after=99999999999", "?after=" + strings.Repeat("9", 50),
+		"?limit=0", "?limit=-5", "?limit=1001", "?limit=x", "?limit=1.5", "?limit=99999999999", "?limit=1%0A", "?after=1&limit=0"} {
+		resp, raw := kbCall(t, srv, "GET", "/v1/knowledge/imports/imp-1"+q, "bob-token", nil, nil)
+		if q == "?after=" { // an empty value is no value
+			if resp.StatusCode != 200 {
+				t.Errorf("%s: %d", q, resp.StatusCode)
+			}
+			continue
+		}
+		if code, _ := problemOf(t, raw); resp.StatusCode != 422 || code != "INVALID" {
+			t.Errorf("%s: %d %s", q, resp.StatusCode, raw)
+		}
+	}
+	if n := len(f.callsTo("/v1/knowledge/imports/")); n != 1 { // only the empty `after`, which is none
+		t.Fatalf("idp-cmi was asked %d times for values that are not cursors or limits", n)
+	}
+	resp, _ := kbCall(t, srv, "GET", "/v1/knowledge/imports/imp-1?after=0&limit=1000", "bob-token", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("the edges are values: %d", resp.StatusCode)
+	}
+	resp, _ = kbCall(t, srv, "GET", "/v1/knowledge/imports/imp-1?limit=1", "bob-token", nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("limit 1: %d", resp.StatusCode)
+	}
+}

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ApiError } from '../src/api.ts';
-import { MAX_PARALLEL, pathProblem, startImportWithRetry, describeLocator, readLocator, sameLocator, duplicateText, kbUri, parseEntities, pollImport, runQueue, uploadFiles, validateMeta } from '../src/knowledge.ts';
+import { MAX_PARALLEL, pathProblem, startImportWithRetry, describeLocator, readLocator, sameLocator, duplicateText, kbUri, parseEntities, pollImport, ImportPagingError, runQueue, uploadFiles, validateMeta } from '../src/knowledge.ts';
 import type { Api } from '../src/api.ts';
 
 // The logic of the knowledge pages without a screen: the upload queue (at most two at a time, a result for every file, duplicates told),
@@ -375,18 +375,42 @@ describe('pollImport with a paged status', () => {
     expect(last.entries.map((x) => x.path)).toEqual(['f1.pdf', 'f2.pdf', 'f3.pdf', 'f4.pdf', 'f5.pdf']);
   });
 
-  it('does not follow a cursor for ever', async () => {
+  it('does not follow a cursor for ever: a visible error after at most fifty pages', async () => {
     let n = 0;
     const importStatus = vi.fn(async () => ({ status: 'running', entries: [{ path: 'a', uri: '' }], next: `c${++n}`, counts: {} }));
-    const last = await pollImport({ importStatus } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxPolls: 1 });
-    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(100);
-    expect(last.entries.length).toBeLessThanOrEqual(100);
+    await expect(pollImport({ importStatus } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxPolls: 1 })).rejects.toBeInstanceOf(ImportPagingError);
+    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(50);
   });
 
-  it('stops when the cursor it is given is one it has already used', async () => {
-    const importStatus = vi.fn(async () => ({ status: 'running', entries: [{ path: 'a', uri: '' }], next: 'same', counts: {} }));
-    await pollImport({ importStatus } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxPolls: 1 });
-    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(3);
+  it('stops with an error, after at most one repeat, when the backend always answers the same next (the cursor was never read)', async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({ path: `f${i}.pdf`, uri: '', documentId: `d${i}` }));
+    const importStatus = vi.fn(async () => ({ status: 'done', entries: page, next: '100', counts: {} }));
+    const seen: number[] = [];
+    await expect(pollImport({ importStatus } as unknown as Api, 'i', (s) => seen.push(s.entries.length), { intervalMs: 0, maxErrors: 5 })).rejects.toThrow(/翻页/);
+    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(2); // the page, and the page after its cursor: the same cursor again ends it
+    expect(seen).toEqual([]); // a half-read answer is not handed to the screen as if it were the whole
+  });
+
+  it('does not take the paging error for a request that failed: it is not asked again', async () => {
+    const importStatus = vi.fn(async () => ({ status: 'running', entries: [], next: 'x', counts: {} }));
+    await expect(pollImport({ importStatus } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxErrors: 5 })).rejects.toBeInstanceOf(ImportPagingError);
+    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it('reads an import of three pages (100, 100, 50) once each, by the cursors it is given, and stops when next is absent', async () => {
+    const all = Array.from({ length: 250 }, (_, i) => ({ path: `f${i}.pdf`, uri: `kb://me/f${i}.pdf`, documentId: `d${i}` }));
+    const importStatus = vi.fn(async (_id: string, q?: { after?: string }) => {
+      const at = Number(q?.after ?? 0);
+      const end = Math.min(at + 100, 250);
+      return { status: 'done', entries: all.slice(at, end), counts: { total: 250 }, ...(end < 250 ? { next: String(end) } : {}) };
+    });
+    const given: number[] = [];
+    const last = await pollImport({ importStatus } as unknown as Api, 'i', (s) => given.push(s.entries.length), { intervalMs: 0 });
+    expect(importStatus.mock.calls.map((c) => (c[1] as { after?: string } | undefined)?.after ?? '')).toEqual(['', '100', '200']);
+    expect(given).toEqual([250]);
+    expect(last.entries.map((e) => e.path)).toEqual(all.map((e) => e.path));
+    expect(new Set(last.entries.map((e) => e.path)).size).toBe(250);
+    expect(last.status).toBe('done');
   });
 });
 

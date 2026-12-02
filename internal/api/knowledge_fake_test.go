@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -184,7 +185,36 @@ func (f *fakeCMI) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(202)
 		_, _ = io.WriteString(w, `{"importId":"imp-1"}`)
 	case r.Method == "GET" && strings.HasPrefix(path, "/v1/knowledge/imports/"):
-		_, _ = io.WriteString(w, `{"status":"done","entries":[{"path":"a.pdf","uri":"kb://me/a.pdf","documentId":"d9"}],"counts":{"total":1}}`)
+		// 250 entries in pages as idp-cmi pages them: `after` is the position of the first entry, `limit` the page (default 100), `next` the position of the next
+		// page and absent on the last; a bad value is a 422
+		after, limit := 0, 100
+		if x := r.URL.Query().Get("after"); x != "" {
+			n, err := strconv.Atoi(x)
+			if err != nil || n < 0 {
+				f.problem(w, 422, "INVALID", "after is the cursor a page gave (next)")
+				return
+			}
+			after = n
+		}
+		if x := r.URL.Query().Get("limit"); x != "" {
+			n, err := strconv.Atoi(x)
+			if err != nil || n < 0 {
+				f.problem(w, 422, "INVALID", "limit is a number of entries")
+				return
+			}
+			limit = min(n, 1000)
+		}
+		const total = 250
+		end := min(after+limit, total)
+		var entries []string
+		for i := after; i < end; i++ {
+			entries = append(entries, fmt.Sprintf(`{"path":"f%d.pdf","uri":"kb://me/f%d.pdf","documentId":"d%d"}`, i, i, i))
+		}
+		next := ""
+		if end < total {
+			next = fmt.Sprintf(`,"next":"%d"`, end)
+		}
+		_, _ = fmt.Fprintf(w, `{"importId":"imp-1","status":"done","entries":[%s],"counts":{"total":%d}%s}`, strings.Join(entries, ","), total, next)
 	case r.Method == "POST" && strings.HasSuffix(path, "/reports"):
 		w.WriteHeader(201)
 		_, _ = io.WriteString(w, `{"reportId":"r1"}`)

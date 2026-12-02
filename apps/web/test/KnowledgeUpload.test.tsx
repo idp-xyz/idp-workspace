@@ -145,6 +145,16 @@ describe('KnowledgeUpload', () => {
     await waitFor(() => expect(f.raw.startImport).toHaveBeenCalledTimes(1));
   });
 
+  it('stops reading with a visible error when the status keeps giving the same next, and does not loop', async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({ path: `f${i}.pdf`, uri: '', documentId: `d${i}` }));
+    const f = fake({ importStatus: vi.fn(async () => ({ status: 'running', entries: page, next: '100', counts: {} })) });
+    render(<KnowledgeUpload api={f.api} base={null} notify={() => {}} pollMs={1} />);
+    pick('选择 zip', [file('pack.zip', '', 'application/zip')]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/翻页/));
+    await new Promise((r) => setTimeout(r, 50));
+    expect((f.raw.importStatus.mock.calls as unknown[]).length).toBeLessThanOrEqual(2);
+  });
+
   it('says that at most two files go up at a time', () => {
     render(<KnowledgeUpload api={fake().api} base={null} notify={() => {}} />);
     expect(screen.getByText(/同时最多 2 个/)).toBeTruthy();

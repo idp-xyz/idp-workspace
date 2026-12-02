@@ -281,18 +281,24 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
 
 export interface PollOptions { intervalMs?: number; maxPolls?: number; maxErrors?: number; signal?: AbortSignal }
 
-/** one answer of the import job with all its pages of entries: idp-cmi pages the entries (`after` is the cursor of the answer, `limit` the page); without a cursor there is one page. Cut off after MAX_PAGES pages. */
+/** the paging of an import's entries went wrong (a cursor that came again, or too many pages): the reading stops, the member is told, and it is not tried again as if a request had failed */
+export class ImportPagingError extends Error {
+  constructor() { super('导入状态的翻页出错：服务器给的游标重复了（或页数太多），页面停止读取。请稍后到列表里看这个导入的结果'); this.name = 'ImportPagingError'; }
+}
+
+/** one answer of the import job with all its pages: idp-cmi pages the entries (`after` is the cursor of the answer, `limit` the page); a page with no `next` is the last. A cursor that is the one just used, or one seen before, is a backend that does not page: that is an error, not a loop */
 const MAX_PAGES = 50;
 async function importAnswer(api: Api, id: string): Promise<KbImport> {
   const first = await api.importStatus(id);
   let entries = [...(first.entries ?? [])];
-  let cursor = first.next;
-  const seen = new Set<string>();
-  for (let page = 1; cursor && !seen.has(cursor) && page < MAX_PAGES; page++) {
-    seen.add(cursor);
+  let cursor = first.next === undefined || first.next === null || first.next === '' ? undefined : String(first.next);
+  const used = new Set<string>();
+  for (let page = 1; cursor !== undefined; page++) {
+    if (used.has(cursor) || page >= MAX_PAGES) throw new ImportPagingError();
+    used.add(cursor);
     const more = await api.importStatus(id, { after: cursor });
     entries = entries.concat(more.entries ?? []);
-    cursor = more.next;
+    cursor = more.next === undefined || more.next === null || more.next === '' ? undefined : String(more.next);
   }
   return { ...first, entries, next: undefined };
 }
@@ -310,6 +316,7 @@ export async function pollImport(api: Api, id: string, onUpdate: (s: KbImport) =
       onUpdate(last);
       if (last.status === 'done' || last.status === 'failed') return last;
     } catch (e) {
+      if (e instanceof ImportPagingError) throw e;
       if (++errors >= maxErrors) throw e;
       polls++;
     }
