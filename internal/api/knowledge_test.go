@@ -640,3 +640,13 @@ func TestKnowledgeDownloadNameCannotClimbOrReorder(t *testing.T) {
 		t.Fatalf("%q %v: a downloaded file's name is not a path and has no bidirectional override", resp.Header.Get("Content-Disposition"), err)
 	}
 }
+
+// idp-cmi lets a file take 10 minutes (an import gets its own, shorter limit there): the workspace does not wait longer than idp-cmi does.
+func TestKnowledgeTransferWindowsDoNotOutlastIdpCMIs(t *testing.T) {
+	if KnowledgeFileTransfer != 10*time.Minute {
+		t.Fatalf("a file's window is %v", KnowledgeFileTransfer)
+	}
+	if KnowledgeImportTransfer <= 0 || KnowledgeImportTransfer >= KnowledgeFileTransfer {
+		t.Fatalf("an import's window %v must be shorter than a file's %v", KnowledgeImportTransfer, KnowledgeFileTransfer)
+	}
+}

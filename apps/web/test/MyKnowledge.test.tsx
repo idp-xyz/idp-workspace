@@ -103,6 +103,38 @@ const archived = { name: 'old', displayName: '旧手册', scope: 'team', source:
 const personal = { name: 'personal-bob-1', displayName: '我的', scope: 'subject', source: 'member-notes', status: 'active' as const, canWrite: true, canManage: false };
 const report = { reportId: 'r1', documentId: 'a', uri: 'kb://ops/a.pdf', title: '运价表', where: '第 3 页', text: '<b>数字</b>不对‮', reportedBy: 'carol', reportedAt: '2026-12-02T08:00:00Z', status: 'open' };
 
+describe('a document of status orphaned (an alias whose document is gone)', () => {
+  const orphans = [
+    { documentId: 'o1', title: '别名一.pdf', uri: 'kb://personal-bob-1/o1.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: 'withdrawn' },
+    { documentId: 'o2', title: '别名二.pdf', uri: 'kb://personal-bob-1/o2.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: 'replaced' },
+    { documentId: 'o3', title: '别名三.pdf', uri: 'kb://personal-bob-1/o3.pdf', knowledgeBase: 'personal-bob-1', status: 'orphaned', version: 1, reason: '<b>odd</b>\u202e reason' },
+  ];
+  it('is shown in "my knowledge base" as an alias that no longer holds, with the reason and what to do', async () => {
+    const f = fakeApi({ knowledgeDocuments: vi.fn(async () => orphans) });
+    const { container } = render(<MyKnowledge api={f.api} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('别名一.pdf');
+    const row = (t: string) => screen.getByText(t).closest('tr')!;
+    expect(row('别名一.pdf').textContent).toContain('别名已失效');
+    expect(row('别名一.pdf').textContent).toMatch(/已被撤回/);
+    expect(row('别名一.pdf').textContent).toMatch(/重新上传/);
+    expect(row('别名二.pdf').textContent).toMatch(/已被新版本替换/);
+    expect(row('别名三.pdf').textContent).toContain('<b>odd</b> reason'); // a reason it does not know is shown as text, cleaned
+    expect(container.querySelector('b')).toBeNull();
+    expect(within(row('别名一.pdf')).queryByText('重新处理')).toBeNull();
+  });
+
+  it('is shown in the managers\' list the same way, and removing it asks about the alias', async () => {
+    const f = fakeApi({ knowledgeDocuments: vi.fn(async (q: Record<string, string>) => orphans.map((o) => ({ ...o, knowledgeBase: q.knowledgeBase }))) });
+    const confirm = vi.fn(async () => true);
+    render(<KnowledgeAdmin api={f.api} bases={bases} confirm={confirm} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('别名一.pdf');
+    expect(screen.getAllByText(/别名已失效/).length).toBe(3);
+    fireEvent.click(within(screen.getByText('别名一.pdf').closest('tr')!).getByText('撤回'));
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    expect((confirm.mock.calls[0] as unknown as string[])[0]).toMatch(/别名/);
+  });
+});
+
 describe('a document of status duplicate (an alias placeholder)', () => {
   it('is shown as an alias of a document that is already there, with no conversion to retry, and revoking it removes the alias', async () => {
     const f = fakeApi();

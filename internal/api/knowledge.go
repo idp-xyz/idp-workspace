@@ -36,8 +36,12 @@ const (
 	// KnowledgeMaxImport is the most one zip of an import may be: idp-cmi keeps the zip in its object store while it unpacks it and takes
 	// at most 256 MiB (the CMI side's note in docs/adr/kb5-api.md); what the zip holds once unpacked may be up to 1 GiB.
 	KnowledgeMaxImport = 256 << 20
-	// knowledgeTransfer is how long an upload or a download may take: the server's own read and write timeouts are one minute.
-	knowledgeTransfer = 15 * time.Minute
+	// KnowledgeFileTransfer is how long an original's upload or download may take (the server's own read and write timeouts are one minute):
+	// idp-cmi's own limit for a file, which the workspace does not outlast.
+	KnowledgeFileTransfer = 10 * time.Minute
+	// KnowledgeImportTransfer is how long the upload of a zip may take: idp-cmi gives an import a shorter limit than a file; to be aligned
+	// with its number once its note gives one.
+	KnowledgeImportTransfer = 5 * time.Minute
 )
 
 // kbID is what a document, report or import id may look like before it goes into a path to idp-cmi: no slash, no dots-only name.
@@ -335,7 +339,7 @@ var errBodyTooLarge = errors.New("the body is larger than the limit")
 
 // stream sends the request's body on to idp-cmi without holding it: a body declared over the limit is refused first, one that
 // turns out to be over it is cut at the limit (idp-cmi sees a body that did not finish, never a complete one).
-func (a *API) stream(w http.ResponseWriter, r *http.Request, p authorization.Principal, method, path string, header map[string]string, max int64, what string) (int, any, error) {
+func (a *API) stream(w http.ResponseWriter, r *http.Request, p authorization.Principal, method, path string, header map[string]string, max int64, window time.Duration, what string) (int, any, error) {
 	ds, err := a.cmi()
 	if err != nil {
 		return 0, nil, err
@@ -344,9 +348,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, p authorization.Pri
 		return 0, nil, transport.Fail(http.StatusRequestEntityTooLarge, "TOO_LARGE", what+" is larger than "+strconv.FormatInt(max>>20, 10)+" MiB")
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(knowledgeTransfer))
-	_ = rc.SetWriteDeadline(time.Now().Add(knowledgeTransfer))
-	ctx, cancel := context.WithTimeout(r.Context(), knowledgeTransfer)
+	_ = rc.SetReadDeadline(time.Now().Add(window))
+	_ = rc.SetWriteDeadline(time.Now().Add(window))
+	ctx, cancel := context.WithTimeout(r.Context(), window)
 	defer cancel()
 	body := &limited{r: r.Body, left: max}
 	hdr := map[string]string{"Accept": "application/json"}
@@ -385,7 +389,7 @@ func (a *API) knowledgeUploadOriginal(w http.ResponseWriter, r *http.Request, p 
 	if media == "" {
 		return 0, nil, transport.Fail(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA", "the file's media type is required")
 	}
-	return a.stream(w, r, p, http.MethodPut, "/v1/knowledge/documents/"+id+"/original", map[string]string{"Content-Type": media}, KnowledgeMaxOriginal, "the file")
+	return a.stream(w, r, p, http.MethodPut, "/v1/knowledge/documents/"+id+"/original", map[string]string{"Content-Type": media}, KnowledgeMaxOriginal, KnowledgeFileTransfer, "the file")
 }
 
 func (a *API) knowledgeImport(w http.ResponseWriter, r *http.Request, p authorization.Principal) (int, any, error) {
@@ -394,7 +398,7 @@ func (a *API) knowledgeImport(w http.ResponseWriter, r *http.Request, p authoriz
 	if media != "application/zip" && media != "application/x-zip-compressed" {
 		return 0, nil, transport.Fail(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA", "an import takes a zip file")
 	}
-	return a.stream(w, r, p, http.MethodPost, "/v1/knowledge/imports"+kbQuery(r, kbImportQuery), map[string]string{"Content-Type": "application/zip"}, KnowledgeMaxImport, "the zip")
+	return a.stream(w, r, p, http.MethodPost, "/v1/knowledge/imports"+kbQuery(r, kbImportQuery), map[string]string{"Content-Type": "application/zip"}, KnowledgeMaxImport, KnowledgeImportTransfer, "the zip")
 }
 
 // the media types an original is served as; any other is an opaque download
@@ -425,8 +429,8 @@ func (a *API) knowledgeDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Now().Add(knowledgeTransfer))
-	ctx, cancel := context.WithTimeout(r.Context(), knowledgeTransfer)
+	_ = rc.SetWriteDeadline(time.Now().Add(KnowledgeFileTransfer))
+	ctx, cancel := context.WithTimeout(r.Context(), KnowledgeFileTransfer)
 	defer cancel()
 	resp, f, terr := ds.Open(ctx, p, http.MethodGet, "/v1/knowledge/documents/"+id+"/original", nil, nil, -1)
 	if resp == nil {

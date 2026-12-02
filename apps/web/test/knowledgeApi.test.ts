@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Api, ApiError } from '../src/api.ts';
+import type { KbBase } from '../src/types.ts';
 
 // The client of the knowledge routes (D35): what it puts on the wire (the bytes of a file as they are, with the member's bearer and the file's
 // media type, never as JSON), how it reads what comes back, and what it makes of a refusal.
@@ -69,5 +72,27 @@ describe('the knowledge client', () => {
     await api.reprocessDocument('a?b');
     expect(calls[0]).toMatchObject({ url: '/v1/knowledge/documents/a%2Fb?reason=%E6%92%A4%E5%9B%9E%20%E5%8E%9F%E5%9B%A0', init: { method: 'DELETE' } });
     expect(calls[1]).toMatchObject({ url: '/v1/knowledge/documents/a%3Fb/ingest', init: { method: 'POST' } });
+  });
+
+  it('asks for a page of an import\'s entries by the cursor and the limit it is given', async () => {
+    const { api, calls } = client(() => json({ status: 'running', entries: [], next: 'c9' }));
+    await api.importStatus('imp 1');
+    await api.importStatus('imp 1', { after: 'c 2', limit: 200 });
+    expect(calls[0].url).toBe('/v1/knowledge/imports/imp%201');
+    expect(calls[1].url).toBe('/v1/knowledge/imports/imp%201?after=c+2&limit=200');
+  });
+});
+
+describe('the base the page reads is the base the workspace sends', () => {
+  it('has exactly the properties of the contract\'s KnowledgeBase, required ones included', () => {
+    const schema = JSON.parse(readFileSync(join(process.cwd(), '../../api/contracts/schema.json'), 'utf8')) as { $defs: { KnowledgeBase: { properties: Record<string, unknown>; required: string[] } } };
+    // a value of the front-end type with every property it has: the compiler checks the type, this compares it with the contract
+    const all: Required<KbBase> = { name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook', status: 'active', canWrite: true, canManage: true };
+    const def = schema.$defs.KnowledgeBase;
+    expect(Object.keys(all).sort()).toEqual(Object.keys(def.properties).sort());
+    const optional = Object.keys(def.properties).filter((k) => !def.required.includes(k));
+    expect(optional).toEqual(['source']); // the one property the workspace leaves out when idp-cmi does not name a source
+    const needed: KbBase = { name: 'ops', displayName: 'Ops', scope: 'team', status: 'archived', canWrite: false, canManage: true }; // without `source` the type still holds
+    expect(def.required.every((k) => k in needed)).toBe(true);
   });
 });

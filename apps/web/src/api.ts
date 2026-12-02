@@ -83,7 +83,11 @@ export class Api {
     const q = new URLSearchParams(query).toString();
     return this.sendBlob('POST', `/v1/knowledge/imports${q ? `?${q}` : ''}`, file, 'application/zip');
   }
-  importStatus(id: string) { return this.request<KbImport>('GET', `/v1/knowledge/imports/${encodeURIComponent(id)}`); }
+  /** the import job; its entries are paged: `after` is the cursor idp-cmi gave (`next`), `limit` the size of a page */
+  importStatus(id: string, page: { after?: string; limit?: number } = {}) {
+    const q = new URLSearchParams({ ...(page.after ? { after: page.after } : {}), ...(page.limit ? { limit: String(page.limit) } : {}) }).toString();
+    return this.request<KbImport>('GET', `/v1/knowledge/imports/${encodeURIComponent(id)}${q ? `?${q}` : ''}`);
+  }
   reprocessDocument(id: string) { return this.request<KbDocument>('POST', `/v1/knowledge/documents/${encodeURIComponent(id)}/ingest`); }
   revokeDocument(id: string, reason = '') { return this.request<KbDocument>('DELETE', `/v1/knowledge/documents/${encodeURIComponent(id)}${reason ? `?reason=${encodeURIComponent(reason)}` : ''}`); }
   knowledgeOutline(id: string) {

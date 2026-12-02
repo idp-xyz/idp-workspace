@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
-import { ingestLabel, statusLabel } from './KnowledgeDocs.tsx';
+import { ingestLabel, isAlias, orphanNote, statusLabel } from './KnowledgeDocs.tsx';
 import { describeLocator, readLocator, sameLocator } from './locator.ts';
 import { readableUri } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
@@ -60,7 +60,7 @@ export function KnowledgeDocument({ api, documentId, where, locator, notify, onB
         const d = await api.knowledgeDocument(documentId);
         if (!live) return;
         setDoc(d);
-        if (d.status === 'duplicate') { setOutline([]); return; } // an alias placeholder has no text of its own
+        if (isAlias(d)) { setOutline([]); return; } // an alias has no text of its own
         const o = (await api.knowledgeOutline(documentId)).filter((e) => e && typeof e.label === 'string' && readLocator(e.locator));
         if (!live) return;
         setOutline(o);
@@ -88,7 +88,7 @@ export function KnowledgeDocument({ api, documentId, where, locator, notify, onB
       a.href = url;
       a.download = name;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000); // after the browser has taken the click: some cancel the download of a link that is already gone
     } catch (e) {
       notify(friendly(e, '下载失败'), 'error');
     }
@@ -146,6 +146,7 @@ export function KnowledgeDocument({ api, documentId, where, locator, notify, onB
         </form>
       )}
       {doc.status === 'duplicate' && <p className="muted">这是一个别名占位：它的内容与知识库里另一份文档完全相同，只入了一份，没有自己的原件和文字。删除（撤回）它只是去掉这个别名。</p>}
+      {doc.status === 'orphaned' && <p className="muted">{orphanNote(doc)}。这个别名没有自己的文字和原件；删除它不影响别的文档。</p>}
       {aliases.length > 0 && (
         <section aria-label="别名">
           <h3>别名</h3>

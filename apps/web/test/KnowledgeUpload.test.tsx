@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { KnowledgeUpload } from '../src/KnowledgeUpload.tsx';
+import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
 
 const file = (name: string, rel = '', type = '') => {
@@ -27,7 +28,7 @@ function fake(extra: Record<string, unknown> = {}) {
 }
 
 describe('KnowledgeUpload', () => {
-  it('has a folder picker that reads relative paths, and uploads a folder with a result for each file, duplicates told', async () => {
+  it('has a folder picker that reads relative paths, and uploads a folder with a result for each file, duplicates told, a name idp-cmi would refuse refused', async () => {
     let call = 0;
     const f = fake({ uploadOriginal: vi.fn(async () => (++call === 2 ? { duplicateOf: { documentId: 'd1', uri: 'kb://me/运价/a.pdf' } } : { status: 'pending' })) });
     const onDone = vi.fn();
@@ -44,7 +45,8 @@ describe('KnowledgeUpload', () => {
     expect(rows[0].textContent).toMatch(/运价\/a\.pdf/);
     expect(rows[0].textContent).toMatch(/已入库/);
     expect(rows[2].textContent).toMatch(/跳过/);
-    expect(f.raw.createKnowledgeDocument).toHaveBeenCalledTimes(3);
+    expect(f.raw.createKnowledgeDocument).toHaveBeenCalledTimes(2); // not the .DS_Store, and not the name with a bidirectional override: that one is refused
+    expect(rows[3].textContent).toMatch(/失败/);
     expect(onDone).toHaveBeenCalled();
   });
 
@@ -108,6 +110,20 @@ describe('KnowledgeUpload', () => {
     expect(rows[2].textContent).toContain('失败：<b>51 MiB</b> is over the limit（too_large）');
     expect(container.querySelector('b')).toBeNull();
     expect(container.textContent).not.toContain('\u202e');
+  });
+
+  it('tries a zip again when idp-cmi answers 429 (an import shares its gate with the uploads of the caller)', async () => {
+    let n = 0;
+    const f = fake({ startImport: vi.fn(async () => { if (++n === 1) throw new ApiError(429, 'RATE_LIMITED', 'busy'); return { importId: 'imp-1' }; }), importStatus: vi.fn(async () => ({ status: 'done', entries: [], counts: {} })) });
+    render(<KnowledgeUpload api={f.api} base={null} notify={() => {}} pollMs={1} />);
+    pick('选择 zip', [file('pack.zip', '', 'application/zip')]);
+    await screen.findByText('导入完成', undefined, { timeout: 3000 });
+    expect(f.raw.startImport).toHaveBeenCalledTimes(2);
+  });
+
+  it('says that at most two files go up at a time', () => {
+    render(<KnowledgeUpload api={fake().api} base={null} notify={() => {}} />);
+    expect(screen.getByText(/同时最多 2 个/)).toBeTruthy();
   });
 
   it('says what a refused zip is, and a file that is not a zip is not sent', async () => {

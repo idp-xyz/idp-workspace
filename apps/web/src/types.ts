@@ -51,6 +51,8 @@ export interface KbIngest { state?: 'queued' | 'running' | 'succeeded' | 'trunca
 export interface KbDocument {
   documentId: string; title: string; uri: string; status: string; version?: number; knowledgeBase?: string; docType?: string; owner?: string;
   validFrom?: string; reviewDue?: string; entities?: Entity[]; aliases?: string[]; ingest?: KbIngest;
+  /** why an alias is orphaned (status orphaned): the document it matched was withdrawn or replaced */
+  reason?: string;
   original?: { mediaType: string; byteSize: number; sha256: string };
 }
 export interface KbDuplicate { documentId: string; uri: string }
@@ -61,4 +63,4 @@ export interface KbReport {
   status: 'open' | 'resolved' | string; resolvedBy?: string; resolvedAt?: string; note?: string;
 }
 export interface KbImportEntry { path: string; uri?: string; documentId?: string; duplicateOf?: KbDuplicate; error?: string }
-export interface KbImport { status: 'running' | 'done' | 'failed' | string; entries: KbImportEntry[]; counts?: Record<string, number> }
+export interface KbImport { status: 'running' | 'done' | 'failed' | string; entries: KbImportEntry[]; counts?: Record<string, number>; /** the cursor of the next page of entries, when there is one */ next?: string; timedOut?: boolean }

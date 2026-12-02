@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_PARALLEL, describeLocator, readLocator, sameLocator, duplicateText, kbUri, parseEntities, pollImport, runQueue, uploadFiles, validateMeta } from '../src/knowledge.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ApiError } from '../src/api.ts';
+import { MAX_PARALLEL, pathProblem, startImportWithRetry, describeLocator, readLocator, sameLocator, duplicateText, kbUri, parseEntities, pollImport, runQueue, uploadFiles, validateMeta } from '../src/knowledge.ts';
 import type { Api } from '../src/api.ts';
 
-// The logic of the knowledge pages without a screen: the upload queue (at most three at a time, a result for every file, duplicates told),
+// The logic of the knowledge pages without a screen: the upload queue (at most two at a time, a result for every file, duplicates told),
 // the import's polling, and the metadata the form may send (ADR-0001 D35; agreement docs/adr/kb5-api.md).
 
 const file = (name: string, rel = '', size = 10, type = '') => {
@@ -14,7 +17,7 @@ const noMeta = { entities: [], docType: '', validFrom: '', owner: '', reviewDue:
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('runQueue', () => {
-  it('never runs more than three at once, and does run three', async () => {
+  it('never runs more than two at once (idp-cmi takes two uploads of a caller at a time), and does run two', async () => {
     let live = 0, peak = 0;
     const done: number[] = [];
     await runQueue(Array.from({ length: 10 }, (_, i) => i), async (i) => {
@@ -22,8 +25,8 @@ describe('runQueue', () => {
       await sleep(5);
       live--; done.push(i);
     });
-    expect(MAX_PARALLEL).toBe(3);
-    expect(peak).toBe(3);
+    expect(MAX_PARALLEL).toBe(2);
+    expect(peak).toBe(2);
     expect(done.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
@@ -84,7 +87,7 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect(mine.created[0]).not.toHaveProperty('knowledgeBase'); // a member's own base is the default
   });
 
-  it('runs at most three uploads at a time', async () => {
+  it('runs at most two uploads at a time', async () => {
     let live = 0, peak = 0;
     const s = stub({
       put: async () => { live++; peak = Math.max(peak, live); await sleep(5); live--; return { status: 'pending' }; },
@@ -92,7 +95,7 @@ describe('uploadFiles (a folder, a few files)', () => {
     const files = Array.from({ length: 9 }, (_, i) => file(`f${i}.pdf`, `dir/f${i}.pdf`));
     const res = await uploadFiles(s.api, files, { base: null, meta: noMeta }, () => {});
     expect(res.every((r) => r.status === 'stored')).toBe(true);
-    expect(peak).toBeLessThanOrEqual(3);
+    expect(peak).toBeLessThanOrEqual(2);
     expect(peak).toBeGreaterThanOrEqual(2);
   });
 
@@ -124,27 +127,131 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect((s.raw.uploadOriginal.mock.calls[0] as unknown[])[2]).toBe('text/markdown');
   });
 
-  it('cleans a hostile path: no climbing out, no control or bidirectional characters, never a slash first', () => {
-    expect(kbUri(null, '../../etc/passwd.pdf')).toBe('kb://me/etc/passwd.pdf');
-    expect(kbUri(null, '/abs/./x//y.pdf')).toBe('kb://me/abs/x/y.pdf');
-    expect(kbUri('ops', 'dir\\sub\\a‮txt.pdf')).toBe('kb://ops/dir/sub/atxt.pdf');
-    expect(kbUri(null, 'a\u0000b\n.pdf')).toBe('kb://me/ab.pdf');
-    expect(kbUri(null, '..')).toBe('kb://me/');
+  // the vectors are shared with idp-cmi's side (tests/vectors/kb-uri-vectors.json): Go's url.PathEscape per segment, NFC first, nothing trimmed
+  const vectors = (JSON.parse(readFileSync(join(process.cwd(), '../../tests/vectors/kb-uri-vectors.json'), 'utf8')) as { vectors: { name: string; path: string; uri?: string; refused?: boolean }[] }).vectors;
+
+  it('writes the uri of every shared vector exactly as Go\'s url.PathEscape does per segment, after NFC, and refuses the names idp-cmi refuses', () => {
+    expect(vectors.length).toBeGreaterThan(35);
+    for (const v of vectors) {
+      if (v.refused) {
+        expect(pathProblem(v.path), `${v.name} should be refused`).toBeTruthy();
+      } else {
+        expect(pathProblem(v.path), `${v.name} should not be refused`).toBeNull();
+        expect(kbUri(null, v.path), v.name).toBe(v.uri);
+      }
+    }
+    expect(kbUri('ops', 'a b.pdf')).toBe('kb://ops/a%20b.pdf');
   });
 
-  it('writes a uri that is visible ASCII, as idp-cmi does for the entries of a zip: non-ASCII and spaces are percent-encoded per segment, and shown decoded', () => {
-    expect(kbUri(null, '运价/Q4 报价.pdf')).toBe('kb://me/%E8%BF%90%E4%BB%B7/Q4%20%E6%8A%A5%E4%BB%B7.pdf');
-    expect(kbUri('ops', 'a#b?c.pdf')).toBe('kb://ops/a%23b%3Fc.pdf'); // what would end a path in a uri is data here
+  it('keeps what a trim or a strip would have changed: Q&A (v2).pdf is Q&A%20%28v2%29.pdf, the same as the zip entry of that name', () => {
+    expect(kbUri(null, 'Q&A (v2).pdf')).toBe('kb://me/Q&A%20%28v2%29.pdf');
+    expect(kbUri(null, ' padded .pdf')).toBe('kb://me/%20padded%20.pdf'); // no trimming: the uri is the name
+  });
+
+  it('shows a uri decoded and cleaned', () => {
     expect(duplicateText({ documentId: 'd1', uri: 'kb://me/%E8%BF%90%E4%BB%B7/a.pdf' })).toBe('与 kb://me/运价/a.pdf 相同，只入一份');
     expect(duplicateText({ documentId: 'd1', uri: 'kb://me/%E0%A4%A/a.pdf' })).toBe('与 kb://me/%E0%A4%A/a.pdf 相同，只入一份'); // not a valid encoding: shown as it is
     expect(duplicateText({ documentId: 'd1', uri: 'kb://me/a%0A%E2%80%AEb.pdf' })).toBe('与 kb://me/ab.pdf 相同，只入一份'); // decoded control and bidirectional characters are not shown
   });
 
-  it('does not create a document for a file whose path cleans to nothing', async () => {
+  it('refuses a file whose name idp-cmi would refuse, with a reason of its own, and creates nothing for it', async () => {
     const s = stub();
-    const res = await uploadFiles(s.api, [file('..', '../..')], { base: null, meta: noMeta }, () => {});
-    expect(res[0].status).toBe('skipped');
-    expect(s.raw.createKnowledgeDocument).not.toHaveBeenCalled();
+    const res = await uploadFiles(s.api, [file('..', '../..'), file('x.pdf', 'dir/a\u202eb.pdf'), file('y.pdf', 'dir/tab\there.pdf'), file('ok.pdf', 'dir/ok.pdf')], { base: null, meta: noMeta }, () => {});
+    expect(res.map((r) => r.status)).toEqual(['failed', 'failed', 'failed', 'stored']);
+    expect(res[1].message).toMatch(/控制|双向|格式/);
+    expect(res[0].message).toMatch(/路径/);
+    expect(s.raw.createKnowledgeDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes a name to NFC before it is a uri, so a name typed on another system is the same document', async () => {
+    const s = stub();
+    await uploadFiles(s.api, [file('é.pdf', 'e\u0301.pdf')], { base: null, meta: noMeta }, () => {});
+    expect(s.created[0]).toMatchObject({ uri: 'kb://me/%C3%A9.pdf', title: 'é.pdf' });
+  });
+});
+
+describe('uploadFiles against idp-cmi\'s limits (429, and a version left behind)', () => {
+  const tooMany = () => new ApiError(429, 'RATE_LIMITED', 'too many originals are being uploaded by this caller');
+  const make = (put: (...a: unknown[]) => Promise<unknown>, extra: Record<string, unknown> = {}) => {
+    let n = 0;
+    const raw = {
+      createKnowledgeDocument: vi.fn(async () => ({ documentId: `d${++n}`, status: 'pending' })),
+      uploadOriginal: vi.fn(put),
+      revokeDocument: vi.fn(async () => ({ status: 'revoked' })),
+      ...extra,
+    };
+    return { api: raw as unknown as Api, raw };
+  };
+  const delays: number[] = [];
+  const retry = { sleep: async (ms: number) => { delays.push(ms); } };
+  const run = (api: Api, files: File[], parallel = 1) => uploadFiles(api, files, { base: null, meta: noMeta, parallel, retry } as never, () => {});
+
+  it('tries again after a 429 with a wait that grows, and does not write the version a second time', async () => {
+    delays.length = 0;
+    let tries = 0;
+    const s = make(async () => { if (++tries === 1) throw tooMany(); return { status: 'pending' }; });
+    const res = await run(s.api, [file('a.pdf')]);
+    expect(res[0].status).toBe('stored');
+    expect(s.raw.uploadOriginal).toHaveBeenCalledTimes(2);
+    expect(s.raw.createKnowledgeDocument).toHaveBeenCalledTimes(1);
+    expect(s.raw.revokeDocument).not.toHaveBeenCalled();
+    expect(delays).toEqual([500]);
+  });
+
+  it('gives up after three 429s, marks the file failed and revokes the version it had written', async () => {
+    delays.length = 0;
+    const s = make(async () => { throw tooMany(); });
+    const res = await run(s.api, [file('a.pdf')]);
+    expect(res[0].status).toBe('failed');
+    expect(res[0].message).toMatch(/频繁|稍后/);
+    expect(s.raw.uploadOriginal).toHaveBeenCalledTimes(3);
+    expect(delays).toEqual([500, 1500]);
+    expect(s.raw.revokeDocument).toHaveBeenCalledTimes(1);
+    expect((s.raw.revokeDocument.mock.calls[0] as unknown[])[0]).toBe('d1');
+  });
+
+  it('does not retry what is not a 429, and still revokes the version', async () => {
+    const s = make(async () => { throw new ApiError(422, 'INVALID', 'media type is not accepted'); });
+    const res = await run(s.api, [file('a.pdf')]);
+    expect(res[0].status).toBe('failed');
+    expect(s.raw.uploadOriginal).toHaveBeenCalledTimes(1);
+    expect(s.raw.revokeDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('revokes the active text version of a Markdown file whose original did not go, and says so when it could not be revoked either', async () => {
+    const s = make(async () => { throw new ApiError(503, 'TARGET_UNAVAILABLE', 'down') }, { revokeDocument: vi.fn(async () => { throw new Error('no'); }) });
+    const res = await run(s.api, [file('rules.md')]);
+    expect(res[0].status).toBe('failed');
+    expect((s.raw.revokeDocument.mock.calls[0] as unknown[])[0]).toBe('d1');
+    expect(res[0].message).toMatch(/没能撤回|清理/);
+  });
+
+  it('retries the writing of the version on a 429 too, and leaves a duplicate alone (it is an alias, not a leftover)', async () => {
+    let creates = 0;
+    const s = make(async () => ({ duplicateOf: { documentId: 'd0', uri: 'kb://me/a.pdf' } }), {
+      createKnowledgeDocument: vi.fn(async () => { if (++creates === 1) throw tooMany(); return { documentId: 'd9', status: 'pending' }; }),
+    });
+    const res = await run(s.api, [file('b.pdf')]);
+    expect(res[0].status).toBe('duplicate');
+    expect(creates).toBe(2);
+    expect(s.raw.revokeDocument).not.toHaveBeenCalled();
+  });
+
+  it('leaves nothing behind for a file that never got a version', async () => {
+    const s = make(async () => ({}), { createKnowledgeDocument: vi.fn(async () => { throw new ApiError(403, 'FORBIDDEN', 'not a manager'); }) });
+    const res = await run(s.api, [file('a.pdf')]);
+    expect(res[0].status).toBe('failed');
+    expect(s.raw.revokeDocument).not.toHaveBeenCalled();
+    expect(s.raw.uploadOriginal).not.toHaveBeenCalled();
+  });
+
+  it('retries the start of an import on a 429 as well', async () => {
+    let n = 0;
+    const api = { startImport: vi.fn(async () => { if (++n < 3) throw tooMany(); return { importId: 'i1' }; }) } as unknown as Api;
+    expect(await startImportWithRetry(api, new Blob(['PK']), {}, retry)).toEqual({ importId: 'i1' });
+    const dead = { startImport: vi.fn(async () => { throw tooMany(); }) } as unknown as Api;
+    await expect(startImportWithRetry(dead, new Blob(['PK']), {}, retry)).rejects.toMatchObject({ status: 429 });
+    expect(dead.startImport).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -183,6 +290,37 @@ describe('pollImport (a zip)', () => {
     const dead = vi.fn(async () => { throw new Error('net'); });
     await expect(pollImport({ importStatus: dead } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxErrors: 3 })).rejects.toThrow('net');
     expect(dead).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('pollImport with a paged status', () => {
+  it('reads every page of the entries of one answer, by the cursor idp-cmi gives, and hands the whole list to the screen', async () => {
+    const e = (i: number) => ({ path: `f${i}.pdf`, uri: `kb://me/f${i}.pdf`, documentId: `d${i}` });
+    const pages: Record<string, { status: string; entries: unknown[]; next?: string }> = {
+      '': { status: 'running', entries: [e(1), e(2)], next: 'c2' },
+      c2: { status: 'running', entries: [e(3), e(4)], next: 'c4' },
+      c4: { status: 'running', entries: [e(5)] },
+    };
+    const importStatus = vi.fn(async (_id: string, q?: { after?: string }) => ({ ...pages[q?.after ?? ''], counts: {} }));
+    const seen: number[] = [];
+    const last = await pollImport({ importStatus } as unknown as Api, 'i', (s) => seen.push(s.entries.length), { intervalMs: 0, maxPolls: 1 });
+    expect(importStatus.mock.calls.map((c) => (c[1] as { after?: string } | undefined)?.after ?? '')).toEqual(['', 'c2', 'c4']);
+    expect(seen).toEqual([5]);
+    expect(last.entries.map((x) => x.path)).toEqual(['f1.pdf', 'f2.pdf', 'f3.pdf', 'f4.pdf', 'f5.pdf']);
+  });
+
+  it('does not follow a cursor for ever', async () => {
+    let n = 0;
+    const importStatus = vi.fn(async () => ({ status: 'running', entries: [{ path: 'a', uri: '' }], next: `c${++n}`, counts: {} }));
+    const last = await pollImport({ importStatus } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxPolls: 1 });
+    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(100);
+    expect(last.entries.length).toBeLessThanOrEqual(100);
+  });
+
+  it('stops when the cursor it is given is one it has already used', async () => {
+    const importStatus = vi.fn(async () => ({ status: 'running', entries: [{ path: 'a', uri: '' }], next: 'same', counts: {} }));
+    await pollImport({ importStatus } as unknown as Api, 'i', () => {}, { intervalMs: 0, maxPolls: 1 });
+    expect(importStatus.mock.calls.length).toBeLessThanOrEqual(3);
   });
 });
 

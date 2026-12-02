@@ -9,7 +9,7 @@ const clip = (s: string, max: number) => { const c = Array.from(s); return c.len
 const text = (s: string | undefined, max: number) => clip(plainTitle(s ?? ''), max);
 const day = (iso?: string) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : '');
 
-const STATUS: Record<string, string> = { active: '现行', superseded: '已被取代', revoked: '已撤回', expired: '已过期', pending: '待转换', duplicate: '重复（只入一份）' };
+const STATUS: Record<string, string> = { active: '现行', superseded: '已被取代', revoked: '已撤回', expired: '已过期', pending: '待转换', duplicate: '重复（只入一份）', orphaned: '别名已失效' };
 const INGEST: Record<string, string> = { queued: '排队中', running: '转换中', succeeded: '已完成', truncated: '已完成（有省略）', failed: '失败' };
 const REASON: Record<string, string> = { no_text: '没有可抽取的文字', corrupt: '文件已损坏', unsupported: '不支持的格式', limits: '超出处理上限', conversion_timeout: '转换超时', empty_output: '转换没有输出', text_too_large: '文字太多', quota_exceeded: '超出配额' };
 
@@ -23,8 +23,20 @@ export function ingestLabel(d: KbDocument): string {
   return i.state === 'failed' && i.error ? `${base}：${REASON[i.error] ?? text(i.error, 64)}` : base;
 }
 
+/** an alias placeholder (a copy that was stored once: duplicate) or an alias whose document is gone (orphaned): neither holds a document of its own */
+export const isAlias = (d: KbDocument) => d.status === 'duplicate' || d.status === 'orphaned';
+
+const ORPHAN: Record<string, string> = { withdrawn: '它对应的文档已被撤回', replaced: '它对应的文档已被新版本替换' };
+
+/** for an orphaned alias, what happened and what to do, in words; '' for any other document */
+export function orphanNote(d: KbDocument): string {
+  if (d.status !== 'orphaned') return '';
+  const why = d.reason ? (ORPHAN[d.reason] ?? text(d.reason, 120)) : '它对应的文档已不在';
+  return `${why}，请重新上传`;
+}
+
 /** what the member is asked before "撤回": for a duplicate (an alias placeholder) it is the alias that goes, never the document it repeats */
-export const revokeQuestion = (d: KbDocument) => (d.status === 'duplicate'
+export const revokeQuestion = (d: KbDocument) => (isAlias(d)
   ? `删除别名“${text(d.title, 60)}”？这只是去掉这个重复的路径，原来的那份文档不受影响。`
   : `撤回“${text(d.title, 60)}”？撤回后它不会再被检索到。`);
 
@@ -53,7 +65,7 @@ export function DocTable({ docs, busy, onOpen, onRevoke, onReprocess }: DocTable
             <td className="uri">{clip(readableUri(d.uri), 300)}</td>
             <td>{d.version ?? ''}</td>
             <td>{statusLabel(d)}</td>
-            <td><span>{ingestLabel(d)}</span></td>
+            <td><span>{ingestLabel(d) || orphanNote(d)}</span></td>
             <td>{text(d.docType, 64)}</td>
             <td>{day(d.validFrom)}</td>
             <td>{text(d.owner, 128)}</td>

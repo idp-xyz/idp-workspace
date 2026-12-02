@@ -1,3 +1,4 @@
+import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
 import { plainTitle } from './Sources.tsx';
@@ -8,8 +9,8 @@ import type { Entity, KbBase, KbDuplicate, KbImport } from './types.ts';
 // metadata the form may send. No screen here, so that each rule can be tested alone. Everything that names a file is untrusted text
 // (a path from a folder or from inside a zip): it is cleaned with plainTitle wherever it is shown or goes into a uri.
 
-/** how many files of a folder go up at the same time (the agreement) */
-export const MAX_PARALLEL = 3;
+/** how many files of a folder go up at the same time: idp-cmi takes two uploads of a caller at once (shared with an import) and answers 429 to the third */
+export const MAX_PARALLEL = 2;
 /** the most text of a Markdown or text file that is written as the document's own text (idp-cmi takes a JSON body of a megabyte) */
 export const MAX_TEXT_BYTES = 900 * 1024;
 /** the most one original may be (the agreement; idp-cmi's limit for the type may be lower, and says so) */
@@ -71,15 +72,38 @@ export function relativePathOf(f: File): string {
 
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const HAS_HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+const REFUSED_CHARS = /[\p{Cc}\p{Cf}]/u;
 
-/** a path made safe to be a uri's tail: separators unified, empty, dot and dot-dot segments dropped, control and bidirectional characters removed */
-export function cleanPath(path: string): string {
-  return path.replace(HIDDEN, '').split(/[\\/]+/).map((s) => s.trim()).filter((s) => s !== '' && s !== '.' && s !== '..').join('/');
+/**
+ * Why a file's relative path cannot be a document's, or null when it can. The rules are idp-cmi's for the entries of a zip: a path of
+ * non-empty segments, none of them "." or "..", no leading slash, and no C0 or C1 control character and no bidirectional or other format
+ * character in it (the names a reader cannot see for what they are). The path is judged in NFC, the form it is written in.
+ */
+export function pathProblem(path: string): string | null {
+  const p = path.normalize('NFC');
+  if (p === '') return '路径是空的';
+  const segments = p.split('/');
+  if (segments.some((s) => s === '')) return '路径里有空的一段（开头或结尾的斜杠、连续的斜杠）';
+  if (segments.some((s) => s === '.' || s === '..')) return '路径里有 . 或 ..，知识库不收';
+  if (REFUSED_CHARS.test(p)) return '文件名或文件夹名里有控制字符、双向字符或格式字符，知识库不收：请改了名字再传';
+  return null;
 }
 
-/** the uri of a document: kb://<base>/<path>; a member's own base is kb://me/ (idp-cmi names it). A uri is visible ASCII (the agreement's CMI note): each segment of the path is percent-encoded, as idp-cmi does for the entries of a zip, so that a file has the same uri whichever way it came */
+// Go's url.PathEscape for one segment, byte by byte: A-Z a-z 0-9 and - _ . ~ and $ & + = : @ stay, every other byte of the UTF-8 is %XX in upper case
+// (a space is %20, ( ) ! * ' [ ] are escaped, / ; , ? # % are escaped). idp-cmi writes the uri of a zip entry with it, so a file has one uri whichever way it came.
+const UTF8 = new TextEncoder();
+function pathEscape(segment: string): string {
+  let out = '';
+  for (const b of UTF8.encode(segment)) {
+    const c = String.fromCharCode(b);
+    out += /[A-Za-z0-9\-_.~$&+=:@]/.test(c) ? c : `%${b.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
+}
+
+/** the uri of a document: kb://<base>/<path>, the path in NFC and each segment escaped as Go's url.PathEscape does; nothing is trimmed or dropped (a path that pathProblem refuses has no uri). A member's own base is kb://me/ (idp-cmi names it) */
 export function kbUri(base: string | null, path: string): string {
-  return `kb://${base ?? 'me'}/${cleanPath(path).split('/').filter(Boolean).map(encodeURIComponent).join('/')}`;
+  return `kb://${base ?? 'me'}/${path.normalize('NFC').split('/').map(pathEscape).join('/')}`;
 }
 
 /** a uri for a person to read: percent-encoding undone when it is a valid one (else as it is), control and bidirectional characters out */
@@ -158,26 +182,55 @@ export type FileStatus = 'waiting' | 'uploading' | 'stored' | 'duplicate' | 'fai
 /** what became of one file: its path as shown (cleaned), its state, and why when it did not go */
 export interface FileResult { key: number; path: string; status: FileStatus; message?: string; documentId?: string; duplicateOf?: KbDuplicate }
 
-export interface UploadOptions { base: KbBase | null; meta: UploadMeta; parallel?: number; signal?: AbortSignal }
+/** how a call that idp-cmi answers 429 is tried again: at most this many tries, waiting a growing time between them */
+export interface RetryOptions { sleep?: (ms: number) => Promise<void>; delays?: number[] }
+const TRIES = 3;
+const DELAYS = [500, 1500];
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** runs fn, and again after a 429 (idp-cmi's limit of uploads at a time, or of requests), up to TRIES tries in all; any other failure, and the last 429, is thrown */
+export async function withRetry<T>(fn: () => Promise<T>, retry: RetryOptions = {}): Promise<T> {
+  const delays = retry.delays ?? DELAYS;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 429 || attempt >= TRIES) throw e;
+      await (retry.sleep ?? wait)(delays[Math.min(attempt - 1, delays.length - 1)]);
+    }
+  }
+}
+
+/** starts an import, trying again after a 429 (an import and the uploads of a caller may share idp-cmi's gate) */
+export function startImportWithRetry(api: Api, file: Blob, query: Record<string, string>, retry: RetryOptions = {}) {
+  return withRetry(() => api.startImport(file, query), retry);
+}
+
+export interface UploadOptions { base: KbBase | null; meta: UploadMeta; parallel?: number; signal?: AbortSignal; retry?: RetryOptions }
 
 const messageOf = (e: unknown) => friendly(e);
 
 /**
  * Sends each file the way an ordinary upload goes (agreement, CMI 一侧 1 and 2): a version that waits for its original, with the path in
  * its uri and the metadata the form holds, then the original; idp-cmi answers a copy of a document of the same base with duplicateOf.
- * At most MAX_PARALLEL at a time; one file's failure is that file's result and the others go on; a result is reported at every change.
+ * At most MAX_PARALLEL at a time (idp-cmi takes two a caller); a 429 is tried again with a growing wait before the file is failed; a file that
+ * fails after its version was written has that version revoked (it would otherwise stay as a placeholder, or as a text version without its
+ * original, and count against the quota); one file's failure is that file's result and the others go on; a result is reported at every change.
  */
 export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, onUpdate: (r: FileResult, all: FileResult[]) => void): Promise<FileResult[]> {
-  const results: FileResult[] = files.map((f, key) => ({ key, path: plainTitle(relativePathOf(f)), status: 'waiting' }));
+  const results: FileResult[] = files.map((f, key) => ({ key, path: plainTitle(relativePathOf(f).normalize('NFC')), status: 'waiting' }));
   const set = (i: number, patch: Partial<FileResult>) => { results[i] = { ...results[i], ...patch }; onUpdate(results[i], results); };
   files.forEach((_, i) => onUpdate(results[i], results));
   await runQueue(files, async (f, i) => {
-    const path = cleanPath(relativePathOf(f));
+    const raw = relativePathOf(f);
+    const path = raw.normalize('NFC');
+    const bad = pathProblem(path);
+    if (bad) return set(i, { status: 'failed', message: bad });
     const media = mediaTypeOf(f.name, f.type);
-    if (!path) return set(i, { status: 'skipped', message: '路径无效，已跳过' });
     if (!media) return set(i, { status: 'skipped', message: '跳过：不是知识库收的类型（PDF、Word、PowerPoint、Excel、Markdown、纯文本）' });
     if (f.size > MAX_ORIGINAL) return set(i, { status: 'failed', message: '超过 50 MiB，没有上传' });
     set(i, { status: 'uploading' });
+    let written: string | null = null; // the version this file has written, until its original is stored
     try {
       const { base, meta } = opts;
       // a PDF or an Office file is a version that waits for the text its original is converted to; a Markdown or text file is its own text
@@ -193,12 +246,18 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
         ...(meta.docType ? { docType: meta.docType } : {}), ...(meta.owner ? { owner: meta.owner } : {}),
         ...(meta.validFrom ? { validFrom: meta.validFrom } : {}), ...(meta.reviewDue ? { reviewDue: meta.reviewDue } : {}),
       };
-      const doc = await api.createKnowledgeDocument(body);
-      const put = await api.uploadOriginal(doc.documentId, f, media);
+      const doc = await withRetry(() => api.createKnowledgeDocument(body), opts.retry);
+      written = doc.documentId;
+      const put = await withRetry(() => api.uploadOriginal(doc.documentId, f, media), opts.retry);
+      written = null;
       if (put.duplicateOf) set(i, { status: 'duplicate', duplicateOf: put.duplicateOf, documentId: doc.documentId });
       else set(i, { status: 'stored', documentId: doc.documentId });
     } catch (e) {
-      set(i, { status: 'failed', message: messageOf(e) });
+      let message = messageOf(e);
+      if (written) {
+        try { await api.revokeDocument(written, '上传没有完成，撤回写下的版本'); } catch { message += '（写下的版本没能撤回，请到列表里撤回它）'; }
+      }
+      set(i, { status: 'failed', message });
     }
   }, opts.parallel ?? MAX_PARALLEL, opts.signal).catch(() => {});
   return results;
@@ -208,14 +267,30 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
 
 export interface PollOptions { intervalMs?: number; maxPolls?: number; maxErrors?: number; signal?: AbortSignal }
 
-/** asks for the import job's entries until it is done or failed (each answer goes to onUpdate); gives up after maxPolls (timedOut) or after maxErrors requests in a row that failed */
+/** one answer of the import job with all its pages of entries: idp-cmi pages the entries (`after` is the cursor of the answer, `limit` the page); without a cursor there is one page. Cut off after MAX_PAGES pages. */
+const MAX_PAGES = 50;
+async function importAnswer(api: Api, id: string): Promise<KbImport> {
+  const first = await api.importStatus(id);
+  let entries = [...(first.entries ?? [])];
+  let cursor = first.next;
+  const seen = new Set<string>();
+  for (let page = 1; cursor && !seen.has(cursor) && page < MAX_PAGES; page++) {
+    seen.add(cursor);
+    const more = await api.importStatus(id, { after: cursor });
+    entries = entries.concat(more.entries ?? []);
+    cursor = more.next;
+  }
+  return { ...first, entries, next: undefined };
+}
+
+/** asks for the import job's entries until it is done or failed (each answer, with all its pages, goes to onUpdate); gives up after maxPolls (timedOut) or after maxErrors requests in a row that failed */
 export async function pollImport(api: Api, id: string, onUpdate: (s: KbImport) => void, opts: PollOptions = {}): Promise<KbImport & { timedOut?: boolean }> {
   const { intervalMs = 1500, maxPolls = 800, maxErrors = 5, signal } = opts;
   let errors = 0;
   let last: KbImport = { status: 'running', entries: [] };
   for (let polls = 0; polls < maxPolls && !signal?.aborted;) {
     try {
-      last = await api.importStatus(id);
+      last = await importAnswer(api, id);
       errors = 0;
       polls++;
       onUpdate(last);

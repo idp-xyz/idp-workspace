@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
-import { duplicateText, importError, pollImport, uploadFiles, validateMeta } from './knowledge.ts';
+import { duplicateText, importError, pollImport, startImportWithRetry, uploadFiles, validateMeta } from './knowledge.ts';
 import type { FileResult, MetaErrors, MetaInput } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
 import type { KbBase, KbImport } from './types.ts';
@@ -78,7 +78,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
         ...(m.docType ? { docType: m.docType } : {}), ...(m.owner ? { owner: m.owner } : {}), ...(m.validFrom ? { validFrom: m.validFrom } : {}),
         ...(m.reviewDue ? { reviewDue: m.reviewDue } : {}), ...(m.entities.length ? { entities: JSON.stringify(m.entities) } : {}),
       };
-      const { importId } = await api.startImport(f, query);
+      const { importId } = await startImportWithRetry(api, f, query);
       const last = await pollImport(api, importId, (s) => setJob({ state: s, finished: false }), { intervalMs: pollMs });
       setJob({ state: last, finished: true, timedOut: last.timedOut });
       onDone?.();
@@ -118,7 +118,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
         <input ref={folder} type="file" multiple hidden aria-label="选择文件夹" {...DIRECTORY} onChange={pick(sendFiles)} />
         <input ref={zip} type="file" hidden accept=".zip,application/zip" aria-label="选择 zip" onChange={pick(sendZip)} />
       </div>
-      <p className="muted">文件夹里的文件逐个上传，同时最多 3 个；内容完全相同的文件只入一份。一个文件最大 50 MiB。</p>
+      <p className="muted">文件夹里的文件逐个上传，同时最多 2 个；内容完全相同的文件只入一份。一个文件最大 50 MiB。</p>
       {results.length > 0 && (
         <ul className="kb-results" aria-label="上传结果">
           {results.map((r) => (

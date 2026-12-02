@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
-import { DocTable, converting, revokeQuestion } from './KnowledgeDocs.tsx';
+import { DocTable, converting, isAlias, revokeQuestion } from './KnowledgeDocs.tsx';
 import { ReportsSection } from './KnowledgeReports.tsx';
 import { KnowledgeUpload } from './KnowledgeUpload.tsx';
 import type { KbBase, KbDocument } from './types.ts';
@@ -66,7 +66,7 @@ export function KnowledgeAdmin({ api, bases: visible, confirm, notify, onOpen }:
   const revoke = async (d: KbDocument) => {
     if (!(await confirm(revokeQuestion(d)))) return;
     setBusy(d.documentId);
-    try { await api.revokeDocument(d.documentId, '管理者在知识库管理页撤回'); notify(d.status === 'duplicate' ? '已删除别名' : '已撤回', 'success'); } catch (e) { notify(friendly(e, '撤回失败'), 'error'); } finally { setBusy(null); await load(); }
+    try { await api.revokeDocument(d.documentId, '管理者在知识库管理页撤回'); notify(isAlias(d) ? '已删除别名' : '已撤回', 'success'); } catch (e) { notify(friendly(e, '撤回失败'), 'error'); } finally { setBusy(null); await load(); }
   };
   const reprocess = async (d: KbDocument) => {
     setBusy(d.documentId);

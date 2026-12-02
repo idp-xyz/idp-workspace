@@ -137,13 +137,16 @@ describe('KnowledgeDocument', () => {
   it('downloads the original through the workspace route, and never offers to show it', async () => {
     const f = fake();
     URL.createObjectURL = vi.fn(() => 'blob:x');
-    URL.revokeObjectURL = vi.fn();
+    const revoke = vi.fn();
+    URL.revokeObjectURL = revoke;
     let saved: { name: string; href: string } | null = null;
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved = { name: this.download, href: this.href }; });
     const { container } = render(<KnowledgeDocument api={f.api} documentId="d1" notify={() => {}} onBack={() => {}} />);
     fireEvent.click(await screen.findByText('下载原件'));
     await waitFor(() => expect(f.raw.downloadOriginal).toHaveBeenCalledWith('d1'));
     await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(revoke).not.toHaveBeenCalled(); // not before the browser has taken the click: some cancel the download of a link that is gone
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:x'), { timeout: 3000 }); // but not kept for ever
     expect(saved).toEqual({ name: '运价.pdf', href: 'blob:x' }); // saved as a file under the name the server gave, from the bytes the workspace route sent
     expect(container.querySelector('iframe, embed, object')).toBeNull();
     expect(Array.from(container.querySelectorAll('a')).every((a) => !/^https?:/.test(a.getAttribute('href') ?? ''))).toBe(true);
@@ -177,6 +180,16 @@ describe('KnowledgeDocument', () => {
     render(<KnowledgeDocument api={f.api} documentId="d2" notify={() => {}} onBack={() => {}} />);
     await screen.findByText('重复.pdf');
     expect(screen.getByText(/别名/)).toBeTruthy();
+    expect(screen.queryByText('下载原件')).toBeNull();
+  });
+
+  it('says an orphaned alias no longer holds, with the reason, and asks to upload again', async () => {
+    const f = fake({ knowledgeDocument: vi.fn(async () => ({ documentId: 'o', title: '别名.pdf', uri: 'kb://me/a.pdf', status: 'orphaned', version: 1, reason: 'withdrawn' })), knowledgeOutline: vi.fn(async () => []) });
+    render(<KnowledgeDocument api={f.api} documentId="o" notify={() => {}} onBack={() => {}} />);
+    await screen.findByText('别名.pdf');
+    expect(screen.getByText(/别名已失效/)).toBeTruthy();
+    expect(screen.getByText(/重新上传/)).toBeTruthy();
+    expect(f.raw.knowledgeOutline).not.toHaveBeenCalled();
     expect(screen.queryByText('下载原件')).toBeNull();
   });
 
