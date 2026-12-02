@@ -104,11 +104,28 @@ describe('KnowledgeAdmin', () => {
     expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBase: 'ops' }));
     fireEvent.change(screen.getByLabelText('类别筛选'), { target: { value: '制度' } });
     fireEvent.change(screen.getByLabelText('状态筛选'), { target: { value: 'active' } });
-    fireEvent.change(screen.getByLabelText('负责人筛选'), { target: { value: 'bob' } });
+    fireEvent.click(screen.getByLabelText('我负责的'));
     fireEvent.click(screen.getByLabelText('复核到期'));
-    await waitFor(() => expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith({ knowledgeBase: 'ops', docType: '制度', status: 'active', owner: 'bob', reviewOverdue: 'true' }));
+    await waitFor(() => expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith({ knowledgeBase: 'ops', docType: '制度', status: 'active', owner: 'me', reviewOverdue: 'true' }));
     fireEvent.change(screen.getByLabelText('知识库'), { target: { value: 'hr' } });
     await waitFor(() => expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBase: 'hr' })));
+  });
+
+  it('filters what it is given as well as asking for it, and shows only the picked base', async () => {
+    const f = fakeApi({ knowledgeDocuments: vi.fn(async () => [
+      { documentId: 'p1', title: '待转换一', uri: 'kb://ops/p1.pdf', knowledgeBase: 'ops', status: 'pending', docType: '制度', version: 1 },
+      { documentId: 'p2', title: '现行二', uri: 'kb://ops/p2.pdf', knowledgeBase: 'ops', status: 'active', docType: '合同', version: 1 },
+      { documentId: 'p3', title: '别的库三', uri: 'kb://hr/p3.pdf', knowledgeBase: 'hr', status: 'pending', docType: '制度', version: 1 },
+    ]) });
+    render(<KnowledgeAdmin api={f.api} bases={bases} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('待转换一');
+    expect(screen.queryByText('别的库三')).toBeNull(); // another base's document is not this base's
+    fireEvent.change(screen.getByLabelText('状态筛选'), { target: { value: 'pending' } });
+    await waitFor(() => expect(screen.queryByText('现行二')).toBeNull());
+    expect(screen.getByText('待转换一')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('类别筛选'), { target: { value: '合同' } });
+    await waitFor(() => expect(screen.queryByText('待转换一')).toBeNull());
+    expect(screen.getByText(/没有符合条件的文档/)).toBeTruthy();
   });
 
   it('uploads into the picked base, and lists its open reports to resolve', async () => {

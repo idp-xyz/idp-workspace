@@ -62,6 +62,19 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect(updates).toContain('运价/b.docx:uploading');
   });
 
+  it('writes a Markdown or text file with its own text and stores its original with it, and says so when the text is too long to write', async () => {
+    const s = stub();
+    const md = new File(['# 制度\n\n第一条 …'], 'rules.md');
+    const big = new File(['x'.repeat(901 * 1024)], 'huge.txt');
+    const res = await uploadFiles(s.api, [md, big], { base: null, meta: noMeta }, () => {});
+    expect(res.map((r) => r.status)).toEqual(['stored', 'failed']);
+    expect(s.created).toHaveLength(1);
+    expect(s.created[0]).toMatchObject({ uri: 'kb://me/rules.md', text: '# 制度\n\n第一条 …' });
+    expect(s.created[0]).not.toHaveProperty('awaitsOriginal'); // nothing converts it: its text is the file
+    expect((s.raw.uploadOriginal.mock.calls[0] as unknown[])[2]).toBe('text/markdown');
+    expect(res[1].message).toMatch(/900 KiB/);
+  });
+
   it('puts a document into the managers\' base with that base\'s source', async () => {
     const s = stub();
     await uploadFiles(s.api, [file('p.pdf')], { base: { name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook' }, meta: noMeta }, () => {});

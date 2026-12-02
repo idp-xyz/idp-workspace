@@ -84,22 +84,23 @@ func (f *fakeCMI) problem(w http.ResponseWriter, status int, code, msg string) {
 func (f *fakeCMI) serve(w http.ResponseWriter, r *http.Request) {
 	c := fakeCall{Method: r.Method, URI: r.URL.RequestURI(), Auth: r.Header.Get("Authorization"), ContentType: r.Header.Get("Content-Type"), ContentLength: r.ContentLength}
 	isUpload := (r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/original")) || (r.Method == http.MethodPost && r.URL.Path == "/v1/knowledge/imports")
+	f.mu.Lock()
+	f.calls = append(f.calls, c) // recorded when the request arrives: a refusal before idp-cmi is asked leaves nothing here
+	idx := len(f.calls) - 1
+	f.mu.Unlock()
 	var body []byte
 	if isUpload {
 		n, h, err := f.drain(r)
 		f.mu.Lock()
 		f.uploaded, f.uploadErr = n, err
 		f.mu.Unlock()
-		sum := h
-		r = r.WithContext(r.Context())
-		r.Header.Set("X-Test-Sha", sum)
+		r.Header.Set("X-Test-Sha", h)
 	} else {
 		body, _ = io.ReadAll(r.Body)
-		c.Body = body
+		f.mu.Lock()
+		f.calls[idx].Body = body
+		f.mu.Unlock()
 	}
-	f.mu.Lock()
-	f.calls = append(f.calls, c)
-	f.mu.Unlock()
 	subject, ok := f.accept[strings.TrimPrefix(c.Auth, "Bearer ")]
 	if !ok || !strings.HasPrefix(c.Auth, "Bearer ") {
 		f.problem(w, 401, "UNAUTHENTICATED", "bad token")

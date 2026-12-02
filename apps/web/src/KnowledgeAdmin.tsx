@@ -22,7 +22,7 @@ export function KnowledgeAdmin({ api, bases, confirm, notify, onOpen }: Knowledg
   const [baseName, setBaseName] = useState(bases[0]?.name ?? '');
   const [docType, setDocType] = useState('');
   const [status, setStatus] = useState('');
-  const [owner, setOwner] = useState('');
+  const [mineOnly, setMineOnly] = useState(false);
   const [overdue, setOverdue] = useState(false);
   const [docs, setDocs] = useState<KbDocument[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,15 +31,22 @@ export function KnowledgeAdmin({ api, bases, confirm, notify, onOpen }: Knowledg
   const base = bases.find((b) => b.name === baseName) ?? bases[0] ?? null;
   const target = base?.name ?? '';
 
+  // idp-cmi's list is of every base the member writes to: the page keeps this base's documents, and applies the filters itself as well, so
+  // that what is shown is right whether or not the server filtered
+  const keep = useCallback((d: KbDocument) => (
+    (d.knowledgeBase === undefined || d.knowledgeBase === target)
+    && (!status || d.status === status)
+    && (!docType.trim() || (d.docType ?? '').toLowerCase().includes(docType.trim().toLowerCase()))
+  ), [target, status, docType]);
   const load = useCallback(async () => {
     if (!target) return;
     const q: Record<string, string> = { knowledgeBase: target };
     if (docType.trim()) q.docType = docType.trim();
     if (status) q.status = status;
-    if (owner.trim()) q.owner = owner.trim();
+    if (mineOnly) q.owner = 'me'; // idp-cmi takes only "me" here
     if (overdue) q.reviewOverdue = 'true';
-    try { setDocs(await api.knowledgeDocuments(q)); setError(null); } catch (e) { setError(friendly(e, '读取知识库失败')); }
-  }, [api, target, docType, status, owner, overdue]);
+    try { setDocs((await api.knowledgeDocuments(q)).filter(keep)); setError(null); } catch (e) { setError(friendly(e, '读取知识库失败')); }
+  }, [api, target, docType, status, mineOnly, overdue, keep]);
   // the filters are typed: ask once they rest
   useEffect(() => {
     const t = setTimeout(() => void load(), first.current ? 0 : 250);
@@ -79,7 +86,7 @@ export function KnowledgeAdmin({ api, bases, confirm, notify, onOpen }: Knowledg
             <option value="superseded">已被取代</option><option value="revoked">已撤回</option><option value="expired">已过期</option>
           </select>
         </label>
-        <label>负责人筛选<input value={owner} onChange={(e) => setOwner(e.target.value)} /></label>
+        <label className="check"><input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} />我负责的</label>
         <label className="check"><input type="checkbox" checked={overdue} onChange={(e) => setOverdue(e.target.checked)} />复核到期</label>
       </div>
       <KnowledgeUpload api={api} base={base} notify={notify} onDone={() => void load()} />

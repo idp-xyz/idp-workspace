@@ -9,6 +9,8 @@ import type { Entity, KbBase, KbDuplicate, KbImport } from './types.ts';
 
 /** how many files of a folder go up at the same time (the agreement) */
 export const MAX_PARALLEL = 3;
+/** the most text of a Markdown or text file that is written as the document's own text (idp-cmi takes a JSON body of a megabyte) */
+export const MAX_TEXT_BYTES = 900 * 1024;
 /** the most one original may be (the agreement; idp-cmi's limit for the type may be lower, and says so) */
 export const MAX_ORIGINAL = 50 * 1024 * 1024;
 
@@ -28,6 +30,20 @@ export async function runQueue<T>(items: T[], worker: (item: T, index: number) =
 }
 
 // ---- what a file is ----
+
+/** a file's text (UTF-8): Blob.text where there is one, a FileReader where there is not */
+function readText(f: Blob): Promise<string> {
+  if (typeof f.text === 'function') return f.text();
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result ?? ''));
+    r.onerror = () => reject(r.error ?? new Error('unreadable'));
+    r.readAsText(f);
+  });
+}
+
+/** the types whose text is the file itself: nothing converts them, so their text is written with the version and the original is kept beside it */
+const isText = (media: string) => media === 'text/markdown' || media === 'text/plain';
 
 /** the types of the agreement (PDF, Word, PowerPoint, Excel, Markdown, plain text), by extension: the media type idp-cmi is told */
 const TYPES: Record<string, string> = {
@@ -147,8 +163,14 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
     set(i, { status: 'uploading' });
     try {
       const { base, meta } = opts;
+      // a PDF or an Office file is a version that waits for the text its original is converted to; a Markdown or text file is its own text
+      let text = 'placeholder';
+      if (isText(media)) {
+        if (f.size > MAX_TEXT_BYTES) return set(i, { status: 'failed', message: '文本文件超过 900 KiB，写不进一个文档：请拆开，或转成 PDF 再上传' });
+        text = await readText(f);
+      }
       const body: Record<string, unknown> = {
-        uri: kbUri(base?.name ?? null, path), title: path.split('/').pop() ?? path, text: 'placeholder', awaitsOriginal: true,
+        uri: kbUri(base?.name ?? null, path), title: path.split('/').pop() ?? path, text, ...(isText(media) ? {} : { awaitsOriginal: true }),
         ...(base ? { knowledgeBase: base.name, ...(base.source ? { source: base.source } : {}) } : {}),
         ...(meta.entities.length ? { entities: meta.entities } : {}),
         ...(meta.docType ? { docType: meta.docType } : {}), ...(meta.owner ? { owner: meta.owner } : {}),

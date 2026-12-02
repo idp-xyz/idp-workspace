@@ -33,9 +33,9 @@ import (
 const (
 	// KnowledgeMaxOriginal is the most one original may be (the agreement: 50 MiB; idp-cmi's limit for the type may be lower).
 	KnowledgeMaxOriginal = 50 << 20
-	// KnowledgeMaxImport is the most one zip of an import may be: it may hold up to 1 GiB once unpacked (the agreement), and a
-	// zip is never larger than that.
-	KnowledgeMaxImport = 1 << 30
+	// KnowledgeMaxImport is the most one zip of an import may be: idp-cmi keeps the zip in its object store while it unpacks it and takes
+	// at most 256 MiB (the CMI side's note in docs/adr/kb5-api.md); what the zip holds once unpacked may be up to 1 GiB.
+	KnowledgeMaxImport = 256 << 20
 	// knowledgeTransfer is how long an upload or a download may take: the server's own read and write timeouts are one minute.
 	knowledgeTransfer = 15 * time.Minute
 

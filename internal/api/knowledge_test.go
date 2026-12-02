@@ -215,6 +215,7 @@ func TestKnowledgeUploadStreamsToIdpCMIWhileTheMemberIsStillSending(t *testing.T
 		}
 		done <- resp
 	}()
+	t.Cleanup(func() { pw.CloseWithError(io.ErrClosedPipe) }) // a failed check must not leave the double waiting for the rest of the body (the server's Close would hang)
 	first := bytes.Repeat([]byte("a"), 64<<10)
 	if _, err := pw.Write(first); err != nil {
 		t.Fatal(err)
@@ -567,6 +568,24 @@ func TestKnowledgeUploadWithoutAMediaTypeIsRefusedBeforeIdpCMIIsAsked(t *testing
 	srv := kbServer(t, f.downstream())
 	resp, raw := kbCall(t, srv, "PUT", "/v1/knowledge/documents/doc-1/original", "bob-token", strings.NewReader("data"), nil)
 	if code, _ := problemOf(t, raw); resp.StatusCode != 415 || code != "UNSUPPORTED_MEDIA" || f.count() != 0 {
+		t.Fatalf("%d %s, %d calls", resp.StatusCode, raw, f.count())
+	}
+}
+
+func TestKnowledgeImportOverTheZipLimitIsRefusedBeforeIdpCMIHearsOfIt(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	srv := kbServer(t, f.downstream())
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/knowledge/imports?knowledgeBase=me", io.LimitReader(zeros{}, 257<<20))
+	req.ContentLength = 257 << 20 // idp-cmi's own limit for a zip is 256 MiB (the agreement's note of the CMI side)
+	req.Header.Set("Authorization", "Bearer bob-token")
+	req.Header.Set("Content-Type", "application/zip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if code, msg := problemOf(t, raw); resp.StatusCode != 413 || code != "TOO_LARGE" || !strings.Contains(msg, "256 MiB") || f.count() != 0 {
 		t.Fatalf("%d %s, %d calls", resp.StatusCode, raw, f.count())
 	}
 }

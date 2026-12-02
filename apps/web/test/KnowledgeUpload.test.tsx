@@ -85,6 +85,7 @@ describe('KnowledgeUpload', () => {
     await waitFor(() => expect(screen.getByText('与 kb://me/a.pdf 相同，只入一份')).toBeTruthy());
     const query = (f.raw.startImport.mock.calls[0] as unknown[])[1] as Record<string, string>;
     expect(query.pathPrefix).toBe('2026/q4');
+    expect(query.knowledgeBase).toBe('me'); // a member's own base is named "me" (agreement note of the CMI side)
     expect(screen.getByText('导入完成')).toBeTruthy();
     expect(screen.getByText(/type_not_allowed/)).toBeTruthy();
     expect(screen.getByRole('list', { name: '导入结果' }).textContent).not.toContain('‮'); // a path from inside a zip is untrusted text

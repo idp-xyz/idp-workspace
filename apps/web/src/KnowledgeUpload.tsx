@@ -74,7 +74,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
     setJob({ state: { status: 'running', entries: [] }, finished: false });
     try {
       const query: Record<string, string> = {
-        ...(base ? { knowledgeBase: base.name } : {}), ...(prefix.trim() ? { pathPrefix: prefix.trim() } : {}),
+        knowledgeBase: base?.name ?? 'me', ...(prefix.trim() ? { pathPrefix: prefix.trim() } : {}),
         ...(m.docType ? { docType: m.docType } : {}), ...(m.owner ? { owner: m.owner } : {}), ...(m.validFrom ? { validFrom: m.validFrom } : {}),
         ...(m.reviewDue ? { reviewDue: m.reviewDue } : {}), ...(m.entities.length ? { entities: JSON.stringify(m.entities) } : {}),
       };

@@ -8,7 +8,7 @@ const clip = (s: string, max: number) => { const c = Array.from(s); return c.len
 const text = (s: string | undefined, max: number) => clip(plainTitle(s ?? ''), max);
 const day = (iso?: string) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : '');
 
-const STATUS: Record<string, string> = { active: '现行', superseded: '已被取代', revoked: '已撤回', expired: '已过期', pending: '待转换' };
+const STATUS: Record<string, string> = { active: '现行', superseded: '已被取代', revoked: '已撤回', expired: '已过期', pending: '待转换', duplicate: '重复（只入一份）' };
 const INGEST: Record<string, string> = { queued: '排队中', running: '转换中', succeeded: '已完成', truncated: '已完成（有省略）', failed: '失败' };
 const REASON: Record<string, string> = { no_text: '没有可抽取的文字', corrupt: '文件已损坏', unsupported: '不支持的格式', limits: '超出处理上限', conversion_timeout: '转换超时', empty_output: '转换没有输出', text_too_large: '文字太多', quota_exceeded: '超出配额' };
 
