@@ -29,7 +29,7 @@ var update = flag.Bool("update", false, "regenerate api/contracts/examples.json 
 
 const (
 	contractDir = "../../api/contracts"
-	contractID  = "urn:idp:telos:workspace:1.4.0"
+	contractID  = "urn:idp:telos:workspace:1.5.0"
 )
 
 type noLoader struct{}
@@ -146,9 +146,12 @@ func exampleRunItem() workspace.InboxItem {
 		Ref:       workspace.Ref{System: "host", Kind: "run", ID: "ws_7f3a1c2e5b6d4c8e9f0123456789abcd"},
 		Assignees: workspace.Assignees{Subjects: []string{"bob"}, Roles: []string{}}, Priority: "normal", Actions: []workspace.ItemAction{}, Entities: []workspace.Entity{},
 		Sources: []workspace.RunSource{
-			{N: 1, Title: "Customs clearance times — Port Authority", URL: "https://port.example/customs/times", FetchedAt: &read, SHA256: strings.Repeat("5d", 32), Cited: true},
-			{N: 2, Title: "Carrier notices", URL: "https://carrier.example/notices"}},
-		UnverifiedCitations: []int{7}, Status: workspace.ItemOpen, Version: 3, CreatedAt: at.Add(-5 * time.Minute), UpdatedAt: at}
+			{N: 1, Title: "Customs clearance times — Port Authority", URL: "https://port.example/customs/times", FetchedAt: &read, SHA256: strings.Repeat("5d", 32), WebN: 1, Cited: true},
+			{N: 2, Title: "Carrier notices", URL: "https://carrier.example/notices", WebN: 2}},
+		KnowledgeSources: []workspace.KnowledgeSource{
+			{N: 3, Title: "Returns policy", DocumentID: "doc_9f2c", Where: "Refunds > Limits", Source: "policies", Cited: true},
+			{N: 4, Title: "Order handbook", DocumentID: "doc_1a07"}},
+		UnverifiedCitations: []int{7}, UnlistedCitations: []int{5}, Status: workspace.ItemOpen, Version: 3, CreatedAt: at.Add(-5 * time.Minute), UpdatedAt: at}
 }
 
 type example struct {
@@ -222,7 +225,7 @@ func buildExamples(t *testing.T) []byte {
 	add("ConnectionAuthorization", workspace.ConnectionAuthorization{URL: "https://github.example/login/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fworkspace.example%2Foauth%2Fclient%2Fgithub.json&state=Qm9iJ3Mgc3RhdGUgaXMgbm90IGEgc2VjcmV0IGhlcmU"})
 	add("ConnectionResult", workspace.ConnectionResult{Connection: "github", Status: workspace.ConnectionConnected, ReturnPath: "/connections"})
 	add("ConnectionResult", workspace.ConnectionResult{Connection: "linear", Status: workspace.ConnectionConnected, ReturnPath: "/connections/linear", Reviewer: true})
-	f := examplesFile{Description: "idp.telos.workspace 1.4.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
+	f := examplesFile{Description: "idp.telos.workspace 1.5.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +286,7 @@ func TestContractFieldsMatchGo(t *testing.T) {
 		"ActionContract": workspace.ActionContract{}, "Target": workspace.Target{}, "Revocation": workspace.Revocation{}, "AppRelease": workspace.Release{},
 		"Installation": workspace.Installation{}, "Ref": workspace.Ref{}, "Assignees": workspace.Assignees{}, "ItemAction": workspace.ItemAction{},
 		"Resolution": workspace.Resolution{}, "Entity": workspace.Entity{}, "InboxItem": workspace.InboxItem{}, "WorkContext": workspace.WorkContext{},
-		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
+		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "KnowledgeSource": workspace.KnowledgeSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
 		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}}
 	for def, zero := range closed {
 		d, ok := defs[def].(map[string]any)
@@ -505,8 +508,8 @@ func TestContractAndGoAgreeOnWhatARunSourceIs(t *testing.T) {
 		"an uppercase sha256":     {[]workspace.RunSource{{N: 1, Title: "t", URL: "https://a.example/", SHA256: strings.Repeat("AB", 32)}}, nil},
 		"101 sources":             {many, nil},
 		"an unverified zero":      {nil, []int{0}},
-		"an unverified 1000":      {nil, []int{1000}},
 		"a repeated unverified":   {nil, []int{3, 3}},
+		"an unverified 1000000":   {nil, []int{1000000}},
 	}
 	for name, c := range cases {
 		it := exampleRunItem()
@@ -520,6 +523,47 @@ func TestContractAndGoAgreeOnWhatARunSourceIs(t *testing.T) {
 		}
 	}
 	if err := workspace.ValidRunSources(item.Sources, item.UnverifiedCitations); err != nil {
+		t.Errorf("the published example fails the Go check: %v", err)
+	}
+	kcases := map[string]struct {
+		know     []workspace.KnowledgeSource
+		unlisted []int
+	}{
+		"knowledge n is zero":        {[]workspace.KnowledgeSource{{N: 0, Title: "t", DocumentID: "d"}}, nil},
+		"knowledge without document": {[]workspace.KnowledgeSource{{N: 1, Title: "t"}}, nil},
+		"a document id over 128":     {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: strings.Repeat("d", 129)}}, nil},
+		"a where over 1000":          {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Where: strings.Repeat("w", 1001)}}, nil},
+		"a source over 64":           {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Source: strings.Repeat("s", 65)}}, nil},
+		"a knowledge title over 300": {[]workspace.KnowledgeSource{{N: 1, Title: long, DocumentID: "d"}}, nil},
+		"101 knowledge sources": func() struct {
+			know     []workspace.KnowledgeSource
+			unlisted []int
+		} {
+			k := make([]workspace.KnowledgeSource, 101)
+			for i := range k {
+				k[i] = workspace.KnowledgeSource{N: i + 1, Title: "t", DocumentID: "d"}
+			}
+			return struct {
+				know     []workspace.KnowledgeSource
+				unlisted []int
+			}{k, nil}
+		}(),
+		"an unlisted zero":     {nil, []int{0}},
+		"a repeated unlisted":  {nil, []int{3, 3}},
+		"an unlisted too high": {nil, []int{1000000}},
+	}
+	for name, c := range kcases {
+		it := exampleRunItem()
+		it.KnowledgeSources, it.UnlistedCitations = c.know, c.unlisted
+		raw, _ := json.Marshal(it)
+		if err := k.validate("InboxItem", raw); err == nil {
+			t.Errorf("%s: the schema accepts it", name)
+		}
+		if err := workspace.ValidRunEvidence(item.Sources, item.UnverifiedCitations, c.know, c.unlisted); err == nil {
+			t.Errorf("%s: the Go check accepts it", name)
+		}
+	}
+	if err := workspace.ValidRunEvidence(item.Sources, item.UnverifiedCitations, item.KnowledgeSources, item.UnlistedCitations); err != nil {
 		t.Errorf("the published example fails the Go check: %v", err)
 	}
 	var extra map[string]any

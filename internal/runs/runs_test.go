@@ -395,6 +395,42 @@ func TestTheFollowerReadsTheSourcesOfTheHostsEventAndWithoutOneThereAreNone(t *t
 	}
 }
 
+const host113Sources = `{"sources":[{"n":2,"title":"Carrier notices","url":"https://carrier.example/n","webN":1,"cited":true}],` +
+	`"knowledgeSources":[{"n":3,"title":"Returns policy","documentId":"doc_9","where":"Refunds > Limits","source":"policies","cited":true},{"n":1,"title":"Order handbook","documentId":"doc_1","cited":false}],` +
+	`"unverifiedCitations":[40],"unlistedCitations":[12]}`
+
+func TestTheFollowerKeepsAll113ListsAndAKnowledgeOnlyRunHasSources(t *testing.T) {
+	r := Run{RunID: "run_1", Token: "tok"}
+	out, err := (&Follower{Endpoint: host(t, `{"type":"RUN_STARTED"}`, sourcesEvent(host113Sources), `{"type":"RUN_FINISHED"}`).URL}).read(context.Background(), r, 0, "", nil)
+	if err != nil || out.sources == nil || len(out.sources.sources) != 1 || out.sources.sources[0].WebN != 1 || len(out.sources.knowledge) != 2 || out.sources.knowledge[0].N != 1 ||
+		fmt.Sprint(out.sources.unverified) != "[40]" || fmt.Sprint(out.sources.unlisted) != "[12]" {
+		t.Fatalf("%+v %v", out.sources, err)
+	}
+	only := `{"knowledgeSources":[{"n":1,"title":"Order handbook","documentId":"doc_1","cited":true}]}`
+	out, err = (&Follower{Endpoint: host(t, `{"type":"RUN_STARTED"}`, sourcesEvent(only), `{"type":"RUN_FINISHED"}`).URL}).read(context.Background(), r, 0, "", nil)
+	if err != nil || out.sources == nil || len(out.sources.sources) != 0 || len(out.sources.knowledge) != 1 {
+		t.Fatalf("a run that only read the knowledge base keeps its source: %+v %v", out.sources, err)
+	}
+	only = `{"unlistedCitations":[4]}`
+	out, err = (&Follower{Endpoint: host(t, `{"type":"RUN_STARTED"}`, sourcesEvent(only), `{"type":"RUN_FINISHED"}`).URL}).read(context.Background(), r, 0, "", nil)
+	if err != nil || out.sources == nil || fmt.Sprint(out.sources.unlisted) != "[4]" {
+		t.Fatalf("unlisted numbers alone are kept: %+v %v", out.sources, err)
+	}
+}
+
+func TestTheItemOfA113RunCarriesAllItsLists(t *testing.T) {
+	s := newResumable(t, false, []string{`{"type":"RUN_STARTED"}`, sourcesEvent(host113Sources), `{"type":"RUN_FINISHED"}`}, nil)
+	store, done := follow(t, s, time.Minute)
+	waitFor(t, "the follower to end", ended(done))
+	got := store.all()[0]
+	if len(got.Sources) != 1 || len(got.KnowledgeSources) != 2 || fmt.Sprint(got.UnlistedCitations) != "[12]" || fmt.Sprint(got.UnverifiedCitations) != "[40]" {
+		t.Fatalf("%+v", got)
+	}
+	if err := workspace.ValidRunEvidence(got.Sources, got.UnverifiedCitations, got.KnowledgeSources, got.UnlistedCitations); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAHostileEventIsKeptCleanedOrNotAtAll(t *testing.T) {
 	var entries []string
 	hostile := []struct{ title, url string }{
@@ -492,7 +528,7 @@ func TestAFailedOrCutFollowShowsNoSources(t *testing.T) {
 // example comes out of the follower's reading of the event unchanged. A source the host may publish that the
 // workspace dropped would be a source the member never sees.
 func TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.11.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.13.0/"
 	raw, err := os.ReadFile(dir + "schema.json")
 	if err != nil {
 		t.Fatal(err)
@@ -541,6 +577,39 @@ func TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps(t *testing.T) {
 	if items["maximum"] != float64(workspace.MaxCitationNumber) || items["minimum"] != 1.0 {
 		t.Errorf("AgentRun.unverifiedCitations items %v", items)
 	}
+	// 1.13.0 (D32): the knowledge source, the unlisted numbers and webN
+	know := schema.Defs["KnowledgeSource"]
+	readK := map[string]bool{}
+	kt := reflect.TypeOf(workspace.KnowledgeSource{})
+	for i := 0; i < kt.NumField(); i++ {
+		name, _, _ := strings.Cut(kt.Field(i).Tag.Get("json"), ",")
+		readK[name] = true
+		if _, ok := know.Properties[name]; !ok {
+			t.Errorf("the workspace keeps KnowledgeSource.%s, which idp.telos.host does not define", name)
+		}
+	}
+	for name := range know.Properties {
+		if !readK[name] {
+			t.Errorf("idp.telos.host's KnowledgeSource.%s is not read by the workspace", name)
+		}
+	}
+	kbound := func(prop, key string) float64 {
+		var p map[string]any
+		_ = json.Unmarshal(know.Properties[prop], &p)
+		v, _ := p[key].(float64)
+		return v
+	}
+	if kbound("n", "maximum") != workspace.MaxSourceNumber || kbound("title", "maxLength") != workspace.MaxSourceTitle || kbound("documentId", "maxLength") != workspace.MaxDocumentID ||
+		kbound("where", "maxLength") != workspace.MaxKnowledgeWhere || kbound("source", "maxLength") != workspace.MaxKnowledgeSource {
+		t.Errorf("the knowledge bounds differ from the contract's")
+	}
+	if run.Props["knowledgeSources"]["maxItems"] != float64(workspace.MaxRunSources) || run.Props["unlistedCitations"]["maxItems"] != float64(workspace.MaxUnverified) {
+		t.Errorf("AgentRun.knowledgeSources / unlistedCitations bounds: %v %v", run.Props["knowledgeSources"]["maxItems"], run.Props["unlistedCitations"]["maxItems"])
+	}
+	uitems, _ := run.Props["unlistedCitations"]["items"].(map[string]any)
+	if uitems["maximum"] != float64(workspace.MaxCitationNumber) || uitems["minimum"] != 1.0 {
+		t.Errorf("AgentRun.unlistedCitations items %v", uitems)
+	}
 	raw, err = os.ReadFile(dir + "examples.json")
 	if err != nil {
 		t.Fatal(err)
@@ -554,13 +623,28 @@ func TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps(t *testing.T) {
 	if err := json.Unmarshal(raw, &ex); err != nil {
 		t.Fatal(err)
 	}
-	checked := 0
+	checked, checkedK := 0, 0
 	for _, x := range ex.Examples {
 		var r struct {
 			Sources    []workspace.RunSource `json:"sources"`
 			Unverified []int                 `json:"unverifiedCitations"`
 		}
-		if x.Definition != "AgentRun" || json.Unmarshal(x.Value, &r) != nil || len(r.Sources) == 0 {
+		if x.Definition != "AgentRun" || json.Unmarshal(x.Value, &r) != nil {
+			continue
+		}
+		var k struct {
+			Knowledge []workspace.KnowledgeSource `json:"knowledgeSources"`
+			Unlisted  []int                       `json:"unlistedCitations"`
+		}
+		_ = json.Unmarshal(x.Value, &k)
+		if len(k.Knowledge) > 0 || len(k.Unlisted) > 0 {
+			gotK, kd := workspace.ParseKnowledgeSources(x.Value)
+			if kd != 0 || !reflect.DeepEqual(gotK, k.Knowledge) || !reflect.DeepEqual(workspace.ParseUnlistedCitations(x.Value), k.Unlisted) {
+				t.Errorf("the follower changes the contract's own knowledge example: %+v (%d dropped), want %+v", gotK, kd, k.Knowledge)
+			}
+			checkedK++
+		}
+		if len(r.Sources) == 0 {
 			continue
 		}
 		checked++
@@ -571,6 +655,9 @@ func TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Error("the contract has no example with sources")
+	}
+	if checkedK == 0 {
+		t.Error("the contract has no example with knowledge sources")
 	}
 }
 

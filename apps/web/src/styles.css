@@ -175,3 +175,14 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; ver
 .connect-prompt { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 12px; background: var(--soft); border-bottom: 1px solid var(--line); }
 a.button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 6px; padding: 2px 12px; text-decoration: none; }
 p.ok { color: var(--ok); }
+/* knowledge and web sources side by side (D32): the kind is a word, never only a colour */
+.sources .src-kind { font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--muted); color: var(--muted); }
+.sources .src-kind.knowledge { border-style: solid; font-weight: 600; }
+.sources .src-kind.web { border-style: dashed; }
+.sources .src-where { font-size: 12px; overflow-wrap: anywhere; }
+.sources .src-label { color: var(--muted); }
+.sources .conflict { border-left: 3px solid var(--warn); padding-left: 8px; }
+.sources .state.warn { color: var(--warn); font-weight: 600; }
+.sources .src-title { overflow-wrap: anywhere; }
+.notice.mild { border-color: var(--muted); color: inherit; border-style: dashed; }
+.sources .src-legend { margin: 6px 0; color: var(--muted); font-size: 12px; }

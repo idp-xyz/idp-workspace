@@ -152,6 +152,8 @@ func (f *Follower) Follow(r Run) {
 type sourceSet struct {
 	sources    []workspace.RunSource
 	unverified []int
+	knowledge  []workspace.KnowledgeSource
+	unlisted   []int
 }
 
 func (f *Follower) put(r Run, title, summary string, due *time.Time, src *sourceSet) {
@@ -162,6 +164,7 @@ func (f *Follower) put(r Run, title, summary string, due *time.Time, src *source
 	in.DueAt = due
 	if src != nil {
 		in.Sources, in.UnverifiedCitations = src.sources, src.unverified
+		in.KnowledgeSources, in.UnlistedCitations = src.knowledge, src.unlisted
 	}
 	if _, _, err := f.Store.PutItem(context.Background(), r.Tenant, r.Workspace, Producer, in); err != nil && f.Log != nil {
 		f.Log.Warn("run item not put into the inbox", "run", r.RunID, "error", err)
@@ -380,8 +383,11 @@ func (f *Follower) read(ctx context.Context, r Run, after int64, text string, fi
 				// D29: the host's list is read again here, field by field, before anything is kept; the last
 				// event wins (the host sends one), and one with nothing valid in it leaves no sources
 				out.sources = nil
-				if srcs, unverified, _ := workspace.ParseRunSources(ev.Value); len(srcs) > 0 || len(unverified) > 0 {
-					out.sources = &sourceSet{sources: srcs, unverified: unverified}
+				srcs, unverified, _ := workspace.ParseRunSources(ev.Value)
+				know, _ := workspace.ParseKnowledgeSources(ev.Value)
+				unlisted := workspace.ParseUnlistedCitations(ev.Value)
+				if len(srcs) > 0 || len(unverified) > 0 || len(know) > 0 || len(unlisted) > 0 {
+					out.sources = &sourceSet{sources: srcs, unverified: unverified, knowledge: know, unlisted: unlisted}
 				}
 			}
 		case "RUN_FINISHED":

@@ -1,5 +1,5 @@
 {
-  "description": "idp.telos.workspace 1.4.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
+  "description": "idp.telos.workspace 1.5.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
   "generatedBy": "go test ./internal/workspace -run TestContract -update",
   "examples": [
     {
@@ -602,17 +602,38 @@
             "url": "https://port.example/customs/times",
             "fetchedAt": "2026-11-04T08:58:00Z",
             "sha256": "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+            "webN": 1,
             "cited": true
           },
           {
             "n": 2,
             "title": "Carrier notices",
             "url": "https://carrier.example/notices",
+            "webN": 2,
             "cited": false
           }
         ],
         "unverifiedCitations": [
           7
+        ],
+        "knowledgeSources": [
+          {
+            "n": 3,
+            "title": "Returns policy",
+            "documentId": "doc_9f2c",
+            "where": "Refunds \u003e Limits",
+            "source": "policies",
+            "cited": true
+          },
+          {
+            "n": 4,
+            "title": "Order handbook",
+            "documentId": "doc_1a07",
+            "cited": false
+          }
+        ],
+        "unlistedCitations": [
+          5
         ],
         "version": 3,
         "createdAt": "2026-11-04T08:55:00Z",

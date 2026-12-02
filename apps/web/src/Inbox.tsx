@@ -105,7 +105,7 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
                 {item.status === 'withdrawn' && <span className="state failed">已撤回</span>}
               </div>
               {item.summary && <div className="summary"><Markdown text={item.summary} /></div>}
-              {run && <RunSources sources={item.sources} unverified={item.unverifiedCitations} />}
+              {run && <RunSources sources={item.sources} knowledgeSources={item.knowledgeSources} unverified={item.unverifiedCitations} unlisted={item.unlistedCitations} />}
               <div className="meta">
                 {item.entities.map((e) => <span key={`${e.type}:${e.id}`} className="entity">{e.type}:{e.id}</span>)}
                 {item.dueAt && <span>到期 {new Date(item.dueAt).toLocaleString()}</span>}

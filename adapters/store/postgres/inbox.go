@@ -26,8 +26,10 @@ type ItemInput struct {
 	Entities    []workspace.Entity     `json:"entities"`
 	// The web sources of a finished run (D29). Not part of the producers' API (json "-": the endpoint refuses the
 	// fields): only the run follower, which has read and checked the host's event, sets them.
-	Sources             []workspace.RunSource `json:"-"`
-	UnverifiedCitations []int                 `json:"-"`
+	Sources             []workspace.RunSource       `json:"-"`
+	UnverifiedCitations []int                       `json:"-"`
+	KnowledgeSources    []workspace.KnowledgeSource `json:"-"`
+	UnlistedCitations   []int                       `json:"-"`
 }
 
 func (in *ItemInput) validate() error {
@@ -77,10 +79,10 @@ func (in *ItemInput) validate() error {
 	if err := workspace.ValidEntities(in.Entities); err != nil {
 		return fail("INVALID", "%s", err.Error())
 	}
-	if err := workspace.ValidRunSources(in.Sources, in.UnverifiedCitations); err != nil {
+	if err := workspace.ValidRunEvidence(in.Sources, in.UnverifiedCitations, in.KnowledgeSources, in.UnlistedCitations); err != nil {
 		return fail("INVALID", "%s", err.Error())
 	}
-	if in.Kind != workspace.ItemRun && (len(in.Sources) > 0 || len(in.UnverifiedCitations) > 0) {
+	if in.Kind != workspace.ItemRun && (len(in.Sources) > 0 || len(in.UnverifiedCitations) > 0 || len(in.KnowledgeSources) > 0 || len(in.UnlistedCitations) > 0) {
 		return fail("INVALID", "only a run item has sources")
 	}
 	if in.Assignees.Subjects == nil {
@@ -108,7 +110,7 @@ func refSystem(s string) bool {
 }
 
 const itemCols = `i.id::text, i.workspace_id::text, i.producer, i.external_ref, i.kind, i.title, i.summary, i.ref, i.assignee_subjects, i.assignee_roles,
-	i.priority, i.due_at, i.actions, i.entities, i.sources, i.unverified_citations, i.status, i.resolution, i.version, i.created_at, i.updated_at, m.read_at, m.archived_at`
+	i.priority, i.due_at, i.actions, i.entities, i.sources, i.unverified_citations, i.knowledge_sources, i.unlisted_citations, i.status, i.resolution, i.version, i.created_at, i.updated_at, m.read_at, m.archived_at`
 
 func itemFrom(subjectParam string) string {
 	return ` FROM inbox_items i LEFT JOIN inbox_marks m ON m.item_id = i.id AND m.subject = ` + subjectParam
@@ -117,9 +119,10 @@ func itemFrom(subjectParam string) string {
 func scanItem(row pgx.Row) (*workspace.InboxItem, error) {
 	var it workspace.InboxItem
 	var ref, actions, entities, resolution, sources []byte
-	var unverified []int32
+	var unverified, unlisted []int32
+	var knowledge []byte
 	if err := row.Scan(&it.ID, &it.WorkspaceID, &it.Producer, &it.ExternalRef, &it.Kind, &it.Title, &it.Summary, &ref, &it.Assignees.Subjects, &it.Assignees.Roles,
-		&it.Priority, &it.DueAt, &actions, &entities, &sources, &unverified, &it.Status, &resolution, &it.Version, &it.CreatedAt, &it.UpdatedAt, &it.ReadAt, &it.ArchivedAt); err != nil {
+		&it.Priority, &it.DueAt, &actions, &entities, &sources, &unverified, &knowledge, &unlisted, &it.Status, &resolution, &it.Version, &it.CreatedAt, &it.UpdatedAt, &it.ReadAt, &it.ArchivedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fail("NOT_FOUND", "inbox item not found")
 		}
@@ -141,6 +144,14 @@ func scanItem(row pgx.Row) (*workspace.InboxItem, error) {
 	}
 	for _, n := range unverified {
 		it.UnverifiedCitations = append(it.UnverifiedCitations, int(n))
+	}
+	if knowledge != nil {
+		if err := json.Unmarshal(knowledge, &it.KnowledgeSources); err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range unlisted {
+		it.UnlistedCitations = append(it.UnlistedCitations, int(n))
 	}
 	if resolution != nil {
 		it.Resolution = &workspace.Resolution{}
@@ -164,9 +175,16 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 	if len(in.Sources) > 0 {
 		sources, _ = json.Marshal(in.Sources)
 	}
-	var unverified []int32
+	var unverified, unlisted []int32
 	for _, n := range in.UnverifiedCitations {
 		unverified = append(unverified, int32(n))
+	}
+	for _, n := range in.UnlistedCitations {
+		unlisted = append(unlisted, int32(n))
+	}
+	var knowledge []byte // NULL when there is none
+	if len(in.KnowledgeSources) > 0 {
+		knowledge, _ = json.Marshal(in.KnowledgeSources)
 	}
 	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		var id, status string
@@ -174,9 +192,9 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			id, created = NewUUID(), true
-			if _, err := tx.Exec(ctx, `INSERT INTO inbox_items (id, tenant_id, workspace_id, producer, external_ref, kind, title, summary, ref, assignee_subjects, assignee_roles, priority, due_at, actions, entities, sources, unverified_citations)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-				id, tenant, workspaceID, producer, in.ExternalRef, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO inbox_items (id, tenant_id, workspace_id, producer, external_ref, kind, title, summary, ref, assignee_subjects, assignee_roles, priority, due_at, actions, entities, sources, unverified_citations, knowledge_sources, unlisted_citations)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+				id, tenant, workspaceID, producer, in.ExternalRef, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
 				return err
 			}
 		case err != nil:
@@ -186,8 +204,8 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 				return fail("CONFLICT", "item %s is %s; a closed item is not reopened", in.ExternalRef, status)
 			}
 			if _, err := tx.Exec(ctx, `UPDATE inbox_items SET kind = $2, title = $3, summary = $4, ref = $5, assignee_subjects = $6, assignee_roles = $7, priority = $8, due_at = $9,
-				actions = $10, entities = $11, sources = $12, unverified_citations = $13, version = version + 1, updated_at = now() WHERE id = $1`,
-				id, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified); err != nil {
+				actions = $10, entities = $11, sources = $12, unverified_citations = $13, knowledge_sources = $14, unlisted_citations = $15, version = version + 1, updated_at = now() WHERE id = $1`,
+				id, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
 				return err
 			}
 		}

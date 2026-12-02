@@ -1,6 +1,6 @@
-import type { RunSource } from './types.ts';
+import type { KnowledgeSource, RunSource } from './types.ts';
 
-// The web sources of a finished run (ADR-0001 D29). A title and an address come from a web page, so nothing here
+// The sources of a finished run (ADR-0001 D29 web, D32 knowledge and web together). A title and an address come from a web page, so nothing here
 // is trusted: React renders every string as text (never as HTML or Markdown), the title is cleaned again of control
 // and bidirectional characters, and an address becomes a link only when it parses and its scheme is http or https.
 // The shell's CSP forbids inline script, and this adds none.
@@ -32,41 +32,137 @@ export function orderSources(sources: RunSource[]): RunSource[] {
   return [...sources].sort((a, b) => Number(b.cited) - Number(a.cited) || a.n - b.n);
 }
 
-export function RunSources({ sources, unverified }: { sources?: RunSource[]; unverified?: number[] }) {
-  const nums = (unverified ?? []).filter((n) => Number.isInteger(n) && n > 0);
-  if (!(sources?.length) && nums.length === 0) return null;
+// A source of either kind as one entry of the list. `n` is the thread's number (idp-host D70): knowledge and web share
+// it, so a number belongs to one source; one that appears in both lists is the host's mistake and is shown as such.
+export type Entry =
+  | { kind: 'web'; n: number; cited: boolean; web: RunSource }
+  | { kind: 'knowledge'; n: number; cited: boolean; knowledge: KnowledgeSource }
+  | { kind: 'conflict'; n: number; cited: boolean };
+
+const validN = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0;
+
+/** both lists as one: cited entries first, each group by n; an n in both lists becomes one flagged `conflict` entry that carries neither source */
+export function mergeSources(web: RunSource[] = [], knowledge: KnowledgeSource[] = []): { entries: Entry[]; conflicts: number[] } {
+  const byN = new Map<number, Entry>();
+  const conflicts = new Set<number>();
+  const add = (e: Entry) => {
+    const have = byN.get(e.n);
+    if (!have) { byN.set(e.n, e); return; }
+    conflicts.add(e.n);
+    byN.set(e.n, { kind: 'conflict', n: e.n, cited: have.cited || e.cited }); // not one of the two: the page does not guess
+  };
+  for (const w of web) if (validN(w.n)) add({ kind: 'web', n: w.n, cited: !!w.cited, web: w });
+  for (const k of knowledge) if (validN(k.n)) add({ kind: 'knowledge', n: k.n, cited: !!k.cited, knowledge: k });
+  const entries = [...byN.values()].sort((a, b) => Number(b.cited) - Number(a.cited) || a.n - b.n);
+  return { entries, conflicts: [...conflicts].sort((a, b) => a - b) };
+}
+
+/** text cut to at most `max` characters (code points) so that a hostile 2000-character string cannot fill the page */
+function clip(s: string, max: number): string {
+  const chars = Array.from(s);
+  return chars.length <= max ? s : chars.slice(0, max - 1).join('') + '…';
+}
+
+const cleanNums = (nums?: number[]) => (nums ?? []).filter(validN);
+const nums = (ns: number[]) => ns.map((n) => `[${n}]`).join('、');
+
+export interface RunSourcesProps {
+  /** web sources of the run (contract `sources`) */
+  sources?: RunSource[];
+  /** knowledge sources of the run (contract `knowledgeSources`) */
+  knowledgeSources?: KnowledgeSource[];
+  /** numbers the answer cites that no source in the thread was given: invented */
+  unverified?: number[];
+  /** numbers that are valid in the thread but are not in this run's lists (an earlier run's, say): to check, not invented */
+  unlisted?: number[];
+}
+
+/**
+ * The citations of a run's answer: one list of knowledge and web sources by the thread's number, and two notices
+ * for numbers the lists do not explain. No dependency on the conversation layer; every string is untrusted text.
+ */
+export function RunSources({ sources, knowledgeSources, unverified, unlisted }: RunSourcesProps) {
+  const bad = cleanNums(unverified);
+  const check = cleanNums(unlisted);
+  const { entries } = mergeSources(sources, knowledgeSources);
+  if (entries.length === 0 && bad.length === 0 && check.length === 0) return null;
   return (
-    <div className="sources">
-      {nums.length > 0 && (
+    <section className="sources" aria-label="来源">
+      {bad.length > 0 && (
         <p className="notice" role="note">
-          回答引用了 {nums.map((n) => `[${n}]`).join('、')}，{nums.length > 1 ? '它们不在' : '它不在'}这次运行的来源里：请先核对，再据此行事。
+          回答引用了 {nums(bad)}，{bad.length > 1 ? '它们不在' : '它不在'}这次运行的来源里：请先核对，再据此行事。
         </p>
       )}
-      {!!sources?.length && (
-        <details open={sources.length <= 5}>
-          <summary>来源（{sources.length}）</summary>
+      {check.length > 0 && (
+        <p className="notice mild" role="note">
+          回答引用了 {nums(check)}：{check.length > 1 ? '这些' : '这个'}编号在这个对话里确实给过（例如上一次运行），但不在这次运行的来源列表里。不是编造的，请核对它指向的来源。
+        </p>
+      )}
+      {bad.length > 0 && check.length > 0 && (
+        <p className="src-legend">两种提示的区别：没有任何来源的编号，对话里从来没有谁给过，是编造的；请核对的编号对话里给过，只是不在这次运行的列表里，不是编造，但要核对它指向哪一个来源。</p>
+      )}
+      {entries.length > 0 && (
+        <details open={entries.length <= 5}>
+          <summary>来源（{entries.length}）</summary>
           <ol>
-            {orderSources(sources).map((s) => {
-              const link = safeLink(s.url);
-              const read = s.fetchedAt ? new Date(s.fetchedAt) : null;
-              return (
-                <li key={s.n} className={s.cited ? 'cited' : 'uncited'}>
-                  <span className="src-n">[{s.n}]</span>{' '}
-                  <span className="src-title">{plainTitle(s.title) || '（无标题）'}</span>{' '}
-                  <span className="src-host">{link ? link.hostname : '（地址不可打开）'}</span>{' '}
-                  <span className={`state ${s.cited ? 'done' : ''}`}>{s.cited ? '回答引用了它' : '回答没有引用'}</span>{' '}
-                  <span className="src-read">{read && !Number.isNaN(read.getTime()) ? `读取于 ${read.toLocaleString()}` : '只搜索到，没有读取'}</span>
-                  <div className="src-url">
-                    {link
-                      ? <a href={link.href} target="_blank" rel="noopener noreferrer" title={link.href}>{link.href}</a>
-                      : <span title="这个地址不是 http 或 https，不提供链接">{s.url}</span>}
-                  </div>
-                </li>
-              );
-            })}
+            {entries.map((e) => (
+              <li key={e.n} data-kind={e.kind} className={e.kind === 'conflict' ? 'conflict' : e.cited ? 'cited' : 'uncited'}>
+                {e.kind === 'web' && <WebSource s={e.web} />}
+                {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} />}
+                {e.kind === 'conflict' && (
+                  <>
+                    <span className="src-n">[{e.n}]</span>{' '}
+                    <span className="state warn">编号冲突</span>{' '}
+                    <span className="src-title">网页来源与知识库来源都用了这个编号，无法确定它指向哪一个：请不要依据它行事。</span>
+                  </>
+                )}
+              </li>
+            ))}
           </ol>
         </details>
       )}
-    </div>
+    </section>
+  );
+}
+
+function CitedState({ cited }: { cited: boolean }) {
+  return <span className={`state ${cited ? 'done' : ''}`}>{cited ? '回答引用了它' : '回答没有引用'}</span>;
+}
+
+function WebSource({ s }: { s: RunSource }) {
+  const link = safeLink(s.url);
+  const read = s.fetchedAt ? new Date(s.fetchedAt) : null;
+  return (
+    <>
+      <span className="src-n">[{s.n}]</span>{' '}
+      <span className="src-kind web" aria-label="网页来源">网页</span>{' '}
+      <span className="src-title">{clip(plainTitle(s.title), 300) || '（无标题）'}</span>{' '}
+      <span className="src-host">{link ? link.hostname : '（地址不可打开）'}</span>{' '}
+      <CitedState cited={!!s.cited} />{' '}
+      <span className="src-read">{read && !Number.isNaN(read.getTime()) ? `读取于 ${read.toLocaleString()}` : '只搜索到，没有读取'}</span>
+      <div className="src-url">
+        {link
+          ? <a href={link.href} target="_blank" rel="noopener noreferrer" title={link.href}>{link.href}</a>
+          : <span title="这个地址不是 http 或 https，不提供链接">{clip(plainTitle(s.url), 300)}</span>}
+      </div>
+    </>
+  );
+}
+
+// A knowledge source has no link: opening a document comes with the knowledge management page.
+function KnowledgeEntry({ k }: { k: KnowledgeSource }) {
+  const where = clip(plainTitle(k.where ?? ''), 1000);
+  const source = clip(plainTitle(k.source ?? ''), 64);
+  return (
+    <>
+      <span className="src-n">[{k.n}]</span>{' '}
+      <span className="src-kind knowledge" aria-label="知识库来源">知识库</span>{' '}
+      <span className="src-title">{clip(plainTitle(k.title), 300) || '（无标题）'}</span>{' '}
+      <CitedState cited={!!k.cited} />
+      <div className="src-where">
+        <span className="src-label">位置：</span>{where ? <span>{where}</span> : <span className="src-host">（文档内位置未标明）</span>}
+        {source && <>{' '}<span className="src-label">来源：</span><span className="src-source">{source}</span></>}
+      </div>
+    </>
   );
 }

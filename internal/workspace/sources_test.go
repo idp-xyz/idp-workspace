@@ -105,9 +105,9 @@ func TestNoMoreThanAHundredSourcesAreKeptWhateverTheHostSends(t *testing.T) {
 	}
 }
 
-func TestUnverifiedNumbersAreIntegersFromOneToNineHundredNinetyNine(t *testing.T) {
-	_, u, _ := parse(t, `{"unverifiedCitations":[5,0,-2,1000,2.5,"7",null,999,1,5]}`)
-	if fmt.Sprint(u) != "[1 5 999]" {
+func TestUnverifiedNumbersAreIntegersFromOneToNineHundredNinetyNineThousand(t *testing.T) {
+	_, u, _ := parse(t, `{"unverifiedCitations":[5,0,-2,1000000,2.5,"7",null,999999,1,5]}`)
+	if fmt.Sprint(u) != "[1 5 999999]" {
 		t.Fatalf("%v", u)
 	}
 	var many []string
@@ -165,5 +165,121 @@ func TestTheStoreCheckRefusesWhatTheFollowerWouldNotKeep(t *testing.T) {
 	}
 	if err := workspace.ValidRunSources([]workspace.RunSource{ok}, []int{2}); err != nil {
 		t.Error(err)
+	}
+}
+
+// --- idp.telos.host 1.13.0 (ADR-0001 D32): knowledge sources, webN and unlistedCitations ---
+
+const host113 = `{"sources":[{"n":2,"title":"Carrier notices","url":"https://carrier.example/n","webN":1,"cited":true}],
+	"knowledgeSources":[{"n":3,"title":"Returns policy","documentId":"doc_9","where":"Refunds > Limits","source":"policies","cited":true},
+	                    {"n":1,"title":"Order handbook","documentId":"doc_1","cited":false}],
+	"unverifiedCitations":[40],"unlistedCitations":[12,5,5]}`
+
+func TestARunOf113WithAllThreeListsIsKeptWholeAndEachListIsOrdered(t *testing.T) {
+	raw := json.RawMessage(host113)
+	web, unverified, dropped := workspace.ParseRunSources(raw)
+	know, kdropped := workspace.ParseKnowledgeSources(raw)
+	unlisted := workspace.ParseUnlistedCitations(raw)
+	if dropped != 0 || kdropped != 0 || len(web) != 1 || web[0].N != 2 || web[0].WebN != 1 {
+		t.Fatalf("web: %+v %d", web, dropped)
+	}
+	if len(know) != 2 || know[0].N != 1 || know[1].N != 3 || know[1].DocumentID != "doc_9" || know[1].Where != "Refunds > Limits" || know[1].Source != "policies" || !know[1].Cited || know[0].Where != "" || know[0].Cited {
+		t.Fatalf("knowledge: %+v", know)
+	}
+	if fmt.Sprint(unverified) != "[40]" || fmt.Sprint(unlisted) != "[5 12]" {
+		t.Fatalf("unverified %v unlisted %v", unverified, unlisted)
+	}
+}
+
+func TestARunOf112ShapeStillParsesAndHasNoKnowledgeOrUnlisted(t *testing.T) {
+	raw := json.RawMessage(`{"sources":[{"n":1,"title":"t","url":"https://a.example/","cited":true}],"unverifiedCitations":[7]}`)
+	web, unverified, dropped := workspace.ParseRunSources(raw)
+	know, kd := workspace.ParseKnowledgeSources(raw)
+	if len(web) != 1 || web[0].WebN != 0 || fmt.Sprint(unverified) != "[7]" || dropped != 0 || know != nil || kd != 0 || workspace.ParseUnlistedCitations(raw) != nil {
+		t.Fatalf("%+v %v %d %v", web, unverified, dropped, know)
+	}
+	if b, _ := json.Marshal(web[0]); strings.Contains(string(b), "webN") {
+		t.Fatalf("an absent webN stays absent: %s", b)
+	}
+}
+
+func TestEachKindOfInvalidKnowledgeSourceIsDroppedAndTheOthersStay(t *testing.T) {
+	bad := map[string]string{
+		"n is zero":              `{"n":0,"title":"t","documentId":"d","cited":false}`,
+		"n is above the bound":   `{"n":1000000,"title":"t","documentId":"d","cited":false}`,
+		"n is a string":          `{"n":"3","title":"t","documentId":"d","cited":false}`,
+		"title is missing":       `{"n":5,"documentId":"d","cited":false}`,
+		"documentId is missing":  `{"n":5,"title":"t","cited":false}`,
+		"documentId is empty":    `{"n":5,"title":"t","documentId":"","cited":false}`,
+		"documentId is too long": `{"n":5,"title":"t","documentId":"` + strings.Repeat("d", 129) + `","cited":false}`,
+		"documentId has a space": `{"n":5,"title":"t","documentId":"a b","cited":false}`,
+		"documentId has a bidi":  `{"n":5,"title":"t","documentId":"a\u202eb","cited":false}`,
+		"where is a number":      `{"n":5,"title":"t","documentId":"d","where":3,"cited":false}`,
+		"source is a number":     `{"n":5,"title":"t","documentId":"d","source":3,"cited":false}`,
+		"cited is not a boolean": `{"n":5,"title":"t","documentId":"d","cited":"yes"}`,
+	}
+	var entries []string
+	for _, e := range bad {
+		entries = append(entries, e)
+	}
+	entries = append(entries, `{"n":9,"title":"Good","documentId":"ok","cited":true}`)
+	got, dropped := workspace.ParseKnowledgeSources(json.RawMessage(`{"knowledgeSources":[` + strings.Join(entries, ",") + `]}`))
+	if len(got) != 1 || got[0].N != 9 || dropped != len(bad) {
+		t.Fatalf("%+v dropped %d, want %d", got, dropped, len(bad))
+	}
+}
+
+func TestKnowledgeTextIsCleanedAndCutAndANumberGivenTwiceKeepsTheFirst(t *testing.T) {
+	long := strings.Repeat("w", 1500)
+	got, _ := workspace.ParseKnowledgeSources(json.RawMessage(`{"knowledgeSources":[
+		{"n":1,"title":"a\u202eb\n<script>","documentId":"d","where":"p.\u0000 3\t> x","source":"pol\u200bicies","cited":false},
+		{"n":1,"title":"second","documentId":"e","cited":false},
+		{"n":2,"title":"t","documentId":"d","where":"` + long + `","cited":false}]}`))
+	if len(got) != 2 || got[0].Title != "ab <script>" || got[0].Where != "p. 3 > x" || got[0].Source != "policies" || got[0].DocumentID != "d" {
+		t.Fatalf("%+v", got)
+	}
+	if n := len([]rune(got[1].Where)); n != workspace.MaxKnowledgeWhere || !strings.HasSuffix(got[1].Where, "…") {
+		t.Fatalf("where is cut to %d characters: %d", workspace.MaxKnowledgeWhere, n)
+	}
+}
+
+func TestNoMoreThanAHundredKnowledgeSourcesAndUnlistedNumbersAreKept(t *testing.T) {
+	var ks, us []string
+	for n := 1; n <= 150; n++ {
+		ks = append(ks, fmt.Sprintf(`{"n":%d,"title":"t","documentId":"d%d","cited":false}`, n, n))
+		us = append(us, fmt.Sprint(n))
+	}
+	raw := json.RawMessage(`{"knowledgeSources":[` + strings.Join(ks, ",") + `],"unlistedCitations":[0,-1,2.5,"3",null,` + strings.Join(us, ",") + `]}`)
+	got, dropped := workspace.ParseKnowledgeSources(raw)
+	if len(got) != workspace.MaxRunSources || dropped != 50 || got[99].N != 100 {
+		t.Fatalf("%d kept, %d dropped", len(got), dropped)
+	}
+	if u := workspace.ParseUnlistedCitations(raw); len(u) != workspace.MaxUnverified || u[0] != 1 {
+		t.Fatalf("%v", u)
+	}
+}
+
+func TestTheStoreCheckAlsoRefusesWhatTheFollowerWouldNotKeepOfKnowledgeAndUnlisted(t *testing.T) {
+	ok := workspace.KnowledgeSource{N: 3, Title: "t", DocumentID: "d"}
+	if err := workspace.ValidRunEvidence(nil, nil, []workspace.KnowledgeSource{ok}, []int{9}); err != nil {
+		t.Fatal(err)
+	}
+	for name, k := range map[string]workspace.KnowledgeSource{
+		"n zero": {N: 0, Title: "t", DocumentID: "d"}, "no document": {N: 1, Title: "t"}, "dirty title": {N: 1, Title: "a\u202eb", DocumentID: "d"},
+		"dirty where": {N: 1, Title: "t", DocumentID: "d", Where: "a\nb"}, "long source": {N: 1, Title: "t", DocumentID: "d", Source: strings.Repeat("s", 65)},
+	} {
+		if workspace.ValidRunEvidence(nil, nil, []workspace.KnowledgeSource{k}, nil) == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if workspace.ValidRunEvidence(nil, nil, []workspace.KnowledgeSource{ok, ok}, nil) == nil {
+		t.Error("a repeated number accepted")
+	}
+	if workspace.ValidRunEvidence(nil, nil, nil, []int{0}) == nil || workspace.ValidRunEvidence(nil, nil, nil, []int{4, 4}) == nil {
+		t.Error("bad unlisted accepted")
+	}
+	// the same n in the web list and the knowledge list is the host's fault; it is kept and shown flagged, never resolved here
+	if err := workspace.ValidRunEvidence([]workspace.RunSource{{N: 3, Title: "t", URL: "https://a.example/"}}, nil, []workspace.KnowledgeSource{ok}, nil); err != nil {
+		t.Fatalf("an n in both lists is kept as given: %v", err)
 	}
 }

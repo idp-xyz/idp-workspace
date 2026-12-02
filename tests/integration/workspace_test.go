@@ -754,7 +754,7 @@ func TestWorkspaceEndToEnd(t *testing.T) {
 			tb, _ := json.Marshal(title)
 			entries = append(entries, fmt.Sprintf(`{"n":%d,"title":%s,"url":%q,"cited":%v}`, i, tb, addr, i == 1 || i == 6))
 		}
-		streamOf(append(append([]string{}, answer...), `{"type":"CUSTOM","name":"idp.host/run.sources","value":{"sources":[`+strings.Join(entries, ",")+`],"unverifiedCitations":[7],"droppedInvalid":0,"droppedOverLimit":0,"conflicts":0,"checked":true}}`, `{"type":"RUN_FINISHED"}`)...)
+		streamOf(append(append([]string{}, answer...), `{"type":"CUSTOM","name":"idp.host/run.sources","value":{"sources":[`+strings.Join(entries, ",")+`],"knowledgeSources":[{"n":200,"title":"<b>Returns</b>","documentId":"doc_1","where":"Refunds > Limits","source":"policies","cited":true}],"unlistedCitations":[12],"unverifiedCitations":[7],"droppedInvalid":0,"droppedOverLimit":0,"conflicts":0,"checked":true}}`, `{"type":"RUN_FINISHED"}`)...)
 		runID := start()
 		done := item(runID, "finished")
 		id := done["itemId"].(string)
@@ -765,6 +765,9 @@ func TestWorkspaceEndToEnd(t *testing.T) {
 			srcs, _ := got["sources"].([]any)
 			if len(srcs) != 100 || fmt.Sprint(got["unverifiedCitations"]) != "[7]" {
 				t.Fatalf("%d sources, unverified %v", len(srcs), got["unverifiedCitations"])
+			}
+			if ks, _ := got["knowledgeSources"].([]any); len(ks) != 1 || ks[0].(map[string]any)["where"] != "Refunds > Limits" || ks[0].(map[string]any)["title"] != "<b>Returns</b>" || ks[0].(map[string]any)["documentId"] != "doc_1" || fmt.Sprint(got["unlistedCitations"]) != "[12]" {
+				t.Fatalf("the knowledge sources and the unlisted numbers are kept: %v %v", got["knowledgeSources"], got["unlistedCitations"])
 			}
 			first := srcs[0].(map[string]any)
 			if first["n"] != 1.0 || first["title"] != "<script>alert(1)</script>" || first["cited"] != true || srcs[3].(map[string]any)["title"] != "invoicefdp.exe" ||
@@ -827,6 +830,13 @@ func TestWorkspaceEndToEnd(t *testing.T) {
 		if _, has := plain["unverifiedCitations"]; has {
 			t.Fatalf("%v", plain)
 		}
+		if _, has := plain["knowledgeSources"]; has {
+			t.Fatalf("an item without knowledge sources has no such field: %v", plain)
+		}
+		if _, has := plain["unlistedCitations"]; has {
+			t.Fatalf("an item without unlisted numbers has no such field: %v", plain)
+		}
+
 		// a run that failed shows none, whatever was read before: the host sends the event for a completed run only
 		streamOf(`{"type":"RUN_STARTED"}`, `{"type":"CUSTOM","name":"idp.host/run.sources","value":{"sources":[{"n":1,"title":"t","url":"https://a.example/","cited":false}]}}`,
 			`{"type":"RUN_ERROR","code":"RUN_TIMEOUT","message":"the run exceeded its time limit"}`)

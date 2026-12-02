@@ -357,9 +357,13 @@ type InboxItem struct {
 	// when the run left none. Whoever may see the item sees them.
 	Sources             []RunSource `json:"sources,omitempty"`
 	UnverifiedCitations []int       `json:"unverifiedCitations,omitempty"`
-	Version             int         `json:"version"`
-	CreatedAt           time.Time   `json:"createdAt"`
-	UpdatedAt           time.Time   `json:"updatedAt"`
+	// 1.13.0 of idp.telos.host (D32): the knowledge sources of the run, and the numbers its answer cites that the
+	// thread did give but this run's lists do not hold (to check, unlike the unverified ones, which nobody gave)
+	KnowledgeSources  []KnowledgeSource `json:"knowledgeSources,omitempty"`
+	UnlistedCitations []int             `json:"unlistedCitations,omitempty"`
+	Version           int               `json:"version"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	UpdatedAt         time.Time         `json:"updatedAt"`
 	// The caller's own marks.
 	ReadAt     *time.Time `json:"readAt,omitempty"`
 	ArchivedAt *time.Time `json:"archivedAt,omitempty"`

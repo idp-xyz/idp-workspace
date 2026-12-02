@@ -452,3 +452,50 @@ D23 的票据在 60 分钟内可以反复出示：读票据每次都交出文件
 | D31-6 | **生成式界面分三层推进（2026-11-25 决策人）**：第 1 层，智能体的结果用固定目录里的组件呈现（表格、卡片、图），绑上数据，不再只回一段文字；第 2 层，用交互界面向人要输入、要确认（缺参数时的表单、审批或确认卡片、选择器）。这两层是 Workspace 的平台能力，按计划做，不等价值实验，知识库的引用、审批卡片也用同一套机制。第 3 层，模型按每个问题现场拼出一整套界面，由 EII 的价值实验决定走多远。 | 第 1、2 层是业界共识的方向，风险低，对智能体最关键的人在回路体验就落在第 2 层上。第 3 层可能很惊艳，也可能每次长得不一样、让人困惑，可靠性也还不够，所以投入多少要看实验结果。 |
 
 **合作方式**：与 idp-host D63 相同。EII 的实施方只在独立目录的 git worktree 上工作；合并由 Workspace 维护方做，合并前先在当时的 main 上重新整理，再跑平台的完整验收。转交给实施方的说明在平台仓库 `.local/eii-integration-review-2026-11-25.md`，这个目录不进 git。
+
+## 26. D32：运行的知识来源与网页来源合成一个引用列表（2026-12-01 决策人委托维护方决定，配合 idp-host D70 到 D100，契约 idp.telos.host 1.13.0）
+
+起因：idp-host 1.13.0 把回答里的 `[n]` 改成整个线程唯一的编号：知识与网页共用一个计数器（D70），运行的 `AgentRun` 多了知识来源 `knowledgeSources`（D73、D75）、`unlistedCitations`（D74：线程里给过、但不在这次运行列表里的编号）和网页来源的 `webN`（idp-web 自己的编号，只供核对）。以前跟随者只读网页来源，知识来源没有地址，会被 D29-2 整条丢掉。**决策人委托维护方决定**，下面是维护方的决定。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D32-1 | **钉住的 HOST 契约升到 1.13.0**：`tests/contracts/idp.telos.host/1.13.0/` 与 idp-host `api/contracts`（main 849b17f 时）逐字节相同（1.11.0 的副本由 git 改名而来）；钉住测试（`TestHostContractPin`、`TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps`）按 1.13.0 比对：`RunSource` 与 `KnowledgeSource` 的每个字段 Workspace 都读、都在契约里，范围（`n` 最大 999999、标题 300、`documentId` 128、`where` 1000、`source` 64、两个编号列表的上限）与契约一致，契约自己的示例（含知识来源与 `unlistedCitations`）经跟随者原样通过。**升级顺序仍是先 HOST 后 Workspace**；旧形状（1.12.0，没有新字段）照常读 | 不比 HOST 更严也不更松（D29-2 的做法） |
+| D32-2 | **跟随者读三个列表加一个字段，各自再校验。** `workspace.ParseRunSources`（网页，多读 `webN`，须是 1 到 999999 的整数，否则该条无效）、`ParseKnowledgeSources`（`n` 同上；`title` 必须是字符串并按 D29-2 清理、300 字；`documentId` 必须是 1 到 128 字符、无空白与控制与格式字符的字符串，否则整条丢；`where`、`source` 是可选字符串，同样清理，分别截到 1000、64 个字符；`cited` 同 D29；同一个 `n` 留第一条，按 `n` 升序，至多 100 条）、`ParseUnlistedCitations`（1 到 999999 的整数，去重、升序、至多 100 个）。`unverifiedCitations` 的上界也随契约从 999 放到 999999。四者任一非空，事项就带来源；**一个只读过知识库的运行也有来源** | 知识来源的标题、位置、来源名来自文档，与网页标题一样是不可信的文字；文档 id 不显示，但以后要拿它去打开文档，所以此刻就要求它是个干净的 id |
+| D32-3 | **事项上多两个可选字段，迁移 0008**：`knowledge_sources jsonb`（1 到 100 项）、`unlisted_citations integer[]`（1 到 100 个），都可为 NULL；`InboxItem` 增 `knowledgeSources`、`unlistedCitations`，`RunSource` 增 `webN`。存储层 `PutItem` 用 `ValidRunEvidence` 再检查一遍；`POST /inbox/items` 的生产者仍写不了它们（`json:"-"`）。可见规则、行级安全不变 | 与 D29-3 同一套做法；两列分开存，旧行不动 |
+| D32-4 | **Workspace 契约升到 1.5.0（只做新增）**：`KnowledgeSource` 新定义（封闭）、`InboxItem` 的两个新字段、`RunSource.webN`；`n` 与引用编号的上界改成 999999 | 旧的消费者忽略新字段 |
+| D32-5 | **同一个 `n` 出现在两个列表里：HOST 的错，不猜。** Workspace 两个列表都照存（存储层只要求每个列表内唯一升序），页面合并时那个编号只显示一条，标"编号冲突"，**不显示其中任何一个来源的标题与地址**，并写明不要依据它行事 | 到底是哪一个，Workspace 无从知道；挑一个展示就是替 HOST 猜，而且可能把成员引到错的来源 |
+| D32-6 | **展示：共用组件 `RunSources`（`apps/web/src/Sources.tsx`），属性是三个列表加无法核对的编号**：`sources`、`knowledgeSources`、`unverified`、`unlisted`。不依赖对话页，别处（以后的对话层、知识管理页）可以直接用。`mergeSources` 按 `n` 合并，引用过的在前，各组按 `n`。网页来源的显示不变，另加"网页"标记；知识来源显示标题、"位置："（`where`；为空时写"文档内位置未标明"）、"来源："（`source`），标"知识库"，**没有链接**——打开文档随知识管理页（KB5），文档 id 也不显示。标记是文字，不只靠颜色。结构：`<section aria-label="来源">` 里一个 `<ol>`，每项带 `data-kind`。每个字符串都是文本节点，经 `plainTitle` 去掉控制与双向字符，标题截到 300 字符、位置 1000、来源名 64（超长时以省略号结尾，一个来源填不满页面）；不用 HTML 或 Markdown | 编号与来源一一对应是这次升级的目的；位置是成员判断一条引用可不可信的主要线索 |
+| D32-6a | **两种提示，并排出现时加一行说明。** `unverifiedCitations`："回答引用了 [7]，它不在这次运行的来源里：请先核对，再据此行事。"（文字与 D29-5 相同，`role="note"`）；`unlistedCitations`（类 `notice mild`，虚线边框，较轻）："回答引用了 [5]：这个编号在这个对话里确实给过（例如上一次运行），但不在这次运行的来源列表里。不是编造的，请核对它指向的来源。"。两种都有时，其间一行说明：没有任何来源的是编造的，请核对的是给过但不在这次列表里 | 二者的处置不同：前者很可能是模型编的，后者多半是真的、只是这次的列表里没有；混成一种提示，成员要么对真来源起疑，要么对编造的放松 |
+| D32-7 | **落点**：事项（收件箱）里 `RunSources` 的位置不变，来源事件到来时事项更新，页面随事项的 SSE 更新。对话页（D22）不显示来源，这一步**不重构对话层**：对话层怎么放它另行决定 | 对话层的结构有待决定 |
+
+**拿掉一个控制、看测试失败**（每一项在实现里拿掉一次，跑下列测试，失败后恢复；2026-12-01 逐项跑过）
+
+| 控制 | 拿掉的东西 | 失败的测试 |
+|---|---|---|
+| 知识标题清理（D32-2） | `k.Title = title`（不清理） | `TestKnowledgeTextIsCleanedAndCutAndANumberGivenTwiceKeepsTheFirst` |
+| 位置清理与截断 | `k.Where = w` | 同上 |
+| 文档 id 检查 | `validDocumentID` 不起作用 | `TestEachKindOfInvalidKnowledgeSourceIsDroppedAndTheOthersStay` |
+| 跟随者读知识来源 | 不调 `ParseKnowledgeSources` | `TestTheFollowerKeepsAll113ListsAndAKnowledgeOnlyRunHasSources`、`TestTheItemOfA113RunCarriesAllItsLists` |
+| 跟随者读 `unlistedCitations` | 不调 `ParseUnlistedCitations` | 同上两个 |
+| `webN` | 解析不读它 | `TestARunOf113WithAllThreeListsIsKeptWholeAndEachListIsOrdered`、`TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps`、跟随者用例 |
+| 存储层对知识来源的检查（D32-3） | `ValidRunEvidence` 不查知识来源 | `TestTheStoreCheckAlsoRefusesWhatTheFollowerWouldNotKeepOfKnowledgeAndUnlisted`、`TestContractAndGoAgreeOnWhatARunSourceIs` |
+| 冲突不猜（D32-5） | 知识来源让位给网页来源 | `Sources.test.tsx` 的 `mergeSources` 冲突用例、"shows an n in both lists once, flagged…" |
+| 引用过的在前 | 只按 `n` 排 | `Sources.test.tsx` 三个用例（合并顺序、知识库单列、混合） |
+| 截断（页面） | `clip` 不截 | `Sources.test.tsx` 的 hostile 知识来源用例（2000 字符） |
+| 位置清理（页面） | `where` 不过 `plainTitle` | 同上 |
+| 来源名清理（页面） | `source` 不过 `plainTitle` | 同上 |
+| 两种提示分开 | 不可信与待核对用同一个类 | "shows unverified and unlisted … two different notices"、收件箱的接线用例 |
+| 知识库标记 | 去掉"知识库"字样 | "shows a knowledge-only run…" |
+| 知识来源没有链接 | 加一个 `<a>` | "shows a knowledge-only run…"、hostile 知识来源用例 |
+| 位置为空的说法 | 去掉"文档内位置未标明" | "keeps an empty where honest…" |
+
+**写测试的顺序**：Go 与页面的测试都先于实现写好，但没有先在没有实现的树上跑出红来再写实现（实现与测试在同一个工作区里先后写成，测试第一次运行时实现已在）；上表的"拿掉一个控制"是事后补的、逐项跑过的反向验证。
+
+**验证**：`make test`（`go vet`、`go test -race ./...`）；`apps/web` 的 `vitest run`（109 个）与 `tsc`；`vite build`；PostgreSQL 上的集成测试（`tests/integration`，只起一个 PostgreSQL，没有起 RustFS，所以 `objects_test.go` 的对象存储用例跳过）：`run-sources` 用例里加了知识来源与 `unlistedCitations` 的存取与"没有就没有这两个字段"。
+
+**没有做的**
+- **知识来源没有链接**：打开文档随知识管理页（KB5）；那时再决定地址的形状，`documentId` 已经存好。
+- **不显示 `webN`**：它只供核对。
+- **对话页不显示来源**，也没有在对话里随来源事件实时更新：这一步只在事项里；对话层怎么放 `RunSources` 待决定。
+- **没有跑真实浏览器冒烟**：检查在 jsdom 里做。
+- **`unlistedCitations` 不尝试指出它指向哪个来源**：HOST 只说"线程里给过"，Workspace 没有别的运行的来源列表可查。

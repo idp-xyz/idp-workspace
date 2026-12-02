@@ -21,12 +21,15 @@ const (
 	// MaxRunSources is how many sources an item keeps (the host's own limit).
 	MaxRunSources = 100
 	// MaxSourceNumber bounds n: idp-web numbers by caller and never wraps, so the bound is large (idp-host D49-2).
-	MaxSourceNumber = 1_000_000
+	MaxSourceNumber = 999_999
 	// MaxUnverified bounds the numbers an answer may cite that are no source.
 	MaxUnverified = 100
-	// MaxCitationNumber is the largest unverified number: the host reports only one to three digits, since longer
-	// numbers read as years and other figures (idp-host D49).
-	MaxCitationNumber = 999
+	// MaxCitationNumber is the largest unverified or unlisted number (idp.telos.host 1.13.0: the thread's counter).
+	MaxCitationNumber = 999_999
+	// the bounds of a knowledge source's fields (idp.telos.host 1.13.0 KnowledgeSource)
+	MaxDocumentID      = 128
+	MaxKnowledgeWhere  = 1000
+	MaxKnowledgeSource = 64
 	// MaxSourceURL is the longest address kept, in bytes.
 	MaxSourceURL = 2048
 	// MaxSourceTitle is the longest title kept, in characters; a longer one is cut and ends with an ellipsis.
@@ -43,7 +46,22 @@ type RunSource struct {
 	URL       string     `json:"url"`
 	FetchedAt *time.Time `json:"fetchedAt,omitempty"`
 	SHA256    string     `json:"sha256,omitempty"`
-	Cited     bool       `json:"cited"`
+	// WebN is idp-web's own number for the address, kept for audit only (1.13.0); N is the thread's number
+	WebN  int  `json:"webN,omitempty"`
+	Cited bool `json:"cited"`
+}
+
+// KnowledgeSource is one passage of a document the run was given a number for (idp.telos.host 1.13.0, D32). N comes
+// from the same counter as a web source's N, so the two lists never share a number. Title, Where and Source are
+// untrusted text: kept as data, shown as plain text only. There is no address: opening a document is the knowledge
+// page's business.
+type KnowledgeSource struct {
+	N          int    `json:"n"`
+	Title      string `json:"title"`
+	DocumentID string `json:"documentId"`
+	Where      string `json:"where,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Cited      bool   `json:"cited"`
 }
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -53,7 +71,10 @@ var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // bidirectional overrides and isolates, zero-width characters and the byte order mark) are removed, runs of
 // spaces collapse, and a title longer than MaxSourceTitle characters is cut so that it ends with an ellipsis and
 // is MaxSourceTitle characters long.
-func CleanSourceTitle(s string) string {
+func CleanSourceTitle(s string) string { return cleanText(s, MaxSourceTitle) }
+
+// cleanText is CleanSourceTitle with its own bound.
+func cleanText(s string, max int) string {
 	var b strings.Builder
 	runes, space := 0, false
 	more := false
@@ -65,7 +86,7 @@ func CleanSourceTitle(s string) string {
 		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
 			continue
 		}
-		if runes >= MaxSourceTitle+1 { // enough to know it is too long
+		if runes >= max+1 { // enough to know it is too long
 			more = true
 			break
 		}
@@ -78,8 +99,8 @@ func CleanSourceTitle(s string) string {
 		runes++
 	}
 	out := b.String()
-	if runes > MaxSourceTitle || more {
-		out = string([]rune(out)[:MaxSourceTitle-1]) + "…"
+	if runes > max || more {
+		out = string([]rune(out)[:max-1]) + "…"
 	}
 	return out
 }
@@ -123,6 +144,8 @@ func (s RunSource) Valid() error {
 		return fmt.Errorf("source %d: the title is not clean text of at most %d characters", s.N, MaxSourceTitle)
 	case s.SHA256 != "" && !sha256Hex.MatchString(s.SHA256):
 		return fmt.Errorf("source %d: sha256 is not 64 lowercase hex digits", s.N)
+	case s.WebN < 0 || s.WebN > MaxSourceNumber:
+		return fmt.Errorf("source %d: webN is out of range", s.N)
 	}
 	if err := ValidSourceURL(s.URL); err != nil {
 		return fmt.Errorf("source %d: %v", s.N, err)
@@ -146,17 +169,177 @@ func ValidRunSources(sources []RunSource, unverified []int) error {
 		}
 		prev = s.N
 	}
-	if len(unverified) > MaxUnverified {
-		return fmt.Errorf("at most %d unverified citations", MaxUnverified)
+	return validNumbers("unverified citations", unverified)
+}
+
+func validNumbers(what string, nums []int) error {
+	if len(nums) > MaxUnverified {
+		return fmt.Errorf("at most %d %s", MaxUnverified, what)
 	}
-	prev = 0
-	for _, n := range unverified {
+	prev := 0
+	for _, n := range nums {
 		if n < 1 || n > MaxCitationNumber || n <= prev {
-			return fmt.Errorf("unverified citations must be unique, ascending numbers from 1 to %d", MaxCitationNumber)
+			return fmt.Errorf("%s must be unique, ascending numbers from 1 to %d", what, MaxCitationNumber)
 		}
 		prev = n
 	}
 	return nil
+}
+
+// Valid is what a knowledge source must be before it is stored.
+func (k KnowledgeSource) Valid() error {
+	switch {
+	case k.N < 1 || k.N > MaxSourceNumber:
+		return fmt.Errorf("knowledge source number %d is out of range", k.N)
+	case cleanText(k.Title, MaxSourceTitle) != k.Title || len(k.Title) > 4*MaxSourceTitle:
+		return fmt.Errorf("knowledge source %d: the title is not clean text of at most %d characters", k.N, MaxSourceTitle)
+	case cleanText(k.Where, MaxKnowledgeWhere) != k.Where || len(k.Where) > 4*MaxKnowledgeWhere:
+		return fmt.Errorf("knowledge source %d: where is not clean text of at most %d characters", k.N, MaxKnowledgeWhere)
+	case cleanText(k.Source, MaxKnowledgeSource) != k.Source || len(k.Source) > 4*MaxKnowledgeSource:
+		return fmt.Errorf("knowledge source %d: source is not clean text of at most %d characters", k.N, MaxKnowledgeSource)
+	case !validDocumentID(k.DocumentID):
+		return fmt.Errorf("knowledge source %d: the document id is empty, too long or has whitespace or control characters", k.N)
+	}
+	return nil
+}
+
+func validDocumentID(id string) bool {
+	if id == "" || !utf8.ValidString(id) || utf8.RuneCountInString(id) > MaxDocumentID {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidRunEvidence checks everything an item keeps of a run: its web sources and unverified numbers
+// (ValidRunSources), its knowledge sources (unique ascending numbers, at most MaxRunSources) and its unlisted
+// numbers. The same number in the web list and in the knowledge list is the host's fault and is not resolved
+// here: both are kept as given and the page shows the number flagged.
+func ValidRunEvidence(sources []RunSource, unverified []int, knowledge []KnowledgeSource, unlisted []int) error {
+	if err := ValidRunSources(sources, unverified); err != nil {
+		return err
+	}
+	if len(knowledge) > MaxRunSources {
+		return fmt.Errorf("at most %d knowledge sources", MaxRunSources)
+	}
+	prev := 0
+	for _, k := range knowledge {
+		if err := k.Valid(); err != nil {
+			return err
+		}
+		if k.N <= prev {
+			return fmt.Errorf("knowledge source numbers must be unique and ascending")
+		}
+		prev = k.N
+	}
+	return validNumbers("unlisted citations", unlisted)
+}
+
+// ParseKnowledgeSources reads the knowledgeSources of the host's idp.host/run.sources event the way
+// ParseRunSources reads the web ones: an entry that is not wholly valid is dropped, a number given twice keeps its
+// first entry, the rest are ordered by n and cut to MaxRunSources. Text fields are cleaned and cut, never rejected.
+func ParseKnowledgeSources(raw json.RawMessage) (sources []KnowledgeSource, dropped int) {
+	var v struct {
+		K []json.RawMessage `json:"knowledgeSources"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return nil, 0
+	}
+	seen := map[int]bool{}
+	for i, entry := range v.K {
+		if i >= maxRawSources {
+			dropped += len(v.K) - i
+			break
+		}
+		k, ok := parseKnowledge(entry)
+		if !ok || seen[k.N] {
+			dropped++
+			continue
+		}
+		seen[k.N] = true
+		sources = append(sources, k)
+	}
+	sort.Slice(sources, func(i, j int) bool { return sources[i].N < sources[j].N })
+	if len(sources) > MaxRunSources {
+		dropped += len(sources) - MaxRunSources
+		sources = sources[:MaxRunSources]
+	}
+	return sources, dropped
+}
+
+func parseKnowledge(raw json.RawMessage) (KnowledgeSource, bool) {
+	var e struct {
+		N     json.RawMessage `json:"n"`
+		Title json.RawMessage `json:"title"`
+		Doc   json.RawMessage `json:"documentId"`
+		Where json.RawMessage `json:"where"`
+		Src   json.RawMessage `json:"source"`
+		Cited json.RawMessage `json:"cited"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return KnowledgeSource{}, false
+	}
+	var k KnowledgeSource
+	var ok bool
+	if k.N, ok = wholeNumber(e.N); !ok || k.N < 1 || k.N > MaxSourceNumber {
+		return KnowledgeSource{}, false
+	}
+	var title string
+	if e.Title == nil || json.Unmarshal(e.Title, &title) != nil {
+		return KnowledgeSource{}, false
+	}
+	k.Title = cleanText(title, MaxSourceTitle)
+	if json.Unmarshal(e.Doc, &k.DocumentID) != nil || !validDocumentID(k.DocumentID) {
+		return KnowledgeSource{}, false
+	}
+	if optional(e.Where) {
+		var w string
+		if json.Unmarshal(e.Where, &w) != nil {
+			return KnowledgeSource{}, false
+		}
+		k.Where = cleanText(w, MaxKnowledgeWhere)
+	}
+	if optional(e.Src) {
+		var w string
+		if json.Unmarshal(e.Src, &w) != nil {
+			return KnowledgeSource{}, false
+		}
+		k.Source = cleanText(w, MaxKnowledgeSource)
+	}
+	if optional(e.Cited) && json.Unmarshal(e.Cited, &k.Cited) != nil {
+		return KnowledgeSource{}, false
+	}
+	return k, true
+}
+
+// ParseUnlistedCitations reads unlistedCitations: whole numbers from 1 to MaxCitationNumber, unique, ascending, at
+// most MaxUnverified; anything else is left out.
+func ParseUnlistedCitations(raw json.RawMessage) []int {
+	var v struct {
+		U []json.RawMessage `json:"unlistedCitations"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return citationNumbers(v.U)
+}
+
+func citationNumbers(in []json.RawMessage) (out []int) {
+	have := map[int]bool{}
+	for _, e := range in {
+		n, ok := wholeNumber(e)
+		if !ok || n < 1 || n > MaxCitationNumber || have[n] || len(have) >= MaxUnverified {
+			continue
+		}
+		have[n] = true
+		out = append(out, n)
+	}
+	sort.Ints(out)
+	return out
 }
 
 // ParseRunSources reads the value of the host's idp.host/run.sources event and keeps what is valid: an entry
@@ -191,16 +374,7 @@ func ParseRunSources(raw json.RawMessage) (sources []RunSource, unverified []int
 		dropped += len(sources) - MaxRunSources
 		sources = sources[:MaxRunSources]
 	}
-	have := map[int]bool{}
-	for _, e := range v.Unverif {
-		n, ok := wholeNumber(e)
-		if !ok || n < 1 || n > MaxCitationNumber || have[n] || len(have) >= MaxUnverified {
-			continue
-		}
-		have[n] = true
-		unverified = append(unverified, n)
-	}
-	sort.Ints(unverified)
+	unverified = citationNumbers(v.Unverif)
 	return sources, unverified, dropped
 }
 
@@ -230,6 +404,7 @@ func parseSource(raw json.RawMessage) (RunSource, bool) {
 		URL       json.RawMessage `json:"url"`
 		FetchedAt json.RawMessage `json:"fetchedAt"`
 		SHA256    json.RawMessage `json:"sha256"`
+		WebN      json.RawMessage `json:"webN"`
 		Cited     json.RawMessage `json:"cited"`
 	}
 	if json.Unmarshal(raw, &e) != nil {
@@ -258,6 +433,11 @@ func parseSource(raw json.RawMessage) (RunSource, bool) {
 	}
 	if optional(e.SHA256) {
 		if json.Unmarshal(e.SHA256, &s.SHA256) != nil || !sha256Hex.MatchString(s.SHA256) {
+			return RunSource{}, false
+		}
+	}
+	if optional(e.WebN) {
+		if s.WebN, ok = wholeNumber(e.WebN); !ok || s.WebN < 1 || s.WebN > MaxSourceNumber {
 			return RunSource{}, false
 		}
 	}
