@@ -4,7 +4,7 @@ import { KnowledgeDocument } from '../src/KnowledgeDocument.tsx';
 import type { Api } from '../src/api.ts';
 
 const doc = { documentId: 'd1', title: '运价表 2026', uri: 'kb://me/运价/2026.pdf', status: 'active', version: 2, aliases: ['kb://me/copy/2026-copy.pdf', 'kb://me/old‮/x.pdf'], original: { mediaType: 'application/pdf', byteSize: 10, sha256: 'ab' } };
-const outline = [{ locator: { page: 1 }, label: '第 1 页', chunkCount: 2 }, { locator: { headings: ['总则', '适用范围'] }, label: '总则 > 适用范围', chunkCount: 3 }, { locator: { page: 9 }, label: '<img src=x onerror=alert(1)>', chunkCount: 1 }];
+const outline = [{ locator: { page: 1 }, label: '第 1 页\u202e', chunkCount: 2 }, { locator: { headings: ['总则', '适用范围'] }, label: '总则 > 适用范围', chunkCount: 3 }, { locator: { page: 9 }, label: '<img src=x onerror=alert(1)>', chunkCount: 1 }];
 
 function fake(extra: Record<string, unknown> = {}) {
   const api = {
@@ -59,11 +59,13 @@ describe('KnowledgeDocument', () => {
     const f = fake();
     URL.createObjectURL = vi.fn(() => 'blob:x');
     URL.revokeObjectURL = vi.fn();
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    let saved: { name: string; href: string } | null = null;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved = { name: this.download, href: this.href }; });
     const { container } = render(<KnowledgeDocument api={f.api} documentId="d1" notify={() => {}} onBack={() => {}} />);
     fireEvent.click(await screen.findByText('下载原件'));
     await waitFor(() => expect(f.raw.downloadOriginal).toHaveBeenCalledWith('d1'));
     await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(saved).toEqual({ name: '运价.pdf', href: 'blob:x' }); // saved as a file under the name the server gave, from the bytes the workspace route sent
     expect(container.querySelector('iframe, embed, object')).toBeNull();
     expect(Array.from(container.querySelectorAll('a')).every((a) => !/^https?:/.test(a.getAttribute('href') ?? ''))).toBe(true);
     click.mockRestore();

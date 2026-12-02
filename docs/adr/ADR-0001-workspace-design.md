@@ -567,3 +567,152 @@ D23 的票据在 60 分钟内可以反复出示：读票据每次都交出文件
 - **回答流式输出时没有标记**（见 D34-9）：要等 HOST 在运行中发增量来源事件（D49-9 说过需要时可以加），契约不受影响。
 - **知识来源的条目仍没有链接**（D32 的 KB5）。
 - **没有在真实浏览器里看样式**；颜色用壳的主题变量（`--accent`、`--warn`、`--bad`），深浅两套主题都有定义。
+
+## 29. D35：知识库页面——"我的知识库"、知识库管理、文档页、引用的"打开"与"报错"、收件箱的"知识库报错"（2026-12-02 决策人委托维护方决定，兑现 D32 留下的"知识来源没有链接"和知识库计划 KB5 的 Workspace 一侧）
+
+依据：平台仓库 `docs/adr/kb5-api.md`（CMI 与 Workspace 的约定，两边同时实施；CMI 一侧的补充说明在先，Workspace 一侧的补充说明在后）、`knowledge-base-plan.md` 第 8 节 KB5、本文 D21（记忆路由：成员本人的令牌）、D29（不可信文字）、D32 到 D34（引用列表 `RunSources`、标记）、D31（界面规则）。**决策人委托维护方决定**，下面是维护方的决定。契约 `idp.telos.workspace` 1.5.0 到 1.6.0，只做新增。没有改数据库，没有新依赖。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D35-1 | **路由在 `/v1/knowledge/…`，不挂在工作区下，与"我的记忆"同用 `targets.cmi`，每次调用 CMI 都带成员本人的令牌（转发或令牌交换），不用服务凭证**：`GET /bases`、`GET/POST /documents`、`GET/DELETE /documents/{id}`、`PUT/GET /documents/{id}/original`、`POST /documents/{id}/ingest`、`GET /documents/{id}/outline`、`POST /documents/{id}/read`、`POST /documents/{id}/reports`、`POST /imports`、`GET /imports/{id}`、`GET /reports`、`POST /reports/{id}/resolve`。Workspace 不存任何文档、报错、导入的内容，也不写审计（CMI 自己审计）。没有 CMI 目标时 404 `NOT_CONFIGURED`，`/v1/me` 多一个 `knowledge`（与 `memory` 同值），壳据此不显示这些页面、也不发请求 | 谁能看、能写什么由 CMI 判定；Workspace 只是成员的代理 |
+| D35-2 | **只放行已知的查询参数，不放行 `subject`**（列表：`knowledgeBase`、`status`、`docType`、`owner`、`reviewOverdue`、`limit`；报错：`status`、`knowledgeBase`、`assignedToMe`；导入：`knowledgeBase`、`pathPrefix`、`docType`、`validFrom`、`owner`、`reviewDue`、`entities`、`sensitivity`）；路径里的 id 必须是 `[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}`，否则 404，不问 CMI；"读一处"只带 `documentId`（路径给的）、`locator`（必须是对象）、固定的 `purpose` 与预算，不带 `scope`、`sources`；报错只收 `{where, text}` 两个字段（其他字段 400），并先查长度（`text` 1 到 2000、`where` 至多 1000 个字符） | 页面不能借 Workspace 去点名别的成员的个人库，也不能把 id 当路径去走别的接口 |
+| D35-3 | **上传流式、超限在问 CMI 之前就拒**：`PUT …/original` 原件上限 50 MiB，`POST /imports` 的 zip 上限 256 MiB（CMI 一侧补充说明里的上限）。声明的长度（`Content-Length`）超限，413 `TOO_LARGE`，CMI 一次都没被问；没声明长度的，读到上限就截断，CMI 收到的是一个没传完的体（不会把超限的体当成完整的），成员得到 413。体从不进内存（`io.Reader` 直通 CMI 的请求）。没有 `Content-Type` 的原件 415，导入不是 zip 的媒体类型 415。上传与下载把读写期限放宽到 15 分钟（服务器的一般期限是一分钟）。大小的检查比 CMI 按类型的限额宽（CMI 对某些类型更严，自己说） | 上传不能把 Workspace 的内存吃光；超限的体不该一路传到 CMI 才发现 |
+| D35-4 | **下载的响应头由 Workspace 自己设，不论 CMI 发了什么**：`Content-Disposition: attachment`（文件名清理成纯文本：去控制与双向字符、`/` 与 `\\` 换成下划线、至多 200 个字符）、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`、`Cache-Control: private, no-store`；媒体类型只在 PDF、Office、Markdown、纯文本、PNG、JPEG、TIFF 里原样给，其余（html、svg、xml……）一律 `application/octet-stream`；CMI 的 `Set-Cookie` 等头不转。字节流式转发。成员看不到的文档，CMI 的 404 原样是 404，不带任何附件头 | 原件是不可信内容（约定第 3 条）；页面里只有下载，没有任何渲染原件的办法 |
+| D35-5 | **CMI 的错误转述，不带 CMI 的内部**（`systemProblem`，`hostProblem` 现在是它的特例）：4xx 保留状态码、`error.code`（须是字母数字与 `_.-`，至多 64 个字符，否则写成 `HTTP_<状态码>`）与说明（去掉其中的网址与控制字符，截到 500 个字符）；5xx 一律"idp-cmi failed (状态码)"；401 说成 403（Workspace 的凭证被拒，不是成员的会话）；连不上说"idp-cmi is unreachable"。三种情况都不含 CMI 的地址 | 与 D22 对 idp-host 的做法一致；成员读到"什么被拒了"，不读到"拒的是哪台机器" |
+| D35-6 | **"知识库管理"只给管得了某个库的成员**：`GET /v1/knowledge/bases` 用成员本人的令牌向 CMI 的 `GET /api/v1/knowledge/bases` 要它给这位成员看的库，Workspace 再筛：成员是 `managers.subjects` 之一、或持有 `managers.roles` 之一、或是 CMI 管理员（`cmi-admin`）的库；个人库（`personal-`、作用域 `subject`）与已归档的不在其中；显示名清理为纯文字；带上库的 `source`（CMI 要求文档的来源就是库的来源）。壳在 `me.knowledge` 为真时取一次，空表则不显示导航项。这只是页面的选择：写是否被接受仍由 CMI 决定（一个直接走接口的成员被 CMI 拒） | 约定要求"显示我能管理的库"，而 CMI 没有只给成员其可管理的库的接口；CMI 若加一个，这里改成直接转发 |
+| D35-7 | **契约 1.6.0 只做新增**：`KnowledgeBase`（`name`、`displayName`、`scope`、可选 `source`）与根级的 `KnowledgeBaseList`。文档、报错、导入是 CMI 的对象（`idp.telos.cmi`），经 Workspace 的路由原样传过，不在这里重新定义；路由写在 `api/openapi.yaml`。`TestContract…` 的版本号、示例、闭合字段检查随之更新 | 沿用 D30 的做法：只为 Workspace 自己成形的对象开定义 |
+| D35-8 | **"我的知识库"页**：个人库的文档表（标题、位置、版本、状态、转换进度、类别、生效日期、负责人、复核日期），有转换在进行时每 5 秒重读；**撤回**（先问）；**重新处理**只给 `ingest.state` 为 `failed` 或 `ingest.error` 为 `no_text` 的；上传三种：文件（多选）、文件夹（`<input type=file webkitdirectory>`，用 `webkitRelativePath`）、zip。列表向 CMI 要 `knowledgeBase=me`，收到后**自己也只留个人库的**（`personal-` 开头）；管理页同样自己再按库、状态、类别筛一遍，所以 CMI 暂不实现这些过滤也不会显示错 | 页面显示的必须是对的，不论 CMI 的过滤做到哪一步 |
+| D35-9 | **文件夹上传：同时至多 3 个，每个文件一条结果，一个的失败只是它自己的失败**。每个文件：先 `POST /v1/knowledge/documents` 写一个等原件的版本（`awaitsOriginal`，`text` 写 `"placeholder"`），再 `PUT …/original`，媒体类型取文件的、浏览器没说就按扩展名；Markdown 与纯文本（没有转换）写自己的文字（至多 900 KiB，更大的在页面拒并说明）、不写 `awaitsOriginal`，再同样存原件。不是约定里的类型的文件（`.DS_Store`、视频……）标"跳过"，超过 50 MiB 的标"失败"，都不发。CMI 回 `duplicateOf` 的显示为"与 … 相同，只入一份"。路径经 `cleanPath`（去空段、`.`、`..`、控制与双向字符）后进 uri，**每段百分号编码**（uri 只能是可见 ASCII，与 CMI 对 zip 条目的写法一致，使一个文件不论走哪条路 uri 相同），显示时解码并清理（`readableUri`）；标题是文件名原样。一个文件写了版本而原件失败时，留下一个等原件的版本（CMI 一侧可在"重新处理"或撤回里处理），页面把这个文件标失败 | 约定第 2 条；先写版本再存原件是 CMI 现有的上传流程，约定要求"与普通上传完全相同" |
+| D35-10 | **zip：交给 CMI 的导入任务，页面轮询条目**：`POST /v1/knowledge/imports`（`knowledgeBase` 个人库写 `me`，可填目录前缀与缺省元数据），然后每 1.5 秒 `GET /imports/{id}`，最多 800 次（约 20 分钟），`done` 或 `failed` 即停；连续 5 次请求失败也停并告诉成员；超过次数的说"导入还在进行，稍后在列表里查看"。每个条目显示它的路径（清理过）、"已入库"、"与 … 相同，只入一份"或失败原因 | CMI 在后台展开，成员要看到结果 |
+| D35-11 | **元数据表单**：业务对象（`类型:编号`，逗号、分号或换行隔开，至多 32 个，同一个只算一次，类型以字母开头）、类别（至多 64 个字符）、生效日期、负责人（至多 128 个字符）、复核日期；日期必须是存在的日（`2026-02-30` 不行），复核日期不早于生效日期；类别与负责人不能含控制字符。有错时不上传，说是哪个字段。写在每个文档上（zip 走导入的查询参数） | 约定第 3 节第 3 条；在页面拦下比让 CMI 逐个拒好 |
+| D35-12 | **文档页**：大纲（`label` 与块数）、点一处就用 `POST …/read` 读出那一处，**渲染为 `<pre>` 里的纯文字**（只保留换行与制表，其余控制与双向字符去掉）、原件**只有"下载原件"**（用成员的令牌取字节、存成文件，页面里没有 iframe、embed、object）、别名列表、"报错"（位置默认是当前打开的那一处，可清空；文字必填）。从引用列表的"打开"进来时按 `where` 找 `label` **相同**的大纲项并读出；找不到就只写"引用的位置：…，大纲里没有对应的一项"，**不猜**。标题、位置、别名、uri 一律 `plainTitle`/`readableUri` 后当文字显示 | 约定第 3 条（预览只给抽取的文字）；D29 |
+| D35-13 | **引用列表**：`RunSources` 多一个可选属性 `knowledge`（`open(documentId, where)`、`report(documentId, where, text)`）；有它时每个知识来源有"打开"（到文档页的那一处）与"报错"（展开一个小表单：位置默认是 `where`，可改；文字必填；成功后写"已报错"，失败写原因并保留已写的字）。网页来源没有这两个按钮；`documentId` 不符合 id 的形状时也没有（它来自一次运行的记录，是不可信的）；`where` 先 `plainTitle` 再传。壳把它交给收件箱与对话页（对话页用 React 上下文，不改它的结构）；从对话页去文档页时，对话页保持挂载只是隐藏，返回后线程还在。没有 CMI 目标时没有这个属性，列表同 D32 | D32 说"打开文档属于知识页"；D33-4 引用列表是共用组件 |
+| D35-14 | **收件箱的"知识库报错"一栏**：`knowledge` 为真时，每次显示向 CMI 要 `assignedToMe=true&status=open`，列出（标题、位置、文字、报告人、时间），可"打开文档"（到那一处）和"标为已处理"（带说明，成功后重读）；**Workspace 不存、不写别人的收件箱**。读不到时写"报错暂时无法读取"，不影响收件箱的其他部分。管理页同一个组件，向 CMI 要 `status=open&knowledgeBase=<库>` | 约定第 4 条 |
+| D35-15 | **安全**：每个字符串（文件名、路径、标题、位置、别名、大纲、一处的文字、报错、导入的条目）都只当文本（React 文本节点），没有 `dangerouslySetInnerHTML`、`innerHTML`、iframe、embed、object、内联脚本、远程地址；文件名与路径进列表前过 `plainTitle`；原件从不在页面里打开；下载链接只指向 Workspace 自己的路由。壳的 CSP 没有改（`script-src 'self'`、`default-src 'self'`）。测试里有一个读源码的检查（`knowledgeSecurity.test.ts`），防止以后有人加上这些 | 约定第 7 条；D29 |
+| D35-16 | **取舍**：文档页不进地址栏（刷新回到收件箱；与对话页同）；个人库的列表依赖 CMI 认 `knowledgeBase=me`（页面再滤一遍，但可能被 `limit` 挤掉旧文档）；个人库上传不写 `source`，依赖 CMI 取默认来源（见约定里 Workspace 一侧的补充说明第 1 条）；一个文件的原件失败会留下一个等原件的版本；`reviewOverdue` 只做列表过滤，"把复核到期的文档挡在包外"按约定不在这一期；管理页的负责人筛选只有"我负责的"（`owner=me`，CMI 只收这一个值） | 都是约定没有写死、或约定明说不做的地方 |
+
+**写测试的顺序与红**：测试先于实现，先在没有实现的代码上跑出红，实现之后才变绿。Go 的 `knowledge_test.go`（23 个）对着一个按约定写的假 CMI（`knowledge_fake_test.go`：重复按 SHA-256 判定、导入、报错、大纲、读一处，只收成员本人的令牌，别的凭证一律 401）：当时 `TestKnowledgeCallsCarryTheMembersOwnToken`、`BehindATokenExchange…`、`NeedsASignedInMember…`、`WithoutATokenToForward…`、`ForwardsOnlyTheQueryItKnows` 五个失败，流式上传的用例因为路由不存在，客户端一直在写、服务器已回 404，一直挂到超时（100 秒）；契约的 `TestContractExamplesAreGeneratedAndValid` 与 `TestContractFieldsMatchGo` 在加上 `KnowledgeBase` 之前失败（`definition KnowledgeBase missing`）。前端 `apps/web/test/KnowledgeCitations.test.tsx` 的 9 个用例失败，`knowledge.test.ts`、`KnowledgeUpload.test.tsx`、`KnowledgeDocument.test.tsx`、`MyKnowledge.test.tsx` 四个文件因为模块还不存在而加载失败。之后依据 CMI 一侧的补充说明与读代码发现的问题，又按"先红后绿"补了：zip 上限 256 MiB（先得 202）、`knowledgeBase=me`、`owner=me`、管理页自己再筛、Markdown 与纯文本写自己的文字、uri 百分号编码与解码显示。**`knowledgeApi.test.ts` 与 `knowledgeSecurity.test.ts` 是实现之后才写的**，由下面的拿掉实验证明它们抓得住。
+
+**拿掉一个控制、看测试失败**（每一项在实现里拿掉一次，跑对应的测试文件，记下失败的测试，恢复；2026-12-02 自己逐项跑过，Go 37 项、前端 66 项，共 103 项，最终每一项都至少被一个用例抓住；脚本在会话的临时目录，不在仓库里）。**第一遍有 9 项没被抓住，都补了测试后重跑才抓住**：上传声明超限在问 CMI 之前就拒（假 CMI 在读完体之后才记调用，来不及看见；改成一到就记）、下载文件名清理（补了 `…NameCannotClimbOrReorder`）、CMI 的 `code` 不合形状（补了一个用例）、个人库与已归档的库不在管理列表（假 CMI 里补了两个）、结果列表里的路径清理（补了含 `\u202e` 的路径）、大纲 label 清理（夹具里加了 `\u202e`）、原件存成文件（断言 `download` 与 `href`）、无权处理的人没有"标为已处理"（补了一个未处理的报错）、引用报错的位置默认值（那处代码有两处冗余，实验同时拿掉两处）。
+
+Go（`internal/api/knowledge_test.go`，`go test ./internal/api -run Knowledge`）
+
+| 控制 | 抓住它的用例（失败数：前两个） |
+|---|---|
+| the member's own token on every call (Open uses another credential) | 6：BasesAreTheOnesTheMemberManages；BehindATokenExchangeCallsWithTheExchangedToken |
+| only known query parameters are forwarded | 2：ForwardsOnlyTheQueryItKnows；ImportStreamsAZipWithItsQuery |
+| subject is not a filter of the list | 1：ForwardsOnlyTheQueryItKnows |
+| import metadata is an allowlist | 1：ImportStreamsAZipWithItsQuery |
+| an id is checked before it goes into a path | 1：IDsThatAreNotIDsNeverReachIdpCMI |
+| an upload declared over 50 MiB is refused before idp-cmi | 2：ImportOverTheZipLimitIsRefusedBeforeIdpCMIHearsOfIt；UploadOverTheLimitIsRefusedBeforeIdpCMIHearsOfIt |
+| an upload that turns out over the limit is cut | 1：UploadOverTheLimitIsRefusedBeforeIdpCMIHearsOfIt |
+| the upload is streamed, not buffered | 1：UploadStreamsToIdpCMIWhileTheMemberIsStillSending |
+| a media type is required for an original | 1：UploadWithoutAMediaTypeIsRefusedBeforeIdpCMIIsAsked |
+| an import takes a zip only | 1：ImportStreamsAZipWithItsQuery |
+| an import zip over 256 MiB is refused before idp-cmi | 1：ImportOverTheZipLimitIsRefusedBeforeIdpCMIHearsOfIt |
+| download: Content-Security-Policy sandbox | 1：DownloadIsAlwaysAnAttachmentThatIsNeverRendered |
+| download: nosniff | 1：DownloadIsAlwaysAnAttachmentThatIsNeverRendered |
+| download: attachment | 2：DownloadIsAlwaysAnAttachmentThatIsNeverRendered；DownloadKeepsAFileNameButNotItsInjection |
+| download: no media type that renders (html, svg) | 1：DownloadIsAlwaysAnAttachmentThatIsNeverRendered |
+| download: the file name is cleaned | 1：DownloadNameCannotClimbOrReorder |
+| a download 404 stays a 404 | 2：DownloadOfADocumentTheMemberCannotSeeIsA404；TellsIdpCMIsRefusalsWithoutItsInternals |
+| addresses are removed from idp-cmi's messages | 1：TellsIdpCMIsRefusalsWithoutItsInternals |
+| a 5xx is only "failed" | 1：TellsIdpCMIsRefusalsWithoutItsInternals |
+| a 401 from idp-cmi is not the member's session | 1：TellsIdpCMIsRefusalsWithoutItsInternals |
+| a code from idp-cmi is checked before it is passed on | 1：TellsIdpCMIsRefusalsWithoutItsInternals |
+| bases: only those the member manages | 1：BasesAreTheOnesTheMemberManages |
+| bases: a CMI administrator manages every base | 1：BasesAreTheOnesTheMemberManages |
+| bases: a manager role counts | 1：BasesAreTheOnesTheMemberManages |
+| bases: a personal base is not a managed one | 1：BasesAreTheOnesTheMemberManages |
+| bases: the display name is cleaned | 1：BasesAreTheOnesTheMemberManages |
+| bases: the source is passed | 1：BasesAreTheOnesTheMemberManages |
+| read: the member's body names the place only | 1：ReadOfAPlaceAsksIdpCMIForExactlyThatPlace |
+| read: a locator must be an object | 1：ReadOfAPlaceAsksIdpCMIForExactlyThatPlace |
+| report: only where and text | 1：ReportReachesIdpCMIWithJustTheTwoFields |
+| report: the lengths of the agreement | 1：ReportReachesIdpCMIWithJustTheTwoFields |
+| report: a text is required | 1：ReportReachesIdpCMIWithJustTheTwoFields |
+| download: the file name is cleaned | 1：DownloadNameCannotClimbOrReorder |
+| a download 404 stays a 404 | 2：DownloadOfADocumentTheMemberCannotSeeIsA404；TellsIdpCMIsRefusalsWithoutItsInternals |
+| a code from idp-cmi is checked before it is passed on | 1：TellsIdpCMIsRefusalsWithoutItsInternals |
+| bases: a personal base is not a managed one | 1：BasesAreTheOnesTheMemberManages |
+| bases: an archived base is not offered | 1：BasesAreTheOnesTheMemberManages |
+
+前端（`apps/web/test/…`，`vitest run` 对应文件）
+
+| 控制 | 抓住它的用例（失败数：前两个，名字缩略） |
+|---|---|
+| the folder queue runs at most 3 at a time | 2：runQueue > never runs more than three at once, and does run three；uploadFiles (a folder, a few files) > runs at most three uploads at a time |
+| a queue goes on after one worker fails | 1：runQueue > goes on after a worker throws, and starts nothing once cancelled |
+| a queue starts nothing once cancelled | 1：runQueue > goes on after a worker throws, and starts nothing once cancelled |
+| a copy is shown as "same as …, stored once" | 2：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a f；uploadFiles (a folder, a few files) > shows a copy as "same as …, stored once",  |
+| a type the library does not take is skipped | 2：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a f；uploadFiles (a folder, a few files) > skips what is not a type the library takes |
+| a file over 50 MiB is not sent | 1：uploadFiles (a folder, a few files) > skips what is not a type the library takes |
+| the path of a file is cleaned: no climbing, no empty segments | 1：uploadFiles (a folder, a few files) > cleans a hostile path: no climbing out, no |
+| the path of a file is cleaned: control and bidirectional characters | 1：uploadFiles (a folder, a few files) > cleans a hostile path: no climbing out, no |
+| a path is shown cleaned | 1：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a f |
+| metadata: a date must exist | 1：the metadata form > refuses a date that is not one, a review before the start, a |
+| metadata: review not before the start | 2：KnowledgeUpload > sends the metadata the form holds, and does not upload anythin；the metadata form > refuses a date that is not one, a review before the start, a |
+| metadata: business objects are type:id | 1：the metadata form > refuses business objects that are not type:id, too many of t |
+| metadata: at most 32 business objects | 1：the metadata form > refuses business objects that are not type:id, too many of t |
+| metadata: a business object is said once | 1：the metadata form > refuses business objects that are not type:id, too many of t |
+| metadata: the type and the owner are plain text | 1：the metadata form > refuses business objects that are not type:id, too many of t |
+| import polling stops when the job is done or failed | 3：KnowledgeUpload > sends a zip to the import job and lists its entries until the ；pollImport (a zip) > asks until the job is done and hands every state to the scr |
+| import polling gives up after the most polls | 1：pollImport (a zip) > stops at failed, gives up after the most polls it was allow |
+| import polling tells a request that keeps failing | 1：pollImport (a zip) > keeps asking through a failed request or two, then tells th |
+| import polling stops when cancelled | 1：pollImport (a zip) > stops at failed, gives up after the most polls it was allow |
+| a Markdown or text file is its own text | 1：uploadFiles (a folder, a few files) > writes a Markdown or text file with its ow |
+| a text file over 900 KiB is told | 1：uploadFiles (a folder, a few files) > writes a Markdown or text file with its ow |
+| a path is shown cleaned | 1：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a f |
+| the managers' filter: only mine (owner=me) | 1：KnowledgeAdmin > works on the base the manager picks: documents filtered by type |
+| the managers' page keeps this base's documents | 1：KnowledgeAdmin > filters what it is given as well as asking for it, and shows on |
+| the managers' page applies the state filter itself | 1：KnowledgeAdmin > filters what it is given as well as asking for it, and shows on |
+| a zip into the member's own base names it "me" | 1：KnowledgeUpload > sends a zip to the import job and lists its entries until the  |
+| a uri is visible ASCII: segments are percent-encoded | 2：uploadFiles (a folder, a few files) > creates the waiting version with the path ；uploadFiles (a folder, a few files) > writes a uri that is visible ASCII, as idp |
+| a uri is shown decoded and cleaned | 1：uploadFiles (a folder, a few files) > writes a uri that is visible ASCII, as idp |
+| the folder picker is a directory picker | 1：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a f |
+| a form with errors uploads nothing | 1：KnowledgeUpload > sends the metadata the form holds, and does not upload anythin |
+| the zip entry takes a zip only | 1：KnowledgeUpload > says what a refused zip is, and a file that is not a zip is no |
+| a path inside a zip is shown cleaned | 1：KnowledgeUpload > sends a zip to the import job and lists its entries until the  |
+| a copy in a zip is shown as "same as …" | 1：KnowledgeUpload > sends a zip to the import job and lists its entries until the  |
+| the zip entry sends the metadata and prefix | 1：KnowledgeUpload > sends a zip to the import job and lists its entries until the  |
+| the text of a place is text (rendered as markup) | 2：KnowledgeDocument > reads the place that is clicked and renders it as text, neve；the knowledge pages' code > does not make markup out of a string, run one as cod |
+| the text of a place loses control and bidirectional characters | 1：KnowledgeDocument > reads the place that is clicked and renders it as text, neve |
+| an outline label is cleaned | 1：KnowledgeDocument > reads the place that is clicked and renders it as text, neve |
+| an alias is cleaned | 2：KnowledgeDocument > reads the place that is clicked and renders it as text, neve；KnowledgeDocument > shows the document, its outline and aliases as plain text, h |
+| a citation's place opens the outline entry with that label | 1：KnowledgeDocument > opens at the place a citation named when the outline has it, |
+| the report starts with the open place | 1：KnowledgeDocument > reports a mistake, with the place that is open when there is |
+| a report needs a text | 1：KnowledgeDocument > reports a mistake, with the place that is open when there is |
+| a report without a place is about the whole document | 1：KnowledgeDocument > reports a mistake, with the place that is open when there is |
+| the original is downloaded through the workspace route as a file | 1：KnowledgeDocument > downloads the original through the workspace route |
+| a report's text is cleaned | 1：ReportList > shows a report as text only, opens its document at its place, and r |
+| "resolve" only where the member may | 1：ReportList > offers no resolve to a reader who cannot resolve |
+| a report opens its document at its place | 2：ReportList > shows a report as text only, opens its document at its place, and r；the inbox > has a "知识库报错" section fed live from idp-cmi for the member, and keep |
+| the reports are read again after a resolve | 1：the inbox > has a "知识库报错" section fed live from idp-cmi for the member, and keep |
+| the inbox section only with a knowledge base | 2：the inbox > has no such section when the workspace has no knowledge base, and sa；the shell > offers neither when the workspace has no knowledge base configured,  |
+| the inbox section asks for the member's own reports | 1：the inbox > has a "知识库报错" section fed live from idp-cmi for the member, and keep |
+| a run item's knowledge sources get the actions | 1：the inbox > passes the citation actions to a run item's sources |
+| the citation actions need a document id that is one | 1：knowledge sources in the citation list > has the actions only for a document id  |
+| "open" carries the place | 3：knowledge sources in the citation list > gives each knowledge source "打开" at its；knowledge sources in the citation list > shows a place that is hostile as plain  |
+| a report from a citation needs a text | 1：knowledge sources in the citation list > gives each knowledge source "打开" at its |
+| a report from a citation starts with its place | 1：knowledge sources in the citation list > gives each knowledge source "打开" at its |
+| a citation's place is cleaned | 2：RunSources > treats every string of a knowledge source as hostile text；knowledge sources in the citation list > shows a place that is hostile as plain  |
+| the managers' page is offered to managers only | 1：the shell > offers "我的知识库" to a member and "知识库管理" only to a manager of some bas |
+| nothing is asked of idp-cmi without a knowledge base | 1：the shell > offers neither when the workspace has no knowledge base configured,  |
+| "我的知识库" only with a knowledge base | 1：the shell > offers neither when the workspace has no knowledge base configured,  |
+| "my knowledge base" shows the member's own base only | 1：MyKnowledge > lists the member's own base with status, conversion progress and m |
+| "my knowledge base" asks for the member's own base | 1：MyKnowledge > lists the member's own base with status, conversion progress and m |
+| "重新处理" for failed and no_text only | 1：MyKnowledge > offers "重新处理" for failed and no_text conversions only |
+| a uri in the list is cleaned | 1：MyKnowledge > lists the member's own base with status, conversion progress and m |
+| a title in the list is cleaned | 1：MyKnowledge > lists the member's own base with status, conversion progress and m |
+| revoke asks first | 1：MyKnowledge > revokes only after the member says yes, and then asks again |
+| the managers' filter: review overdue | 1：KnowledgeAdmin > works on the base the manager picks: documents filtered by type |
+| the managers' page lists the open reports of its base | 1：KnowledgeAdmin > uploads into the picked base, and lists its open reports to res |
+
+**验证**：`make test`（Go，含 `-race`）；`apps/web`：`npm run typecheck`、`npm test`（vitest 195 个，比这一步之前多 56 个）、`vite build`。Go 的集成测试（要 PostgreSQL）没有跑：没有碰存储。没有跑真实浏览器（jsdom 里不能验证文件夹选择器、下载与样式）。
+
+**平台验收要在浏览器里查的**（经壳面对的转发，不绕过；Chromium 冒烟）：一个有 CMI 的工作区里，成员登录后导航有"我的知识库"，不管理任何库的成员**没有**"知识库管理"（管理者与 CMI 管理员有）；"我的知识库"：选一个文件夹（带子目录、含中文名与一个 `.DS_Store`），每个文件一条结果、同时最多 3 个在传（看网络面板）、内容相同的那个显示"与 … 相同，只入一份"、`.DS_Store` 标跳过；传一个 zip，条目逐个出现直到"导入完成"；一个损坏的 PDF 显示转换失败并有"重新处理"；撤回一个文档；文档页：大纲、点一处读出文字（文字里的 `<` 与 `&` 是字面的）、"下载原件"得到文件而不是在页面里打开（响应头在网络面板里是 `attachment`、`nosniff`、`sandbox`）、别名、"报错"；一次用到知识工具的运行：来源列表的知识来源有"打开"（到文档页那一处）与"报错"（位置已填），报了之后，**那份文档的负责人**的收件箱里有"知识库报错"并能标为已处理、报错人自己看不到处理按钮；不在该部门的成员取不到部门库文档的原件（`/v1/knowledge/documents/{id}/original` 是 404，页面显示"找不到对象"）；一个超过 50 MiB 的文件在页面上就被拒，直接 `curl` 一个声明了 51 MiB 的 PUT 得 413 且 CMI 的日志里没有这次请求；控制台没有 CSP 违规。
+
+**没有做的**
+- 文档页没有地址、刷新回收件箱；文档页没有搜索与文内查找（`context/find`）。
+- 管理页没有批量操作，没有"复核到期挡在包外"（约定明说不在这一期）。
+- 没有在真实浏览器里看样式；颜色用壳的主题变量。

@@ -162,6 +162,10 @@ describe('ReportList', () => {
   });
 
   it('offers no resolve to a reader who cannot resolve, and shows a resolved one as resolved', () => {
+    const open = render(<ReportList reports={[report]} canResolve={false} onResolve={async () => {}} onOpen={() => {}} />);
+    expect(open.queryByText('标为已处理')).toBeNull(); // an open report, but the reader is not who may close it
+    expect(open.getByText('打开文档')).toBeTruthy();
+    open.unmount();
     render(<ReportList reports={[{ ...report, status: 'resolved', resolvedBy: 'dan', note: '好了' }]} canResolve={false} onResolve={async () => {}} onOpen={() => {}} />);
     expect(screen.queryByText('标为已处理')).toBeNull();
     expect(screen.getByText(/已处理/)).toBeTruthy();
