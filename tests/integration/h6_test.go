@@ -1011,10 +1011,14 @@ func TestH6FailedIsTerminalAndANewRequestTakesOver(t *testing.T) {
 	if id2 == id || out["status"] != "awaiting_approval" {
 		t.Fatalf("%v", out)
 	}
-	if n := h.count(`SELECT count(*) FROM erasures WHERE id = $1::uuid AND subject_sealed IS NULL AND status = 'failed'`, id); n != 1 {
-		t.Fatalf("the dead erasure keeps the sealed subject")
+	// the old erasure is not given up by a request nobody approves
+	if n := h.count(`SELECT count(*) FROM erasures WHERE id = $1::uuid AND subject_sealed IS NOT NULL AND status = 'failed'`, id); n != 1 {
+		t.Fatalf("the dead erasure lost its sealed subject before the new one was approved")
 	}
 	h.must(200, "POST", "/api/v1/erasures/"+id2+"/approve", "era2", nil)
+	if n := h.count(`SELECT count(*) FROM erasures WHERE id = $1::uuid AND subject_sealed IS NULL AND status = 'failed'`, id); n != 1 {
+		t.Fatalf("the dead erasure keeps the sealed subject after the new one took over")
+	}
 	eventually(t, "the new erasure to verify", func() bool { return h.erasureStatus(id2)["status"] == "verified" })
 	if st := h.erasureStatus(id)["status"]; st != "failed" {
 		t.Fatalf("the old erasure is %v", st)
@@ -1093,4 +1097,31 @@ func TestH6ReservedSubjectsAreRefused(t *testing.T) {
 		t.Fatalf("%d erasures", n)
 	}
 	h.must(201, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": strings.Repeat("s", 512), "reason": "r"}, "Idempotency-Key", "key-reserved-long2")
+}
+
+// The guard is about the Workspace's own roles: a token that holds ws-eraser and only roles the Workspace grants nothing to (the default
+// realm roles of an identity provider) is an eraser's token; one that also holds a role the Workspace knows is not. The erasure paths are
+// exactly /api/v1/erasures and what is under /api/v1/erasures/.
+func TestH6EraserGuardIgnoresRolesTheWorkspaceDoesNotKnow(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.openEraser()
+	tok, err := identityToken("era1", h.tenantA, "ws-eraser", "offline_access", "default-roles-idp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tokens["era-kc"] = tok
+	for _, p := range []string{"/v1/me", "/v1/workspaces", "/api/v1/audit", "/api/v1/erasuresX", "/api/v1/erasures-x/1"} {
+		if st, out := h.call("GET", p, "era-kc", nil); st != 403 {
+			t.Errorf("GET %s with ws-eraser and default realm roles: %d %v", p, st, out)
+		}
+	}
+	h.must(200, "GET", "/api/v1/erasures", "era-kc", nil)
+	if st, _ := h.call("GET", "/api/v1/erasures/"+postgres.NewUUID(), "era-kc", nil); st != 404 {
+		t.Errorf("an erasure path with the extra roles: %d", st)
+	}
+	// and a token that is also a member is not an eraser-only token
+	both, _ := identityToken("bob", h.tenantA, "ws-eraser", "ws-member")
+	h.tokens["bob-eraser"] = both
+	h.must(200, "GET", "/v1/me", "bob-eraser", nil)
 }

@@ -963,3 +963,13 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D37-27 | **不能作为擦除主体的名字回 422**：空（或只有空白）、`(none)`、以 `erased-` 或 `deleted-` 开头（那是删除与擦除自己写在名字位置上的标记）、含控制字符、超过 512 个字符（以前是 256 个字节） | 防止误擦标记或占位符 |
 
 **红与拿掉实验**：先写测试、先看红。红的：`TestH6FailedIsTerminalAndANewRequestTakesOver`（重试中的擦除是 `failed`；终态失败后新请求回的是死的旧擦除）、`TestH6EraserOnlyTokenIsRefusedOnEveryOtherRoute`（`GET /v1/me` 回 200）、`TestH6ReservedSubjectsAreRefused`（`(none)`、`erased-…`、`deleted-…`、三种控制字符的名字都被收下并建了擦除）。`TestH6OneFailingErasureDoesNotBlockAnotherTenant` 写出来就是绿的（行为本来就对），是守卫。拿掉实验：U1 失败的擦除仍占着主体；U2 重试中也叫 `failed`；U3 新擦除不清旧的封存主体；U4 去掉擦除员令牌的统一拒绝；U5 保留名被收下；U6 控制字符被收下；U7 没有长度限制——全部被抓住。U8 工作线程在第一个出错的擦除后就停：**没有被抓住**，因为那只让同一轮里排在后面的租户晚一轮（40 毫秒）才被处理，行为上分不出来，守卫测试仍保留。
+
+### 擦除员令牌的判定、接管的时机、主体名的规则（接 D37-25 到 D37-27；2026-12-02 决策人委托维护方决定）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D37-28 | **擦除员令牌的判定看 Workspace 认识的角色**：令牌持有 `ws-eraser`，而且没有 Workspace 授予过权限的别的角色（`ws-admin`、`ws-member`、`ws-producer`），就只能走擦除路由；身份系统默认塞进令牌的角色（`offline_access`、`default-roles-…`）Workspace 不认识，不算。以前要求**全部**角色都是 `ws-eraser`，真实令牌带着默认角色时守卫就不生效。擦除路径是精确的 `/api/v1/erasures`，或 `/api/v1/erasures/` 之下；`/api/v1/erasuresX` 不是 | 评审 |
+| D37-29 | **接管在批准时，不在请求时**：新擦除被**批准**时，才把同一主体的、终态失败的旧擦除里封存的主体清掉（D37-25 写的是新建时）。请求了没人批准，运维不会丢掉旧的那条 | 评审 |
+| D37-30 | **主体名的规则（四个组件一样）**：422 当且仅当——去掉 Unicode 空白后为空；恰好是 `(none)` 或 `[erased]`；以 `erased-` 或 `deleted-` 开头（不分大小写）；不是有效的 UTF-8；含任何控制字符（C0、DEL、C1，`unicode.IsControl`）；超过 512 个字符。共用向量写在 `adapters/store/postgres/subject_test.go`：拒绝 `""`、`"  "`、`(none)`、`[erased]`、`erased-1`、`Erased-1`、`DELETED-x`、`a\x00b`、`a\nb`、`a\u0085b`、`a\x7fb`、`\xff`、513 个 `é`；接受 512 个 `é`、`erased`、`alice-erased-1`、`ops`、UUID | 评审 |
+
+**红与拿掉实验**：先写测试看红：`TestH6EraserGuardIgnoresRolesTheWorkspaceDoesNotKnow`（带 `offline_access`、`default-roles-idp` 的擦除员令牌 `GET /v1/me` 回 200；`/api/v1/erasuresX` 过了守卫）；`TestH6FailedIsTerminalAndANewRequestTakesOver` 改成"请求后旧的封存仍在、批准后才清"（请求时就被清了）；`TestValidSubjectVectors`（`[erased]`、`Erased-1`、`DELETED-x`、`\xff` 被收下）。拿掉实验 V1 到 V9：V1 守卫要求全部角色都是 `ws-eraser`；V2 守卫对任何有 `ws-eraser` 的令牌生效（成员兼擦除员也被拦）；V3 路径是裸前缀；V4 请求时接管；V5 不接管；V6 收 `[erased]`；V7 前缀区分大小写；V8 收无效 UTF-8；V9 收 C1 控制字符——全部被抓住。

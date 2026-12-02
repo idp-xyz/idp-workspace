@@ -108,7 +108,7 @@ func (a *API) authenticate(next http.Handler) http.Handler {
 		}
 		// H6: a token that holds only ws-eraser reaches the erasure routes and nothing else, whatever a route checks (a route added without a
 		// role check fails closed)
-		if len(p.Roles) > 0 && onlyRole(p, authorization.RoleEraser) && !strings.HasPrefix(r.URL.Path, "/api/v1/erasures") {
+		if eraserOnly(p) && r.URL.Path != "/api/v1/erasures" && !strings.HasPrefix(r.URL.Path, "/api/v1/erasures/") {
 			transport.WriteProblem(w, transport.Fail(http.StatusForbidden, "FORBIDDEN", "this credential is for erasures only"))
 			return
 		}
@@ -688,11 +688,8 @@ func (m *routeMux) HandleFunc(pattern string, f func(http.ResponseWriter, *http.
 // Routes are the patterns of the authenticated API and the shell, as Handler registered them (call it after Handler).
 func (a *API) Routes() []string { return append([]string(nil), a.routes...) }
 
-func onlyRole(p authorization.Principal, role string) bool {
-	for _, r := range p.Roles {
-		if r != role {
-			return false
-		}
-	}
-	return true
+// eraserOnly: the token holds ws-eraser and no other role the workspace grants anything to. Roles it does not know (an identity provider's
+// default realm roles) do not count.
+func eraserOnly(p authorization.Principal) bool {
+	return p.Has(authorization.RoleEraser) && !p.Has(authorization.RoleAdmin) && !p.Has(authorization.RoleMember) && !p.Has(authorization.RoleProducer)
 }

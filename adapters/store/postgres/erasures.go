@@ -70,15 +70,22 @@ func (e *Eraser) needKeys() error {
 
 func sha256Hex(s string) string { return hexSHA([]byte(s)) }
 
-// ValidSubject refuses what cannot be the subject of an erasure: nothing, the placeholder "(none)", the markers a deletion or an erasure
-// writes in a name's place (erased-, deleted-), control characters, and more than 512 characters.
+// ValidSubject refuses what cannot be the subject of an erasure (the same rule in all four components): nothing after trimming Unicode
+// whitespace; exactly "(none)" or "[erased]"; a prefix erased- or deleted- in any case (the markers a deletion or an erasure writes in a
+// name's place); invalid UTF-8; any control character (C0, DEL, C1); more than 512 characters.
 func ValidSubject(subject string) error {
 	switch {
 	case strings.TrimSpace(subject) == "":
 		return errors.New("subject is required")
+	case !utf8.ValidString(subject):
+		return errors.New("subject is not valid UTF-8")
 	case utf8.RuneCountInString(subject) > 512:
 		return errors.New("subject is at most 512 characters")
-	case subject == "(none)", strings.HasPrefix(subject, "erased-"), strings.HasPrefix(subject, "deleted-"):
+	case subject == "(none)", subject == "[erased]":
+		return errors.New("subject is a reserved name")
+	}
+	lower := strings.ToLower(subject)
+	if strings.HasPrefix(lower, "erased-") || strings.HasPrefix(lower, "deleted-") {
 		return errors.New("subject is a reserved name")
 	}
 	for _, r := range subject {
@@ -150,10 +157,6 @@ func (e *Eraser) RequestErasure(ctx context.Context, tenant, subject, reason, by
 			return fail("CONFLICT", "the request collided with another; repeat it")
 		}
 		created = true
-		// a terminally failed erasure of this subject is taken over by this one, which runs every domain again with its own sealed subject
-		if _, err := tx.Exec(ctx, `UPDATE erasures SET subject_sealed = NULL, updated_at = now() WHERE subject_hmac = $1 AND status = 'failed' AND id <> $2`, subjH, id); err != nil {
-			return err
-		}
 		// the record of the request names no subject and no reason
 		if err := Audit(ctx, tx, tenant, by, "erasure.request", id, map[string]any{"reasonSha256": sha256Hex(reason)}); err != nil {
 			return err
@@ -206,6 +209,10 @@ func (e *Eraser) ApproveErasure(ctx context.Context, tenant, id, by string) (*wo
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE erasures SET status = 'pending', approved_by = $2, approved_at = now(), not_before = now(), updated_at = now() WHERE id = $1`, id, by); err != nil {
+			return err
+		}
+		// a terminally failed erasure of this subject is taken over now, not when the request was made: a request nobody approves loses the operator nothing
+		if _, err := tx.Exec(ctx, `UPDATE erasures SET subject_sealed = NULL, updated_at = now() WHERE status = 'failed' AND id <> $1 AND subject_hmac = (SELECT subject_hmac FROM erasures WHERE id = $1)`, id); err != nil {
 			return err
 		}
 		if err := Audit(ctx, tx, tenant, by, "erasure.approve", id, map[string]any{"requestedBy": requester}); err != nil {
