@@ -499,3 +499,15 @@ D23 的票据在 60 分钟内可以反复出示：读票据每次都交出文件
 - **对话页不显示来源**，也没有在对话里随来源事件实时更新：这一步只在事项里；对话层怎么放 `RunSources` 待决定。
 - **没有跑真实浏览器冒烟**：检查在 jsdom 里做。
 - **`unlistedCitations` 不尝试指出它指向哪个来源**：HOST 只说"线程里给过"，Workspace 没有别的运行的来源列表可查。
+
+## 27. D33：界面的统一策略（2026-12-01 决策人裁定）
+
+依据：平台路线图"Workspace 的统一界面策略"一行（"我出方案，你定"）；2026-12-01 的可行性实测（临时工程，React 19.3、Vite 7.3，与本仓库同版本；壳的 CSP 原样，真实无头 Chromium 下验证）。
+
+| # | 决定 | 理由（实测） |
+|---|---|---|
+| D33-1 | **对话层继续手写**（`apps/web/src/Conversations.tsx`、`agent/events.ts`、`agent/markdown.tsx`），不引入 assistant-ui | assistant-ui（MIT，0.x、约每周一版）只替换线程与输入框的外壳；确认卡、连接提示、附件、来源、上下文与用量块、决定之后接着跟运行，仍然都是我们自己的逻辑。代价是 gzip 后多 150 kB（壳现在一共 98 kB）、生产依赖 92 个（加 Markdown 共 176 个）；它的 AG-UI 适配器要自己驱动一个 `HttpAgent`，与我们"先建运行、再跟事件、停在决定上再接着跟"的转发对不上；表格要额外的插件；不配置时 Markdown 会渲染远程图片。CSP 上它没有问题（无 eval、无内联脚本、无外部请求） |
+| D33-2 | **EII 的 A2UI 界面用官方渲染器 `@a2ui/react`**（Google 维护，Apache-2.0），只认 EII 的固定目录，严格校验，按需加载 | 实测：用 EII 生成的目录（`catalog/a2ui-catalog.v1.json`）建 `Catalog`、`STRICT_VALIDATION`、只允许四种消息，未知组件（`Iframe`）报 `VALIDATION_FAILED`、未知目录报 `CATALOG_NOT_FOUND`，都不渲染；运行时不取任何远程资源；无头 Chromium 下零 CSP 违规。gzip 后多 85 kB，作为单独的块只在出现界面时加载，不加大基础壳。版本钉在发布满两周的一版（0.x，变化频繁；EII 的试验代码钉 0.16.1）；基础目录的 Markdown 与 DOMPurify 路径不用，用到时另审 |
+| D33-3 | **第三方 MCP Apps 与第三方应用放在我们自己的沙箱 iframe（AppFrame）** | 隔离由我们控制；不用 assistant-ui 自带的那套 |
+| D33-4 | **引用列表是共用组件**（D32 的 `RunSources`），对话页与知识页都用它；回答里的 `[n]` 由我们自己的 Markdown 渲染成指向列表的标记 | 手写的 Markdown 不产生 HTML、没有依赖树，能直接做 |
+| D33-5 | **什么时候再评估 assistant-ui**：对话需要分支、改写历史消息、语音等更重的交互时，或者它到 1.0 时 | 现在的收益不抵依赖与变动的代价 |
