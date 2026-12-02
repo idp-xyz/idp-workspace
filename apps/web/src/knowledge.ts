@@ -76,6 +76,10 @@ export function relativePathOf(f: File): string {
 
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const HAS_HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+/** the most a path may be, in bytes of UTF-8 (idp-cmi's limit for the path of a zip entry) */
+export const MAX_PATH_BYTES = 1024;
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const UTF8_LENGTH = (s: string) => new TextEncoder().encode(s).length;
 const REFUSED_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029\\]/u;
 
 /**
@@ -84,8 +88,12 @@ const REFUSED_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029\\]/u;
  * character in it (the names a reader cannot see for what they are). The path is judged in NFC, the form it is written in.
  */
 export function pathProblem(path: string): string | null {
+  // a half of a UTF-16 pair is checked on the string as it is, before anything encodes it: encoding would turn it into U+FFFD and the name would pass as another name
+  if (LONE_SURROGATE.test(path)) return '文件名里有不完整的 Unicode 字符（单独的代理项），知识库不收：请改了名字再传';
   const p = path.normalize('NFC');
   if (p === '') return '路径是空的';
+  if (UTF8_LENGTH(p) > MAX_PATH_BYTES) return `路径太长：转成 UTF-8 最多 ${MAX_PATH_BYTES} 个字节（现在 ${UTF8_LENGTH(p)} 个）`;
+  if (/^[A-Za-z]:/.test(p)) return '路径以盘符开头（例如 C:），知识库不收：请去掉盘符';
   const segments = p.split('/');
   if (segments.some((s) => s === '')) return '路径里有空的一段（开头或结尾的斜杠、连续的斜杠）';
   if (segments.some((s) => s === '.' || s === '..')) return '路径里有 . 或 ..，知识库不收';

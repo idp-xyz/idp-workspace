@@ -143,6 +143,17 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect(kbUri('ops', 'a b.pdf')).toBe('kb://ops/a%20b.pdf');
   });
 
+  it('says why in words of its own: a drive letter, a path that is too long, a character that is half of a pair', () => {
+    expect(pathProblem('C:/a.pdf')).toMatch(/盘符/);
+    expect(pathProblem('c:x')).toMatch(/盘符/);
+    expect(pathProblem('a'.repeat(1021) + '.pdf')).toMatch(/1024/);
+    expect(pathProblem('a\ud800b.pdf')).toMatch(/Unicode|不完整|代理/);
+    expect(pathProblem('a/C:/b.pdf')).toBeNull(); // a drive letter is a drive only at the start of a path
+    expect(pathProblem('运'.repeat(341) + 'a')).toBeNull(); // bytes, not characters: 1024 of them
+    expect(pathProblem('😀'.repeat(256))).toBeNull(); // a pair is four bytes and one character: exactly 1024
+    expect(pathProblem('😀'.repeat(257))).toMatch(/1024/);
+  });
+
   it('keeps what a trim or a strip would have changed: Q&A (v2).pdf is Q&A%20%28v2%29.pdf, the same as the zip entry of that name', () => {
     expect(kbUri(null, 'Q&A (v2).pdf')).toBe('kb://me/Q&A%20%28v2%29.pdf');
     expect(kbUri(null, ' padded .pdf')).toBe('kb://me/%20padded%20.pdf'); // no trimming: the uri is the name
