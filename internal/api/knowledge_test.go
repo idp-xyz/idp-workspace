@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -442,6 +443,7 @@ func TestKnowledgeTellsIdpCMIsRefusalsWithoutItsInternals(t *testing.T) {
 		{500, `{"error":{"code":"INTERNAL","message":"pq: relation knowledge_documents missing at /srv/cmi/store.go:88"}}`, 502, "TARGET_UNAVAILABLE", "failed (500)"},
 		{503, `<html>nginx at 10.1.2.3</html>`, 502, "TARGET_UNAVAILABLE", "failed (503)"},
 		{418, `not json`, 418, "HTTP_418", "refused"},
+		{400, `{"error":{"code":"<img src=x onerror=alert(1)>","message":"bad"}}`, 400, "HTTP_400", "bad"}, // a code that is not a code is not passed on
 	}
 	for _, c := range cases {
 		ds := hostDouble(t, func(w http.ResponseWriter, r *http.Request) {
@@ -587,5 +589,17 @@ func TestKnowledgeImportOverTheZipLimitIsRefusedBeforeIdpCMIHearsOfIt(t *testing
 	resp.Body.Close()
 	if code, msg := problemOf(t, raw); resp.StatusCode != 413 || code != "TOO_LARGE" || !strings.Contains(msg, "256 MiB") || f.count() != 0 {
 		t.Fatalf("%d %s, %d calls", resp.StatusCode, raw, f.count())
+	}
+}
+
+func TestKnowledgeDownloadNameCannotClimbOrReorder(t *testing.T) {
+	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
+	f.original = []byte("x")
+	f.originalH = map[string]string{"Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="../../etc/pa` + "\u202e" + `ss\\x.pdf"`}
+	srv := kbServer(t, f.downstream())
+	resp, _ := kbCall(t, srv, "GET", "/v1/knowledge/documents/d1/original", "bob-token", nil, nil)
+	_, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+	if err != nil || params["filename"] == "" || strings.ContainsAny(params["filename"], "/\\\u202e") {
+		t.Fatalf("%q %v: a downloaded file's name is not a path and has no bidirectional override", resp.Header.Get("Content-Disposition"), err)
 	}
 }

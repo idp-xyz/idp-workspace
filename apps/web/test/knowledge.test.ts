@@ -55,7 +55,7 @@ describe('uploadFiles (a folder, a few files)', () => {
     const meta = { entities: [{ type: 'customer', id: 'C1' }], docType: '制度', validFrom: '2026-12-01T00:00:00Z', owner: 'bob', reviewDue: '2027-06-01T00:00:00Z' };
     const res = await uploadFiles(s.api, [file('a.pdf', '运价/2026/a.pdf', 10, 'application/pdf'), file('b.docx', '运价/b.docx')], { base: null, meta }, (r) => updates.push(`${r.path}:${r.status}`));
     expect(res.map((r) => [r.path, r.status])).toEqual([['运价/2026/a.pdf', 'stored'], ['运价/b.docx', 'stored']]);
-    expect(s.created[0]).toMatchObject({ uri: 'kb://me/运价/2026/a.pdf', title: 'a.pdf', awaitsOriginal: true, entities: meta.entities, docType: '制度', validFrom: meta.validFrom, owner: 'bob', reviewDue: meta.reviewDue });
+    expect(s.created[0]).toMatchObject({ uri: 'kb://me/%E8%BF%90%E4%BB%B7/2026/a.pdf', title: 'a.pdf', awaitsOriginal: true, entities: meta.entities, docType: '制度', validFrom: meta.validFrom, owner: 'bob', reviewDue: meta.reviewDue });
     expect(s.raw.uploadOriginal).toHaveBeenCalledTimes(2);
     expect((s.raw.uploadOriginal.mock.calls[0] as unknown[])[2]).toBe('application/pdf');
     expect((s.raw.uploadOriginal.mock.calls[1] as unknown[])[2]).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document'); // from the extension when the browser says nothing
@@ -130,6 +130,14 @@ describe('uploadFiles (a folder, a few files)', () => {
     expect(kbUri('ops', 'dir\\sub\\a‮txt.pdf')).toBe('kb://ops/dir/sub/atxt.pdf');
     expect(kbUri(null, 'a\u0000b\n.pdf')).toBe('kb://me/ab.pdf');
     expect(kbUri(null, '..')).toBe('kb://me/');
+  });
+
+  it('writes a uri that is visible ASCII, as idp-cmi does for the entries of a zip: non-ASCII and spaces are percent-encoded per segment, and shown decoded', () => {
+    expect(kbUri(null, '运价/Q4 报价.pdf')).toBe('kb://me/%E8%BF%90%E4%BB%B7/Q4%20%E6%8A%A5%E4%BB%B7.pdf');
+    expect(kbUri('ops', 'a#b?c.pdf')).toBe('kb://ops/a%23b%3Fc.pdf'); // what would end a path in a uri is data here
+    expect(duplicateText({ documentId: 'd1', uri: 'kb://me/%E8%BF%90%E4%BB%B7/a.pdf' })).toBe('与 kb://me/运价/a.pdf 相同，只入一份');
+    expect(duplicateText({ documentId: 'd1', uri: 'kb://me/%E0%A4%A/a.pdf' })).toBe('与 kb://me/%E0%A4%A/a.pdf 相同，只入一份'); // not a valid encoding: shown as it is
+    expect(duplicateText({ documentId: 'd1', uri: 'kb://me/a%0A%E2%80%AEb.pdf' })).toBe('与 kb://me/ab.pdf 相同，只入一份'); // decoded control and bidirectional characters are not shown
   });
 
   it('does not create a document for a file whose path cleans to nothing', async () => {

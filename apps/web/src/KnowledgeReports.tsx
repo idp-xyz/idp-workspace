@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
+import { readableUri } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
 import type { KbReport } from './types.ts';
 
@@ -32,7 +33,7 @@ export function ReportList({ reports, canResolve, onResolve, onOpen }: ReportLis
           <li key={r.reportId} className={resolved ? 'closed' : ''}>
             <div className="item-head">
               <strong>{clip(plainTitle(r.title), 200) || '（无标题）'}</strong>
-              <span className="muted">{clip(plainTitle(r.uri), 300)}</span>
+              <span className="muted">{clip(readableUri(r.uri), 300)}</span>
               <span className={`state ${resolved ? 'done' : 'awaiting'}`}>{resolved ? '已处理' : '待处理'}</span>
             </div>
             {where && <div className="meta"><span>位置：{where}</span></div>}

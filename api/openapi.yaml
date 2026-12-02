@@ -30,6 +30,7 @@ components:
     MemberFile: {$ref: 'contracts/schema.json#/$defs/MemberFile'}
     Connection: {$ref: 'contracts/schema.json#/$defs/Connection'}
     ConnectionList: {$ref: 'contracts/schema.json#/$defs/ConnectionList'}
+    KnowledgeBaseList: {$ref: 'contracts/schema.json#/$defs/KnowledgeBaseList'}
     ConnectionAuthorization: {$ref: 'contracts/schema.json#/$defs/ConnectionAuthorization'}
     ConnectionResult: {$ref: 'contracts/schema.json#/$defs/ConnectionResult'}
     Problem: {$ref: 'contracts/schema.json#/$defs/Problem'}
@@ -100,6 +101,64 @@ paths:
     delete:
       summary: 'Delete one memory of the caller (D21). idp-cmi decides whether it is theirs: its 404 and 403 pass through (NOT_FOUND, FORBIDDEN); no retry. Audit memory.delete with the id. ws-member'
       responses: {'200': {description: '{revoked: 1}'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/bases:
+    get:
+      summary: 'The knowledge bases the caller manages (D35; contract 1.6.0 KnowledgeBaseList): what idp-cmi shows the caller, filtered to those they are a manager of (by subject or role) or, for a CMI administrator, all; personal and archived bases are not in it; display names are cleaned to plain text. Called with the caller''s own token. Every write is still decided by idp-cmi. 404 NOT_CONFIGURED without targets.cmi. ws-member'
+      responses: {'200': {description: the list, content: {application/json: {schema: {$ref: '#/components/schemas/KnowledgeBaseList'}}}}, '404': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/documents:
+    get:
+      summary: 'Documents (idp-cmi GET /v1/knowledge/documents, the caller''s own token; the answer passes through). Only knowledgeBase, status, docType, owner (me), reviewOverdue and limit are forwarded: another member is never named. ws-member'
+      parameters: [{name: knowledgeBase, in: query, schema: {type: string}}, {name: status, in: query, schema: {type: string}}, {name: docType, in: query, schema: {type: string}}, {name: owner, in: query, schema: {type: string, enum: [me]}}, {name: reviewOverdue, in: query, schema: {type: boolean}}, {name: limit, in: query, schema: {type: integer}}]
+      responses: {'200': {description: '{documents}'}, '404': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
+    post:
+      summary: 'Write a version (idp-cmi POST /v1/knowledge/documents); the page writes one that waits for its original (awaitsOriginal) or, for Markdown and text, one with its own text. JSON object, at most 1 MiB. The answer and its refusals (403, 409, 422, 429) pass through. ws-member'
+      responses: {'201': {description: the document}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/documents/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    get: {summary: 'A document''s metadata with its aliases and conversion state (idp-cmi). An id that is not an id is a 404 here, nothing is asked. ws-member', responses: {'200': {description: the document}, '404': {$ref: '#/components/responses/Error'}}}
+    delete:
+      summary: 'Revoke a document (reason is plain text, at most 500 characters; If-Match passes). idp-cmi decides. ws-member'
+      responses: {'200': {description: revoked}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/documents/{id}/original:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    put:
+      summary: 'Stream the original to idp-cmi with the caller''s own token (D35): the body is never held in memory; Content-Type is required (415 UNSUPPORTED_MEDIA); a body declared over 50 MiB is 413 TOO_LARGE before idp-cmi is asked, one that turns out larger is cut at 50 MiB (idp-cmi sees a body that did not finish) and answered 413. 200 {duplicateOf: {documentId, uri}} for a copy of a document already in the base. ws-member'
+      requestBody: {required: true, content: {'*/*': {schema: {type: string, format: binary}}}}
+      responses: {'200': {description: the document, or duplicateOf}, '413': {$ref: '#/components/responses/Error'}, '415': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '429': {$ref: '#/components/responses/Error'}}
+    get:
+      summary: 'Download the original, streamed. Always an attachment that no browser renders: the workspace sets Content-Disposition attachment (the file name cleaned), X-Content-Type-Options nosniff, Content-Security-Policy default-src ''none''; sandbox and Cache-Control private, no-store itself, and serves a media type that renders (html, svg, xml) as application/octet-stream. A document the caller cannot see is 404. ws-member'
+      responses: {'200': {description: file bytes, content: {'*/*': {schema: {type: string, format: binary}}}}, '404': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/documents/{id}/ingest:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    post: {summary: 'Convert the original again ("重新处理": a failed or no_text conversion); 202 with the document. ws-member', responses: {'202': {description: queued}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}}
+  /v1/knowledge/documents/{id}/outline:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    get: {summary: 'The places of the current version (locator, label, chunkCount; no text). 404 for a document the caller cannot see. ws-member', responses: {'200': {description: the outline}, '404': {$ref: '#/components/responses/Error'}}}
+  /v1/knowledge/documents/{id}/read:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    post:
+      summary: 'Read one place: body {locator?} (an object). The workspace asks idp-cmi /v1/context/read for exactly this document and place (purpose workspace.document-page, 6000 tokens); nothing else of the body (scope, sources) is passed. The answer is idp-cmi''s package; its excerpts are text. ws-member'
+      responses: {'200': {description: packageId, digest and package}, '404': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/documents/{id}/reports:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    post:
+      summary: 'Report a mistake in a document or a place of it: {where?, text}, exactly these two fields (400 otherwise); text 1 to 2000 and where at most 1000 characters (422). The report lives in idp-cmi only. 201 {reportId}. ws-member'
+      responses: {'201': {description: reported}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/reports:
+    get:
+      summary: 'Reports as idp-cmi shows them to the caller (owner of the document, manager of the base, administrator, the reporter); the inbox''s "知识库报错" asks assignedToMe=true&status=open each time it is shown; nothing is kept here. Only status, knowledgeBase and assignedToMe are forwarded. ws-member'
+      responses: {'200': {description: '{reports}'}, '502': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/reports/{id}/resolve:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    post: {summary: 'Mark a report resolved: {note} (at most 2000 characters). idp-cmi lets the owner, a manager and an administrator, and answers 403 to the rest. ws-member', responses: {'200': {description: the report}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}}
+  /v1/knowledge/imports:
+    post:
+      summary: 'Send a zip to idp-cmi''s import job (streamed, at most 256 MiB: 413 TOO_LARGE; Content-Type application/zip: 415). Only knowledgeBase (me = the caller''s own), pathPrefix, docType, validFrom, owner, reviewDue, entities (a JSON array of {type, id}) and sensitivity are forwarded. 202 {importId}. ws-member'
+      requestBody: {required: true, content: {application/zip: {schema: {type: string, format: binary}}}}
+      responses: {'202': {description: '{importId}'}, '413': {$ref: '#/components/responses/Error'}, '415': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}}
+  /v1/knowledge/imports/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
+    get: {summary: 'The import job: {status: running|done|failed, entries: [{path, uri, documentId?, duplicateOf?, error?}], counts}; only its starter and administrators see it (404 otherwise). ws-member', responses: {'200': {description: the job}, '404': {$ref: '#/components/responses/Error'}}}
   /v1/me/connections:
     get:
       summary: 'The connected services (D30; contract 1.4.0): the third-party MCP services idp-mcp-bridge offers, with the caller''s own state of each (not_required, not_connected, connected, reauthorization_required with a reason) and, for an operator, the reviewer account''s. Called at the bridge with the caller''s own token exchanged for the bridge''s audience; every field re-checked. Only with targets.connections: without it there is no such route (404) and /v1/me says connections:false. 502 CONNECTIONS_UNAVAILABLE. ws-member'

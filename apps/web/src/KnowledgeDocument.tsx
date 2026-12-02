@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
 import { ingestLabel, statusLabel } from './KnowledgeDocs.tsx';
+import { readableUri } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
 import type { KbDocument, KbOutlineEntry, KbPassage } from './types.ts';
 
@@ -101,13 +102,13 @@ export function KnowledgeDocument({ api, documentId, where, notify, onBack }: Kn
 
   if (error) return <div><p className="error" role="alert">{error}</p><button className="secondary" onClick={onBack}>返回</button></div>;
   if (!doc) return <p className="muted">加载中…</p>;
-  const aliases = (doc.aliases ?? []).map((a) => text(a, 300)).filter(Boolean);
+  const aliases = (doc.aliases ?? []).map((a) => clip(readableUri(a), 300)).filter(Boolean);
   return (
     <div className="kb-doc">
       <div className="actions"><button className="secondary" onClick={onBack}>返回</button></div>
       <h2>{text(doc.title, 300) || '（无标题）'}</h2>
       <div className="meta">
-        <span>{text(doc.uri, 300)}</span>
+        <span>{clip(readableUri(doc.uri), 300)}</span>
         {doc.version !== undefined && <span>版本 {doc.version}</span>}
         <span>{statusLabel(doc)}</span>
         {ingestLabel(doc) && <span>转换：{ingestLabel(doc)}</span>}

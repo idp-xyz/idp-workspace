@@ -76,11 +76,20 @@ export function cleanPath(path: string): string {
   return path.replace(HIDDEN, '').split(/[\\/]+/).map((s) => s.trim()).filter((s) => s !== '' && s !== '.' && s !== '..').join('/');
 }
 
-/** the uri of a document: kb://<base>/<path>; a member's own base is kb://me/ (idp-cmi names it) */
-export function kbUri(base: string | null, path: string): string { return `kb://${base ?? 'me'}/${cleanPath(path)}`; }
+/** the uri of a document: kb://<base>/<path>; a member's own base is kb://me/ (idp-cmi names it). A uri is visible ASCII (the agreement's CMI note): each segment of the path is percent-encoded, as idp-cmi does for the entries of a zip, so that a file has the same uri whichever way it came */
+export function kbUri(base: string | null, path: string): string {
+  return `kb://${base ?? 'me'}/${cleanPath(path).split('/').filter(Boolean).map(encodeURIComponent).join('/')}`;
+}
+
+/** a uri for a person to read: percent-encoding undone when it is a valid one (else as it is), control and bidirectional characters out */
+export function readableUri(uri: string): string {
+  let shown = uri;
+  try { shown = decodeURIComponent(uri); } catch { /* not a valid encoding: as it is */ }
+  return plainTitle(shown);
+}
 
 /** "same as …, stored once": a copy of a document that is already in the base */
-export function duplicateText(d: KbDuplicate): string { return `与 ${plainTitle(d.uri)} 相同，只入一份`; }
+export function duplicateText(d: KbDuplicate): string { return `与 ${readableUri(d.uri)} 相同，只入一份`; }
 
 // ---- the metadata form ----
 

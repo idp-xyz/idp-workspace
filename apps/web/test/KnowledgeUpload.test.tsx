@@ -35,15 +35,16 @@ describe('KnowledgeUpload', () => {
     const folder = screen.getByLabelText('选择文件夹') as HTMLInputElement;
     expect(folder.type).toBe('file');
     expect(folder.hasAttribute('webkitdirectory')).toBe(true);
-    pick('选择文件夹', [file('a.pdf', '运价/a.pdf'), file('copy.pdf', '运价/copy.pdf'), file('.DS_Store', '运价/.DS_Store')]);
+    pick('选择文件夹', [file('a.pdf', '运价/a.pdf'), file('copy.pdf', '运价/copy.pdf'), file('.DS_Store', '运价/.DS_Store'), file('x.pdf', '运价/\u202efdp.x.pdf')]);
     await waitFor(() => expect(screen.getByText('与 kb://me/运价/a.pdf 相同，只入一份')).toBeTruthy());
     const list = screen.getByRole('list', { name: '上传结果' });
     const rows = within(list).getAllByRole('listitem');
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
+    expect(list.textContent).not.toContain('\u202e'); // the path of a file is the member's disk's text: cleaned where it is shown
     expect(rows[0].textContent).toMatch(/运价\/a\.pdf/);
     expect(rows[0].textContent).toMatch(/已入库/);
     expect(rows[2].textContent).toMatch(/跳过/);
-    expect(f.raw.createKnowledgeDocument).toHaveBeenCalledTimes(2);
+    expect(f.raw.createKnowledgeDocument).toHaveBeenCalledTimes(3);
     expect(onDone).toHaveBeenCalled();
   });
 

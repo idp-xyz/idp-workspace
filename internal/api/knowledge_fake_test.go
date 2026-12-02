@@ -115,7 +115,9 @@ func (f *fakeCMI) serve(w http.ResponseWriter, r *http.Request) {
  {"name":"ops","displayName":"Ops handbook","source":"ops-handbook","scope":{"kind":"team","id":"ops"},"managers":{"subjects":["bob"],"roles":[]},"status":"active"},
  {"name":"hr","displayName":"HR","scope":{"kind":"organization","id":"hr"},"managers":{"subjects":["carol"],"roles":["hr-lead"]},"status":"active"},
  {"name":"all","displayName":"All staff‮","scope":{"kind":"tenant"},"managers":{"roles":["cmi-admin"]},"status":"active"},
- {"name":"readonly","displayName":"Read only","scope":{"kind":"tenant"},"managers":{},"status":"active"}]}`)
+ {"name":"readonly","displayName":"Read only","scope":{"kind":"tenant"},"managers":{},"status":"active"},
+ {"name":"personal-bob-1a2b3c","displayName":"Bob's own","scope":{"kind":"subject","id":"bob"},"managers":{"subjects":["bob"]},"status":"active"},
+ {"name":"old-handbook","displayName":"Old","scope":{"kind":"team","id":"ops"},"managers":{"subjects":["bob"],"roles":["cmi-admin"]},"status":"archived"}]}`)
 	case r.Method == "GET" && path == "/v1/knowledge/documents":
 		_, _ = io.WriteString(w, `{"documents":[{"documentId":"d1","title":"Rates","uri":"kb://me/rates.pdf","status":"active","version":1}]}`)
 	case r.Method == "POST" && path == "/v1/knowledge/documents":

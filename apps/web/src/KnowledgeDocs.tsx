@@ -1,3 +1,4 @@
+import { readableUri } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
 import type { KbDocument } from './types.ts';
 
@@ -44,7 +45,7 @@ export function DocTable({ docs, busy, onOpen, onRevoke, onReprocess }: DocTable
         {docs.map((d) => (
           <tr key={d.documentId} className={d.status === 'revoked' ? 'closed' : ''}>
             <td><button className="link" onClick={() => onOpen(d.documentId)}>{text(d.title, 200) || '（无标题）'}</button></td>
-            <td className="uri">{text(d.uri, 300)}</td>
+            <td className="uri">{clip(readableUri(d.uri), 300)}</td>
             <td>{d.version ?? ''}</td>
             <td>{statusLabel(d)}</td>
             <td><span>{ingestLabel(d)}</span></td>
