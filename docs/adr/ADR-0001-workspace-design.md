@@ -466,7 +466,7 @@ D23 的票据在 60 分钟内可以反复出示：读票据每次都交出文件
 | D32-5 | **同一个 `n` 出现在两个列表里：HOST 的错，不猜。** Workspace 两个列表都照存（存储层只要求每个列表内唯一升序），页面合并时那个编号只显示一条，标"编号冲突"，**不显示其中任何一个来源的标题与地址**，并写明不要依据它行事 | 到底是哪一个，Workspace 无从知道；挑一个展示就是替 HOST 猜，而且可能把成员引到错的来源 |
 | D32-6 | **展示：共用组件 `RunSources`（`apps/web/src/Sources.tsx`），属性是三个列表加无法核对的编号**：`sources`、`knowledgeSources`、`unverified`、`unlisted`。不依赖对话页，别处（以后的对话层、知识管理页）可以直接用。`mergeSources` 按 `n` 合并，引用过的在前，各组按 `n`。网页来源的显示不变，另加"网页"标记；知识来源显示标题、"位置："（`where`；为空时写"文档内位置未标明"）、"来源："（`source`），标"知识库"，**没有链接**——打开文档随知识管理页（KB5），文档 id 也不显示。标记是文字，不只靠颜色。结构：`<section aria-label="来源">` 里一个 `<ol>`，每项带 `data-kind`。每个字符串都是文本节点，经 `plainTitle` 去掉控制与双向字符，标题截到 300 字符、位置 1000、来源名 64（超长时以省略号结尾，一个来源填不满页面）；不用 HTML 或 Markdown | 编号与来源一一对应是这次升级的目的；位置是成员判断一条引用可不可信的主要线索 |
 | D32-6a | **两种提示，并排出现时加一行说明。** `unverifiedCitations`："回答引用了 [7]，它不在这次运行的来源里：请先核对，再据此行事。"（文字与 D29-5 相同，`role="note"`）；`unlistedCitations`（类 `notice mild`，虚线边框，较轻）："回答引用了 [5]：这个编号在这个对话里确实给过（例如上一次运行），但不在这次运行的来源列表里。不是编造的，请核对它指向的来源。"。两种都有时，其间一行说明：没有任何来源的是编造的，请核对的是给过但不在这次列表里 | 二者的处置不同：前者很可能是模型编的，后者多半是真的、只是这次的列表里没有；混成一种提示，成员要么对真来源起疑，要么对编造的放松 |
-| D32-7 | **落点**：事项（收件箱）里 `RunSources` 的位置不变，来源事件到来时事项更新，页面随事项的 SSE 更新。对话页（D22）不显示来源，这一步**不重构对话层**：对话层怎么放它另行决定 | 对话层的结构有待决定 |
+| D32-7 | **落点**：事项（收件箱）里 `RunSources` 的位置不变，来源事件到来时事项更新，页面随事项的 SSE 更新。对话页（D22）不显示来源，这一步**不重构对话层**：对话层怎么放它另行决定 | 对话层的结构有待决定（D34 已决定：对话页显示来源，并给回答里的 [n] 加标记） |
 
 **拿掉一个控制、看测试失败**（每一项在实现里拿掉一次，跑下列测试，失败后恢复；2026-12-01 逐项跑过）
 
@@ -511,3 +511,59 @@ D23 的票据在 60 分钟内可以反复出示：读票据每次都交出文件
 | D33-3 | **第三方 MCP Apps 与第三方应用放在我们自己的沙箱 iframe（AppFrame）** | 隔离由我们控制；不用 assistant-ui 自带的那套 |
 | D33-4 | **引用列表是共用组件**（D32 的 `RunSources`），对话页与知识页都用它；回答里的 `[n]` 由我们自己的 Markdown 渲染成指向列表的标记 | 手写的 Markdown 不产生 HTML、没有依赖树，能直接做 |
 | D33-5 | **什么时候再评估 assistant-ui**：对话需要分支、改写历史消息、语音等更重的交互时，或者它到 1.0 时 | 现在的收益不抵依赖与变动的代价 |
+
+## 28. D34：对话页显示来源，回答里的 [n] 成为指向来源的标记（2026-12-01 决策人委托维护方决定，兑现 D32-7 与 D33-4 留下的部分）
+
+起因：D32 做了共用的 `RunSources`，但只放在收件箱；对话页（成员实际读答案的地方）没有来源，回答里的 `[3]` 只是三个字符。**决策人委托维护方决定**，下面是维护方的决定。没有改 Go，没有新依赖，没有新接口。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D34-1 | **对话页在每个答案下面显示 `RunSources`，两条来路**：实时——`applyEvent` 读 `idp.host/run.sources`（运行结束时一次，在 `RUN_FINISHED` 之前），存在回合的 `evidence`；历史——重建线程时，每个回合用它那次运行的表示（`GET …/threads/{id}/runs` 本来就取，且按 idp-host D49/D75 带 `sources`、`knowledgeSources`、`unverifiedCitations`、`unlistedCitations`），经 `turnsFromMessages` → `turnOf` 放进 `evidence`。**没有新增请求**；Workspace 的转发是 JSON 直通，不用改。收件箱（`Inbox.tsx`）不动 | 实时与历史走同一个读入函数 `readEvidence`，两处看到的一样 |
+| D34-2 | **读入时再校验**（`readEvidence`）：来源须是对象，`n` 为 1 到 999999 的整数，网页来源要有字符串的 `title`、`url`，知识来源要有字符串的 `title`、`documentId`，其余可选字段非字符串则丢；每个列表至多 100 条，编号列表去重、升序、至多 100 个；四个列表都空则回合没有 `evidence`。事件与运行表示的内容都不被信任成组件可以直接用的形状（`safeLink` 对非字符串会抛错） | 一个坏的事件不能让对话页崩溃 |
+| D34-3 | **标记的文法与 idp-host D49 一致**：`[n]`、`[n, m]`（每个数一个标记，`[1][2]` 是两个）；数字无前导零、至多六位；**紧贴 ASCII 字母、数字、下划线的**（`array[3]`、`2024[3]`）只在这次运行的列表里确有这个号时才算，否则是普通文字；**紧贴 CJK 的**（`文档[3]`）照常算；`[n](…)`（Markdown 链接）与 `[文字][n]`（引用式链接）不算；行内代码与围栏代码里的不算（它们本来就是代码元素，不经过这条路）；`⟦n⟧`（HOST 对不可信文字里的方括号数字的改写）、`[1.5]`、`[3 apples]`、`[1-3]`、`[01]` 不是标记，保持文字。**不在任何列表、也不在两个提示列表里的数字：三位以内当"没有来源"的警告标记，超过三位数不算引用**（与 HOST 一致：年份 `[2026]` 不明确是引用） | 一个页面与 HOST 对"哪个 `[n]` 是引用"的看法不同，成员看到的就和核对结果对不上 |
+| D34-4 | **没有引用信息的运行不做标记**：`citeInfo` 在三个列表都空时返回 null，`Markdown` 不收到它，`[3]` 只是文字。这是 D49-8：没有对外工具、没有来源的运行，HOST 不检查，回答里的方括号数字不是引用 | 否则普通回答里的 `array[0]` 之类会被标成警告 |
+| D34-5 | **三种状态，样式与可访问名都不同，且不只靠颜色**：(a) 在这次运行的列表里：`<a href="#src-<运行>-<n>">`，类 `cite-listed`，普通样式，可访问名 `[n] 来源标题`（标题经 `plainTitle` 去掉控制与双向字符、折叠空白、截到 80 字符；标题为空时写"网页来源"或"知识库来源"）；(b) 在 `unlistedCitations`：`<span role="note">`，类 `cite-unlisted`，虚线框，"请核对"，**不是链接**；(c) 在 `unverifiedCitations` 或哪个列表都没有：`<span role="note">`，类 `cite-unverified`，实线框加底色，"没有任何来源：请先核对，不要据此行事"，**不是链接**——指向不存在的条目的链接就是假装它有出处。(d) 同一个 `n` 在两个列表里（D32-5 的冲突）：链到那条标了冲突的条目，类 `cite-conflict`，可访问名不含任何一个标题。每个标记带 `data-cite`（号）与 `data-status` | 与 D32-6a 同样的区分：编造的与"给过但不在这次列表里"的处置不同 |
+| D34-6 | **点标记：滚到条目并聚焦它，只用 React 的处理函数**：`onClick` 里 `preventDefault`（页面地址不变，壳不是哈希路由），`focusEntry(id)` 找到条目，列表折叠时先展开，`scrollIntoView({block:'nearest'})`，`focus()`。条目（`RunSources` 的 `anchor` 属性给了运行号时）是 `<li id tabIndex=-1>`；id 是 `src-<运行号，非 \w- 的字符换成 _>-<n>`，每个运行一套，一页上有多个回答也不会撞。没有内联 HTML、没有内联脚本，CSP `script-src 'self'` 不受影响。`href` 仍写着，让辅助技术把它当作"页内跳转"。`RunSources` 不给 `anchor` 时（收件箱）没有 id、没有焦点目标，行为同前 | |
+| D34-7 | **每个字符串仍只是文本，Markdown 渲染器仍不产生原始 HTML**：标记是 React 元素，号与可访问名都来自已校验的数字与 `plainTitle`；标题里的 `"><img onerror=…>` 只出现在 `aria-label` 的文字里 | |
+| D34-8 | **`plainTitle` 先去控制与格式字符、再折叠空白**（以前是反过来，被去掉的字符两旁的空白会连成两个空格）。顺手：对 Inbox 的显示只有"不再出现双空格"这一个变化 | 可访问名里不要双空格 |
+| D34-9 | **取舍**：`[1, 2]` 显示成 `[1][2]` 两个相邻标记（每个数各有各的目标与可访问名），复制出来的文字少一个逗号；成员在回答流式输出时看不到标记（来源事件在运行结束时才来，D49-9），结束后一次出现；失败、取消的运行没有 `run.sources` 事件，但历史里它们的表示若带来源就照样显示 | 标记的意义取决于核对的结果，核对在运行结束时做 |
+
+**拿掉一个控制、看测试失败**（每一项在实现里拿掉一次，跑 `vitest run`，记下失败的测试，恢复；2026-12-01 逐项自己跑过，全部由文件 `apps/web/test/citations.test.tsx`、`events.test.ts`、`Conversations.test.tsx` 抓住）
+
+| 控制 | 拿掉的东西 | 失败的测试数 / 抓住它的用例 |
+|---|---|---|
+| 紧贴字母数字的规则（D34-3） | `glued` 恒为假 | 3：`counts a number glued to CJK text, not one glued to an ASCII letter…`、`counts a glued number when the run's own lists hold…`、对话页的实时用例（`array[3]`） |
+| 三种状态分开（D34-5） | 请核对的标记用"没有来源"的状态 | 2：`an unlisted number is a "please check" mark…`、`the three kinds have different classes` |
+| 不假装链接（D34-5） | 所有标记都做成 `<a>` | 2：`an unlisted number…`、`an unverified number, and a number in no list at all…` |
+| 三位数以上的未知数不算（D34-3） | 一律算警告标记 | 1：`reads numbers up to 999999 and not beyond` |
+| `[n](…)` 不算 | 去掉对 `(` 的检查 | 1：`leaves what is not a plain number alone…` |
+| `[文字][n]` 不算 | 去掉 `followsNumericMark` 的检查 | 同上 |
+| 代码里的 `[n]` | 行内代码也过 `withMarks` | 1：`keeps [n] inside inline code and fenced code…` |
+| 没有引用信息不做标记（D34-4） | `citeInfo` 不返回 null | 1：`has no citation info for a run whose lists are empty…` |
+| 可访问名的清理（D34-5） | 标题不过 `plainTitle` | 2：`strips control and bidirectional characters…`、`says "web" or "knowledge base" when a source has no title` |
+| 可访问名截断 | 80 改成 100000 | 1：`strips control and bidirectional characters, collapses space, and cuts a long title` |
+| 无标题的说法 | 去掉"网页来源/知识库来源"的后备 | 1：`says "web" or "knowledge base"…` |
+| 冲突不点名（D34-5d） | 冲突的标记用其中一个来源的标题 | 1：`a number in both lists is a conflict…` |
+| 点击不改地址（D34-6） | 不 `preventDefault` | 1：`goes to the entry of the same run and number…` |
+| 折叠的列表先展开 | 不展开 | 1：`opens a collapsed list first…` |
+| 聚焦条目 | 不 `focus()` | 2：同上两个 |
+| 条目的锚点 | `<li>` 不带 id | 3：`goes to the entry…`、`opens a collapsed list first…`、对话页实时用例 |
+| 锚点按运行区分 | id 不含运行号 | 1：`goes to the entry of the same run and number…`（两个运行的 `[2]`） |
+| 锚点的安全字符 | 运行号原样进 id | 1：`makes an id safe whatever the run id says` |
+| 实时事件（D34-1） | `applyEvent` 不读 `run.sources` | 3：`puts the run's lists on the turn…`、`reads an event of the older shape…`、对话页实时用例 |
+| 读入时的校验（D34-2） | 不查来源的形状 | 1：`reads an event of the older shape … drops what is not a source` |
+| 编号范围 | 不查 1 到 999999 | 1：同上 |
+| 历史重建（D34-1） | `turnOf` 不读运行的列表 | 2：`give each turn the lists of its own run`、对话页的历史用例 |
+| 对话页显示列表 | 不渲染 `RunSources` | 2：对话页的实时与历史用例 |
+| 答案里的标记 | `Markdown` 不收到 `cites` | 1：对话页实时用例 |
+
+**写测试的顺序**：这一次测试先于实现，并且先在当前代码上跑出红来：当时新增的用例里 25 个失败（`citations.test.tsx` 20 个、`events.test.ts` 3 个、`Conversations.test.tsx` 的实时与历史 2 个），原因是 `citeInfo`、`entryId`、`evidence` 都还不存在。再加一个只有名字、没有行为的空桩（`citeInfo` 返回 null，`Markdown` 不变）重跑，剩 22 个失败；**那些仍然通过的是反例**：`⟦n⟧` 保持文字、代码里的 `[n]` 保持文字、`[1.5]` 等不是标记、没有引用信息就没有标记，加上"一个运行没有来源就没有列表"——它们在没有实现时本来成立，意义是实现之后不能变红，上表的"代码里的 `[n]`"、"`(`"、"引用式链接"、"没有引用信息"各行证明它们确实会抓住回归。"没有引用信息"一行是红绿之后发现该行没有用例才补的（`has no citation info for a run whose lists are empty…`），补完后 138 个全绿。
+
+**验证**：`make test`；`apps/web`：`npm run typecheck`、`npm test`（vitest 138 个）、`vite build`。没有跑真实浏览器（jsdom 里不能验证滚动与焦点环的视觉，只验证了焦点落在哪个元素、`scrollIntoView` 被调用）。
+
+**平台验收要在浏览器里查的**（经浏览器面对的转发，不绕过它）：一次同时用知识工具与网页工具的运行，回答里的 `[n]` 是标记，点一个：页面滚到对应条目、该条目有焦点环、地址栏不变；刷新页面、重新打开这个对话，来源与标记仍在；追问一次，第二个回答里引用上一次运行给过的号显示为"请核对"（虚线），编一个号显示为警告（实线），都不是链接；回答里的 `array[3]` 与代码块里的 `[1]` 不是标记；用屏幕阅读器或可访问性树看标记的名字是来源标题。
+
+**没有做的**
+- **回答流式输出时没有标记**（见 D34-9）：要等 HOST 在运行中发增量来源事件（D49-9 说过需要时可以加），契约不受影响。
+- **知识来源的条目仍没有链接**（D32 的 KB5）。
+- **没有在真实浏览器里看样式**；颜色用壳的主题变量（`--accent`、`--warn`、`--bad`），深浅两套主题都有定义。
