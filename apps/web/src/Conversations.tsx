@@ -5,6 +5,8 @@ import { connectionPath } from './connections.ts';
 import { friendly, runFailure } from './errors.ts';
 import { launchable } from './Launcher.tsx';
 import { Markdown } from './agent/markdown.tsx';
+import { RunSources, citeInfo } from './Sources.tsx';
+import type { CiteInfo } from './Sources.tsx';
 import { applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, turnsFromMessages, withRunFiles } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, InstalledApp, MemberFile, Workspace } from './types.ts';
@@ -445,10 +447,12 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
 
 function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onDownload?(ref: string, name: string): void }) {
   const pending = pendingConfirmations(turn);
+  const ev = turn.evidence;
+  const cites = useMemo(() => (ev ? citeInfo(turn.runId, ev) : null), [ev, turn.runId]);
   return (
     <div className={`turn assistant status-${turn.status}`}>
       <div className="answer">
-        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={turn.status === 'running' && i === turn.blocks.length - 1} onDecide={onDecide} onDownload={onDownload} />)}
+        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={turn.status === 'running' && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} />)}
         {turn.status === 'queued' && <p className="muted thinking">正在排队…</p>}
         {turn.status === 'running' && turn.blocks.length === 0 && <p className="muted thinking">思考中…</p>}
         {turn.status === 'awaiting' && pending.length === 0 && <p className="muted">智能体在等待一个工作台里无法给出的输入。</p>}
@@ -458,6 +462,7 @@ function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload }: { turn
             <button type="button" className="secondary" onClick={onRetry}>重试</button>
           </div>
         )}
+        {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} anchor={turn.runId} />}
         <RunFooter turn={turn} onCancel={onCancel} />
       </div>
     </div>
@@ -483,10 +488,10 @@ function RunFooter({ turn, onCancel }: { turn: AssistantTurn; onCancel(): void }
   );
 }
 
-function BlockView({ block, streaming, onDecide, onDownload }: { block: Block; streaming: boolean; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onDownload?(ref: string, name: string): void }) {
+function BlockView({ block, streaming, cites, onDecide, onDownload }: { block: Block; streaming: boolean; cites: CiteInfo | null; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onDownload?(ref: string, name: string): void }) {
   switch (block.kind) {
     case 'text':
-      return <div className={`text ${!block.done && streaming ? 'streaming' : ''}`}><Markdown text={block.text} /></div>;
+      return <div className={`text ${!block.done && streaming ? 'streaming' : ''}`}><Markdown text={block.text} cites={cites} /></div>;
     case 'tool':
       return <ToolCard call={block.call} onDecide={onDecide} />;
     case 'context':

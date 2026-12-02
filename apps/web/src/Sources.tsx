@@ -13,7 +13,7 @@ const EXPLICIT_HOST = /^https?:\/\/[^/\\?#]/i;
 
 /** a title as plain text: no control or format (bidi) characters, whitespace collapsed */
 export function plainTitle(title: string): string {
-  return title.replace(/\s+/g, ' ').replace(HIDDEN, '').trim();
+  return title.replace(HIDDEN, '').replace(/\s+/g, ' ').trim();
 }
 
 /** the address when it may be followed (http or https, a host, no user information), else null */
@@ -75,13 +75,15 @@ export interface RunSourcesProps {
   unverified?: number[];
   /** numbers that are valid in the thread but are not in this run's lists (an earlier run's, say): to check, not invented */
   unlisted?: number[];
+  /** the run's id: each entry gets an anchor (id and focus target) that the answer's citation marks point to (D34); without it the list has no anchors */
+  anchor?: string;
 }
 
 /**
  * The citations of a run's answer: one list of knowledge and web sources by the thread's number, and two notices
  * for numbers the lists do not explain. No dependency on the conversation layer; every string is untrusted text.
  */
-export function RunSources({ sources, knowledgeSources, unverified, unlisted }: RunSourcesProps) {
+export function RunSources({ sources, knowledgeSources, unverified, unlisted, anchor }: RunSourcesProps) {
   const bad = cleanNums(unverified);
   const check = cleanNums(unlisted);
   const { entries } = mergeSources(sources, knowledgeSources);
@@ -106,7 +108,7 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted }: 
           <summary>来源（{entries.length}）</summary>
           <ol>
             {entries.map((e) => (
-              <li key={e.n} data-kind={e.kind} className={e.kind === 'conflict' ? 'conflict' : e.cited ? 'cited' : 'uncited'}>
+              <li key={e.n} id={anchor ? entryId(anchor, e.n) : undefined} tabIndex={anchor ? -1 : undefined} data-kind={e.kind} className={e.kind === 'conflict' ? 'conflict' : e.cited ? 'cited' : 'uncited'}>
                 {e.kind === 'web' && <WebSource s={e.web} />}
                 {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} />}
                 {e.kind === 'conflict' && (
@@ -165,4 +167,49 @@ function KnowledgeEntry({ k }: { k: KnowledgeSource }) {
       </div>
     </>
   );
+}
+
+// ---- the marks in the answer (D34) ----
+
+/** the id of a run's entry for number n: the run id as the host wrote it, made safe for an id and for a fragment */
+export function entryId(runId: string, n: number): string {
+  return `src-${runId.replace(/[^\w-]/g, '_')}-${n}`;
+}
+
+/** what the marks of one run's answer need: its entries by number and the two lists of numbers the lists do not explain */
+export interface CiteInfo { runId: string; byN: Map<number, Entry>; unverified: Set<number>; unlisted: Set<number> }
+
+/** null when the run has nothing to say about citations: then a [n] in its answer is not a citation (the host did no check) */
+export function citeInfo(runId: string, p: RunSourcesProps): CiteInfo | null {
+  const { entries } = mergeSources(p.sources, p.knowledgeSources);
+  const unverified = new Set(cleanNums(p.unverified));
+  const unlisted = new Set(cleanNums(p.unlisted));
+  if (entries.length === 0 && unverified.size === 0 && unlisted.size === 0) return null;
+  return { runId, byN: new Map(entries.map((e) => [e.n, e])), unverified, unlisted };
+}
+
+export type MarkStatus = 'listed' | 'conflict' | 'unlisted' | 'unverified';
+
+/** how one number in an answer reads: null when it is no citation (a number of more than three digits that no list holds is a year or a count, as the host reads it) */
+export function citeMark(c: CiteInfo, n: number, glued: boolean): { status: MarkStatus; label: string } | null {
+  const e = c.byN.get(n);
+  if (e) {
+    if (e.kind === 'conflict') return { status: 'conflict', label: `[${n}] 编号冲突：网页来源与知识库来源都用了它，请不要依据它行事` };
+    const title = clip(plainTitle(e.kind === 'web' ? e.web.title : e.knowledge.title), 80) || (e.kind === 'web' ? '网页来源' : '知识库来源');
+    return { status: 'listed', label: `[${n}] ${title}` };
+  }
+  if (glued) return null; // array[3]: a citation only when the run's own lists hold that number
+  if (c.unlisted.has(n)) return { status: 'unlisted', label: `[${n}] 请核对：这个编号在对话里给过，但不在这次运行的来源列表里` };
+  if (c.unverified.has(n) || String(n).length <= 3) return { status: 'unverified', label: `[${n}] 没有任何来源：请先核对，不要据此行事` };
+  return null;
+}
+
+/** takes the member to an entry: opens the list when it is folded, scrolls to the entry and focuses it */
+export function focusEntry(id: string): void {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const folded = el.closest('details');
+  if (folded && !folded.open) folded.open = true;
+  el.scrollIntoView?.({ block: 'nearest' });
+  el.focus();
 }

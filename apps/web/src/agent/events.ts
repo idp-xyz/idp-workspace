@@ -4,6 +4,7 @@
 // without a browser and the event vocabulary of idp-host is read in one place.
 
 import { CONNECTION_ID } from '../connectionId.ts';
+import type { KnowledgeSource, RunEvidence, RunSource } from '../types.ts';
 
 export interface AGUIEvent { type: string; [k: string]: unknown }
 
@@ -19,6 +20,7 @@ export interface HostMessage {
 export interface HostRun {
   runId: string; threadId?: string; status: string; failureCode?: string; failureMessage?: string;
   contextPackageId?: string; createdAt?: string; finishedAt?: string; cancelRequested?: boolean;
+  sources?: unknown; knowledgeSources?: unknown; unverifiedCitations?: unknown; unlistedCitations?: unknown;
 }
 export interface HostToolCall {
   runId: string; toolCallId: string; tool: string; arguments?: string; state: string;
@@ -57,6 +59,8 @@ export interface AssistantTurn {
   steps: number;
   usage?: Usage;
   error?: { code: string; message: string };
+  /** what the answer cites (D34): from the run.sources event or the run's representation; absent when the run has none */
+  evidence?: RunEvidence;
   lastEventId: string;
 }
 export interface UserTurn { kind: 'user'; id: string; text: string; files?: string[] }
@@ -174,6 +178,8 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return { ...t, blocks: [...t.blocks, { kind: 'context', skipped: str(v.reason) || 'skipped' }] };
     case 'idp.host/context.stale':
       return { ...t, blocks: [...t.blocks, { kind: 'context', stale: str(v.reason) || 'stale' }] };
+    case 'idp.host/run.sources': // D34: once, before RUN_FINISHED
+      return { ...t, evidence: readEvidence({ sources: v.sources, knowledgeSources: v.knowledgeSources, unverified: v.unverifiedCitations, unlisted: v.unlistedCitations }) ?? t.evidence };
     case 'idp.host/model.usage': {
       const input = num(v.inputTokens ?? v.promptTokens ?? v.input), output = num(v.outputTokens ?? v.completionTokens ?? v.output);
       const model = str(v.model);
@@ -194,6 +200,24 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
     default:
       return t;
   }
+}
+
+const MAX_LIST = 100;
+const isN = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 999999;
+const optStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const numbers = (v: unknown): number[] => (Array.isArray(v) ? [...new Set(v.filter(isN))].sort((a, b) => a - b).slice(0, MAX_LIST) : []);
+const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)) : []);
+
+/** the lists of a run as the shell keeps them: only what has the shape the components rely on (the host and the relay are not trusted to keep it); null when nothing is left */
+export function readEvidence(v: { sources?: unknown; knowledgeSources?: unknown; unverified?: unknown; unlisted?: unknown }): RunEvidence | undefined {
+  const sources = objects(v.sources).filter((s) => isN(s.n) && typeof s.title === 'string' && typeof s.url === 'string').slice(0, MAX_LIST)
+    .map((s): RunSource => ({ n: s.n as number, title: s.title as string, url: s.url as string, fetchedAt: optStr(s.fetchedAt), sha256: optStr(s.sha256), webN: isN(s.webN) ? s.webN : undefined, cited: s.cited === true }));
+  const knowledgeSources = objects(v.knowledgeSources).filter((s) => isN(s.n) && typeof s.title === 'string' && typeof s.documentId === 'string').slice(0, MAX_LIST)
+    .map((s): KnowledgeSource => ({ n: s.n as number, title: s.title as string, documentId: s.documentId as string, where: optStr(s.where), source: optStr(s.source), cited: s.cited === true }));
+  const unverified = numbers(v.unverified);
+  const unlisted = numbers(v.unlisted);
+  if (!sources.length && !knowledgeSources.length && !unverified.length && !unlisted.length) return undefined;
+  return { sources, knowledgeSources, unverified, unlisted };
 }
 
 /** adds the files each run delivered (the member's files whose source is run:<runId>) to the turns of those runs */
@@ -271,5 +295,6 @@ function turnOf(run: HostRun | undefined, turn: AssistantTurn): AssistantTurn {
   if (!run) return turn;
   const status = runStatusOf(run.status);
   const error = run.failureCode || run.failureMessage ? { code: run.failureCode ?? '', message: run.failureMessage ?? '' } : turn.error;
-  return { ...turn, runId: run.runId || turn.runId, status, error };
+  const evidence = readEvidence({ sources: run.sources, knowledgeSources: run.knowledgeSources, unverified: run.unverifiedCitations, unlisted: run.unlistedCitations }) ?? turn.evidence;
+  return { ...turn, runId: run.runId || turn.runId, status, error, evidence };
 }

@@ -11,6 +11,8 @@ export interface ItemAction { app: string; action: string; label?: string; input
 export interface RunSource { n: number; title: string; url: string; fetchedAt?: string; sha256?: string; webN?: number; cited: boolean }
 /** a passage of a document a finished run was given a number for (D32; contract KnowledgeSource); `where` is a place in the document as one display string; no address: opening a document comes with the knowledge page */
 export interface KnowledgeSource { n: number; title: string; documentId: string; where?: string; source?: string; cited: boolean }
+/** what a run's answer cites, as the conversation keeps it (D34): the lists of the run's representation or of its `run.sources` event */
+export interface RunEvidence { sources?: RunSource[]; knowledgeSources?: KnowledgeSource[]; unverified?: number[]; unlisted?: number[] }
 export interface InboxItem {
   itemId: string; workspaceId: string; producer: string; externalRef: string;
   kind: 'approval' | 'task' | 'run' | 'notification'; title: string; summary?: string;

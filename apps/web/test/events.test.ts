@@ -166,3 +166,45 @@ describe('idp.host/authorization.required', () => {
     expect(stepsOf(t)[0].connection).toBeUndefined();
   });
 });
+
+describe('run.sources (D34)', () => {
+  const ev = (value: unknown): AGUIEvent => ({ type: 'CUSTOM', name: 'idp.host/run.sources', value });
+  it('puts the run\'s lists on the turn when the event comes, before RUN_FINISHED', () => {
+    const t = play([
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'See [1] and [4].' },
+      ev({ sources: [{ n: 1, title: 'A', url: 'https://a.example/', cited: true }], knowledgeSources: [{ n: 2, title: 'K', documentId: 'd', where: 'W', cited: false }], unverifiedCitations: [9], unlistedCitations: [4], droppedInvalid: 0 }),
+      { type: 'RUN_FINISHED' },
+    ]);
+    expect(t.status).toBe('done');
+    expect(t.evidence?.sources?.map((s) => s.n)).toEqual([1]);
+    expect(t.evidence?.knowledgeSources?.map((s) => s.n)).toEqual([2]);
+    expect(t.evidence?.unverified).toEqual([9]);
+    expect(t.evidence?.unlisted).toEqual([4]);
+  });
+  it('reads an event of the older shape (no knowledge list, no unlisted) and drops what is not a source', () => {
+    const t = play([ev({ sources: [{ n: 1, title: 'A', url: 'https://a.example/', cited: true }, { n: 'x', title: 'B', url: 'u' }, { n: 2, title: 3, url: 4 }, null, 'str'], unverifiedCitations: [3, 'a', 0, 1.5, 1000000] })]);
+    expect(t.evidence?.sources?.map((s) => s.n)).toEqual([1]);
+    expect(t.evidence?.unverified).toEqual([3]);
+    expect(t.evidence?.knowledgeSources ?? []).toEqual([]);
+  });
+  it('leaves the turn without evidence when the event holds nothing', () => {
+    expect(play([ev({ sources: [], unverifiedCitations: [] }), ev('junk'), ev(null)]).evidence).toBeUndefined();
+  });
+});
+
+describe('the sources of a run in a rebuilt history (D34)', () => {
+  it('give each turn the lists of its own run', () => {
+    const turns = turnsFromMessages(
+      [{ id: 'u1', role: 'user', content: 'q1' }, { id: 'a1', role: 'assistant', content: 'one [1]' }, { id: 'u2', role: 'user', content: 'q2' }, { id: 'a2', role: 'assistant', content: 'two [2]' }],
+      [
+        { runId: 'r1', status: 'COMPLETED', sources: [{ n: 1, title: 'A', url: 'https://a.example/', cited: true }] },
+        { runId: 'r2', status: 'COMPLETED', knowledgeSources: [{ n: 2, title: 'K', documentId: 'd', cited: true }], unlistedCitations: [1] },
+      ] as never,
+    );
+    const a = turns.filter((t) => t.kind === 'assistant') as AssistantTurn[];
+    expect(a[0].evidence?.sources?.map((s) => s.n)).toEqual([1]);
+    expect(a[1].evidence?.knowledgeSources?.map((s) => s.n)).toEqual([2]);
+    expect(a[1].evidence?.unlisted).toEqual([1]);
+    expect(a[1].evidence?.sources ?? []).toEqual([]);
+  });
+});

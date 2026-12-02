@@ -186,3 +186,12 @@ p.ok { color: var(--ok); }
 .sources .src-title { overflow-wrap: anywhere; }
 .notice.mild { border-color: var(--muted); color: inherit; border-style: dashed; }
 .sources .src-legend { margin: 6px 0; color: var(--muted); font-size: 12px; }
+
+/* citation marks in an answer (D34): a small mark by status; the text and a border carry the meaning, not colour alone */
+.md .cite { font-size: 0.78em; vertical-align: super; line-height: 1; padding: 0 2px; border-radius: 3px; text-decoration: none; font-variant-numeric: tabular-nums; }
+.md a.cite-listed { color: var(--accent); }
+.md a.cite-listed:hover, .md a.cite-listed:focus-visible { text-decoration: underline; }
+.md .cite-unlisted { border: 1px dashed currentColor; color: var(--warn); cursor: help; }
+.md .cite-unverified, .md a.cite-conflict { border: 1px solid currentColor; background: var(--soft); color: var(--bad); font-weight: 600; }
+.md .cite-unverified { cursor: help; }
+.sources li:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }

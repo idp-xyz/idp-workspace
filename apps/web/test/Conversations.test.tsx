@@ -20,7 +20,7 @@ const apps: InstalledApp[] = [
 
 type Script = { events: AGUIEvent[]; last: string };
 
-function fakeApi(opts: { conversations?: Conversation[]; scripts?: Script[] } = {}) {
+function fakeApi(opts: { conversations?: Conversation[]; scripts?: Script[]; oldRun?: Record<string, unknown> } = {}) {
   const calls: Record<string, unknown[][]> = { invoke: [], runEvents: [], decide: [], cancelRun: [] };
   const scripts = [...(opts.scripts ?? [])];
   let runs = 0;
@@ -31,7 +31,7 @@ function fakeApi(opts: { conversations?: Conversation[]; scripts?: Script[] } = 
     threadMessages: async (_w: string, t: string) => (t === 'thr_old'
       ? [{ id: 'u1', role: 'user', content: 'Where is order 1001?' }, { id: 'a1', role: 'assistant', content: 'Order 1001 waits for customs.' }]
       : [{ id: 'u1', role: 'user', content: 'first question' }]),
-    threadRuns: async () => [{ runId: 'ws_old', status: 'COMPLETED', createdAt: '2026-11-07T01:00:00Z' }],
+    threadRuns: async () => [{ runId: 'ws_old', status: 'COMPLETED', createdAt: '2026-11-07T01:00:00Z', ...(opts.oldRun ?? {}) }],
     invoke: async (w: string, call: Record<string, unknown>) => {
       calls.invoke.push([w, call]);
       runs++;
@@ -178,6 +178,47 @@ describe('Conversations', () => {
     await screen.findByText('重试');
     expect(screen.queryByText(/idp-host:8450/)).toBeNull();
     expect(calls.runEvents).toEqual([]);
+  });
+});
+
+describe('sources in a conversation (D34)', () => {
+  const conv: Conversation = { threadId: 'thr_old', app: 'orders', action: 'order.review', agent: 'order-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' };
+  it('shows the run\'s sources under the answer the moment the event comes, with the marks in the answer', async () => {
+    const { api } = fakeApi({ scripts: [{ events: [
+      { type: 'RUN_STARTED' },
+      { type: 'TEXT_MESSAGE_START', messageId: 'm1' }, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Two days [1], the policy says so [2], array[3], made up [8].' }, { type: 'TEXT_MESSAGE_END', messageId: 'm1' },
+      { type: 'CUSTOM', name: 'idp.host/run.sources', value: { sources: [{ n: 1, title: 'Customs times', url: 'https://port.example/t', cited: true }], knowledgeSources: [{ n: 2, title: 'Refund policy', documentId: 'd1', where: 'Ch 2', cited: true }], unverifiedCitations: [8], unlistedCitations: [] } },
+      { type: 'RUN_FINISHED' },
+    ], last: '6' }] });
+    render(<Conversations {...props(api)} />);
+    fireEvent.change(await screen.findByLabelText('消息'), { target: { value: 'How long?' } });
+    fireEvent.click(screen.getByLabelText('发送'));
+    const list = await screen.findByLabelText('来源');
+    expect(within(list).getByText('Customs times')).toBeTruthy();
+    expect(within(list).getByText('Refund policy')).toBeTruthy();
+    expect(within(list).getByText(/回答引用了 \[8\]/)).toBeTruthy();
+    const mark = screen.getByRole('link', { name: /\[1\] Customs times/ });
+    expect(mark.getAttribute('href')).toBe(`#${list.querySelector('li')!.id}`);
+    expect(screen.getByRole('link', { name: /\[2\] Refund policy/ })).toBeTruthy();
+    expect(document.querySelector('.md')!.textContent).toContain('array[3]');
+    expect(document.querySelector('[data-cite="3"]')).toBeNull();
+    expect(document.querySelector('[data-cite="8"]')!.getAttribute('data-status')).toBe('unverified');
+  });
+  it('restores them when the history of a thread is rebuilt, from the run\'s representation', async () => {
+    const { api } = fakeApi({ conversations: [conv], oldRun: { sources: [{ n: 1, title: 'Old source', url: 'https://old.example/', cited: true }], unlistedCitations: [5] } });
+    render(<Conversations {...props(api)} />);
+    fireEvent.click(await screen.findByText('Where is order 1001?'));
+    await screen.findByText('Order 1001 waits for customs.');
+    const list = await screen.findByLabelText('来源');
+    expect(within(list).getByText('Old source')).toBeTruthy();
+    expect(within(list).getByText(/回答引用了 \[5\]/)).toBeTruthy();
+  });
+  it('shows nothing for a run without sources', async () => {
+    const { api } = fakeApi({ conversations: [conv] });
+    render(<Conversations {...props(api)} />);
+    fireEvent.click(await screen.findByText('Where is order 1001?'));
+    await screen.findByText('Order 1001 waits for customs.');
+    expect(screen.queryByLabelText('来源')).toBeNull();
   });
 });
 
