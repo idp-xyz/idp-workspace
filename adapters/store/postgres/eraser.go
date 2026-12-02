@@ -30,6 +30,8 @@ type Eraser struct {
 	Blobs Blobs
 	// TicketKeep is how long a deleted conversation's runs stay marked as ended for file tickets: the tickets' own lifetime plus a minute.
 	TicketKeep time.Duration
+	// ErasureBackoff is the delay before the n-th retry of a failed erasure (default 5s doubling to 5 minutes).
+	ErasureBackoff func(attempts int) time.Duration
 }
 
 // OpenEraser connects as the eraser login and verifies the role: it must be a member of idp_ws_eraser and able to neither bypass
@@ -156,7 +158,7 @@ type Deletion struct {
 	Subject   string
 	Thread    string
 	Status    string // pending | done
-	Step      int    // 0 nothing, 1 runs tombstoned, 2 idp-host has deleted, 3 cleaned
+	Step      int    // 0 nothing, 1 runs tombstoned, 2 cleaned here, 3 idp-host has deleted (done)
 	State     string // "" | retrying | awaiting_session
 	Attempts  int
 	LastError string
@@ -192,27 +194,59 @@ func (d *Deletion) View() workspace.ConversationDeletion {
 	return workspace.ConversationDeletion{ThreadID: d.Thread, Status: status, RequestedAt: d.CreatedAt, DoneAt: d.DoneAt}
 }
 
+// sealToken seals the member's credential for one job: bound to the tenant, the job and the subject (a sealed value moved to another row does not open).
+func (e *Eraser) sealToken(tenant, jobID, subject, token string) ([]byte, error) {
+	if token == "" || e.Keys == nil {
+		return nil, nil
+	}
+	return e.Keys.Seal(tenant, "deletion-token\x00"+jobID+"\x00"+subject, []byte(token))
+}
+
+// OpenToken is the credential sealed in the job's row ("" when there is none or it does not open for this job).
+func (e *Eraser) OpenToken(d *Deletion) string {
+	if len(d.Sealed) == 0 || e.Keys == nil {
+		return ""
+	}
+	plain, err := e.Keys.Open(d.Tenant, "deletion-token\x00"+d.ID+"\x00"+d.Subject, d.Sealed)
+	if err != nil {
+		return ""
+	}
+	return string(plain)
+}
+
 // CreateDeletion records the member's request to delete a conversation: one job per (member, thread), whoever asks and however
-// often. A job that exists is returned as it is (created = false); one that still waits for a credential is given the new one.
-func (e *Eraser) CreateDeletion(ctx context.Context, tenant, workspaceID, subject, thread string, sealed []byte) (out *Deletion, created bool, err error) {
+// often. A job that exists is returned as it is (created = false); one that still waits for a credential is given the new one. The
+// credential is sealed here, for the job; "" (a static service credential, or none) seals nothing.
+func (e *Eraser) CreateDeletion(ctx context.Context, tenant, workspaceID, subject, thread, token string) (out *Deletion, created bool, err error) {
 	err = e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		if err := lockThread(ctx, tx, tenant, thread); err != nil {
 			return err
 		}
+		id := NewUUID()
+		sealed, err := e.sealToken(tenant, id, subject, token)
+		if err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO thread_deletions (id, tenant_id, workspace_id, subject, thread_id, sealed_token) VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (tenant_id, subject, thread_id) DO NOTHING`, NewUUID(), tenant, workspaceID, subject, thread, sealed)
+			ON CONFLICT (tenant_id, subject, thread_id) DO NOTHING`, id, tenant, workspaceID, subject, thread, sealed)
 		if err != nil {
 			return err
 		}
 		created = tag.RowsAffected() == 1
-		if !created && sealed != nil {
-			if _, err := tx.Exec(ctx, `UPDATE thread_deletions SET sealed_token = $3, state = '', not_before = now(), updated_at = now()
-				WHERE subject = $1 AND thread_id = $2 AND status = 'pending' AND step < 2`, subject, thread, sealed); err != nil {
+		out, err = scanDeletion(tx.QueryRow(ctx, `SELECT `+deletionCols+` FROM thread_deletions WHERE subject = $1 AND thread_id = $2`, subject, thread))
+		if err != nil {
+			return err
+		}
+		if !created && token != "" && out.Status == "pending" && out.Step < 3 {
+			again, err := e.sealToken(tenant, out.ID, subject, token)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE thread_deletions SET sealed_token = coalesce($2::bytea, sealed_token), state = '', not_before = now(), updated_at = now() WHERE id = $1`, out.ID, again); err != nil {
 				return err
 			}
 		}
-		out, err = scanDeletion(tx.QueryRow(ctx, `SELECT `+deletionCols+` FROM thread_deletions WHERE subject = $1 AND thread_id = $2`, subject, thread))
-		return err
+		return nil
 	})
 	return out, created, err
 }
@@ -309,10 +343,10 @@ func (e *Eraser) TombstoneRuns(ctx context.Context, d *Deletion) error {
 	})
 }
 
-// HostDeleted is step 2 done: idp-host has deleted the thread. The member's credential is not needed any more and goes.
+// HostDeleted is step 3 done, and so the job: idp-host has deleted the thread. The member's credential is not needed any more and goes.
 func (e *Eraser) HostDeleted(ctx context.Context, d *Deletion) error {
 	return e.InTenant(ctx, d.Tenant, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE thread_deletions SET step = greatest(step, 2), state = '', last_error = '', sealed_token = NULL, updated_at = now() WHERE id = $1`, d.ID)
+		_, err := tx.Exec(ctx, `UPDATE thread_deletions SET status = 'done', step = 3, state = '', last_error = '', sealed_token = NULL, lease_until = NULL, done_at = now(), updated_at = now() WHERE id = $1`, d.ID)
 		return err
 	})
 }
@@ -329,17 +363,62 @@ func (e *Eraser) Retry(ctx context.Context, d *Deletion, state, reason string, d
 	})
 }
 
-// AdoptToken gives the member's pending jobs that still need idp-host's answer a fresh credential (sealed, or nil when it is only held in
-// memory): the member has just made a request, so their session is alive. It returns how many jobs it touched.
-func (e *Eraser) AdoptToken(ctx context.Context, tenant, subject string, sealed []byte) (int, error) {
+// AdoptToken gives the member's pending jobs that still need idp-host's answer a fresh credential (sealed for each job when there is a key):
+// the member has just made a request, so their session is alive. It returns how many jobs it touched.
+func (e *Eraser) AdoptToken(ctx context.Context, tenant, subject, token string) (int, error) {
 	n := 0
 	err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE thread_deletions SET sealed_token = coalesce($2::bytea, sealed_token), state = '', not_before = now(), updated_at = now()
-			WHERE subject = $1 AND status = 'pending' AND step < 2 AND (state = 'awaiting_session' OR sealed_token IS NULL)`, subject, sealed)
-		n = int(tag.RowsAffected())
-		return err
+		rows, err := tx.Query(ctx, `SELECT id::text FROM thread_deletions WHERE subject = $1 AND status = 'pending' AND step < 3 AND (state = 'awaiting_session' OR sealed_token IS NULL)`, subject)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			sealed, err := e.sealToken(tenant, id, subject, token)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE thread_deletions SET sealed_token = coalesce($2::bytea, sealed_token), state = '', not_before = now(), updated_at = now() WHERE id = $1`, id, sealed); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
 	})
 	return n, err
+}
+
+// PendingDeletionIDs lists the ids of the tenant's jobs that are not done.
+func (e *Eraser) PendingDeletionIDs(ctx context.Context, tenant string) ([]string, error) {
+	var out []string
+	err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id::text FROM thread_deletions WHERE status = 'pending'`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // PendingDeletions lists the member's jobs that are not done.
@@ -366,16 +445,17 @@ func (e *Eraser) PendingDeletions(ctx context.Context, tenant, subject string) (
 // tombstoneInvocation is what an invocation's result becomes.
 const tombstoneInvocation = `{"erased":true}`
 
-// Clean is step 3: this workspace's own data of the conversation. One transaction: whatever fails leaves everything as it was, and the
-// job tries again.
+// Clean is step 2: this workspace's own data of the conversation. One transaction (whatever fails leaves everything as it was and the
+// job tries again), then the objects of the deleted files, then the mark that it is done:
 //
 //   - the runs are tombstoned once more (a run recorded since step 1 is caught, then its items are deleted);
-//   - the member's inbox items of those runs and their marks are deleted;
+//   - every inbox item that names those runs, whoever produced it and whoever it is assigned to, and its marks are deleted;
 //   - the member's work contexts that name the thread (or one of those items) are deleted;
-//   - the files the runs delivered to the member are deleted, their objects too, and the tickets' uses; the runs are marked as ended;
+//   - the files the runs delivered to the member are deleted (their objects follow after the commit) with the tickets' uses; the runs are
+//     marked as ended;
 //   - the invocations' results become a tombstone; the rows stay.
 func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
-	return e.InTenant(ctx, d.Tenant, func(tx pgx.Tx) error {
+	err := e.InTenant(ctx, d.Tenant, func(tx pgx.Tx) error {
 		if err := lockThread(ctx, tx, d.Tenant, d.Thread); err != nil {
 			return err
 		}
@@ -390,7 +470,7 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 		for i, r := range runs {
 			refs[i], sources[i] = "run:"+r, "run:"+r
 		}
-		itemRows, err := tx.Query(ctx, `SELECT id::text FROM inbox_items WHERE producer = $1 AND external_ref = ANY($2) AND $3 = ANY(assignee_subjects)`, RunProducer, refs, d.Subject)
+		itemRows, err := tx.Query(ctx, `SELECT id::text FROM inbox_items WHERE external_ref = ANY($1) OR (ref->>'system' = 'host' AND ref->>'kind' = 'run' AND ref->>'id' = ANY($2))`, refs, runs)
 		if err != nil {
 			return err
 		}
@@ -416,7 +496,7 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM work_contexts WHERE subject = $1 AND (context->>'thread' = $2 OR context->>'itemId' = ANY($3))`, d.Subject, d.Thread, items); err != nil {
 			return err
 		}
-		if err := e.deleteFiles(ctx, tx, `owner = $1 AND source = ANY($2)`, d.Subject, sources); err != nil {
+		if err := e.deleteFiles(ctx, tx, d.Tenant, `owner = $1 AND source = ANY($2)`, d.Subject, sources); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM file_ticket_uses WHERE run = ANY($1)`, runs); err != nil {
@@ -425,17 +505,25 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 		if err := e.endRuns(ctx, tx, d.Tenant, runs); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE action_invocations SET result = $3::jsonb WHERE subject = $1 AND target->>'kind' = 'host.run' AND result->>'threadId' = $2`, d.Subject, d.Thread, tombstoneInvocation); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE thread_deletions SET status = 'done', step = 3, state = '', last_error = '', sealed_token = NULL, lease_until = NULL, done_at = now(), updated_at = now() WHERE id = $1`, d.ID)
+		_, err = tx.Exec(ctx, `UPDATE action_invocations SET result = $3::jsonb WHERE subject = $1 AND target->>'kind' = 'host.run' AND result->>'threadId' = $2`, d.Subject, d.Thread, tombstoneInvocation)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := e.FlushObjects(ctx, d.Tenant); err != nil {
+		return err
+	}
+	return e.InTenant(ctx, d.Tenant, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE thread_deletions SET step = greatest(step, 2), state = '', last_error = '', updated_at = now() WHERE id = $1`, d.ID)
 		return err
 	})
 }
 
-// deleteFiles deletes the rows selected by where (with its arguments) and, before the transaction commits, their objects: an object that
-// cannot be deleted fails the transaction, so the rows come back and the caller tries again. Nothing keeps an object without a row.
-func (e *Eraser) deleteFiles(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
+// deleteFiles deletes the rows selected by where (with its arguments) and writes a tombstone for each object they named, in the same
+// transaction. The objects are deleted by FlushObjects after the commit: a row never names an object that is gone, and an object that
+// cannot be deleted now is still named by a tombstone and is tried again.
+func (e *Eraser) deleteFiles(ctx context.Context, tx pgx.Tx, tenant, where string, args ...any) error {
 	rows, err := tx.Query(ctx, `DELETE FROM member_files WHERE `+where+` RETURNING coalesce(object_key, '')`, args...)
 	if err != nil {
 		return err
@@ -456,14 +544,58 @@ func (e *Eraser) deleteFiles(ctx context.Context, tx pgx.Tx, where string, args 
 		return err
 	}
 	for _, k := range keys {
-		if e.Blobs == nil {
-			return errors.New("a file is in the object store, which is not configured")
-		}
-		if err := e.Blobs.Delete(ctx, k); err != nil {
-			return fmt.Errorf("object not deleted: %w", err)
+		if _, err := tx.Exec(ctx, `INSERT INTO file_object_tombstones (tenant_id, object_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, tenant, k); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// FlushObjects deletes the objects named by the tenant's tombstones and then the tombstones. An object that is not there counts as
+// deleted; any other failure leaves its tombstone for the next try and is returned.
+func (e *Eraser) FlushObjects(ctx context.Context, tenant string) error {
+	var keys []string
+	err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT object_key FROM file_object_tombstones ORDER BY created_at LIMIT 500`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				return err
+			}
+			keys = append(keys, k)
+		}
+		return rows.Err()
+	})
+	if err != nil || len(keys) == 0 {
+		return err
+	}
+	if e.Blobs == nil {
+		return errors.New("a file is in the object store, which is not configured")
+	}
+	var first error
+	var done []string
+	for _, k := range keys {
+		if err := e.Blobs.Delete(ctx, k); err != nil { // a missing object is the store's success
+			if first == nil {
+				first = fmt.Errorf("object not deleted: %w", err)
+			}
+			continue
+		}
+		done = append(done, k)
+	}
+	if len(done) > 0 {
+		if err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM file_object_tombstones WHERE object_key = ANY($1)`, done)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return first
 }
 
 // endRuns marks runs as ended for file tickets: a ticket that has not expired yet stops working.

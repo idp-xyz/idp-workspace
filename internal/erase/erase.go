@@ -4,13 +4,14 @@
 //
 //  1. a Workspace-side tombstone for every run of the thread (PutItem checks it in its own transaction, so the run follower cannot create
 //     the item again);
-//  2. DELETE /v1/threads/{id} at idp-host with the member's own credential (204 or 404 or 410: it is gone there; idp-host redacts what it
-//     passed on to idp-cmi itself);
-//  3. this workspace's own data of the conversation (Eraser.Clean).
+//  2. this workspace's own data of the conversation (Eraser.Clean). It needs nothing from idp-host, so it comes before the call that needs
+//     the member's session: while a job waits for that session, nothing of the conversation is visible here;
+//  3. DELETE /v1/threads/{id} at idp-host with the member's own credential (204 or 404 or 410: it is gone there; idp-host redacts what it
+//     passed on to idp-cmi itself).
 //
 // The credential of step 2 is the one the workspace uses toward idp-host for the member (the token exchanged for idp-host's audience, or
 // the member's own token when the workspace forwards it): taken when the member asks, sealed under a key derived from the erasure master
-// key when there is one, kept only until step 2 is done. When it is refused (the member's session has ended) or missing, the job waits in
+// key when there is one, kept only until step 3 is done. When it is refused (the member's session has ended) or missing, the job waits in
 // the state awaiting_session and the member's next authenticated request (the conversation list, the job's status) hands it a fresh one.
 // A job never uses a credential that is not the member's.
 package erase
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/dispatch"
 )
 
@@ -83,15 +85,6 @@ func (w *Worker) backoff(n int) time.Duration {
 	return min(d, 5*time.Minute)
 }
 
-// Seal prepares a credential for storage: sealed under the key when there is one (the job survives a restart), otherwise nil (the
-// credential is then only remembered in memory, see Hold).
-func (w *Worker) Seal(tenant, token string) ([]byte, error) {
-	if token == "" || w.Eraser.Keys == nil {
-		return nil, nil
-	}
-	return w.Eraser.Keys.Seal(tenant, "deletion-token", []byte(token))
-}
-
 // Hold keeps the credential in memory for the job (used when it cannot be sealed, and as the first choice of this process).
 func (w *Worker) Hold(jobID, token string) {
 	w.init()
@@ -104,32 +97,36 @@ func (w *Worker) Hold(jobID, token string) {
 	w.mem[jobID] = []byte(token)
 }
 
-func (w *Worker) token(d *postgres.Deletion) string {
+func (w *Worker) token(d *postgres.Deletion) (string, error) {
+	if w.static() {
+		return w.Host.Bearer(authorization.Principal{})
+	}
 	w.init()
 	w.mu.Lock()
 	t, ok := w.mem[d.ID]
 	w.mu.Unlock()
 	if ok {
-		return string(t)
+		return string(t), nil
 	}
-	if len(d.Sealed) > 0 && w.Eraser.Keys != nil {
-		if plain, err := w.Eraser.Keys.Open(d.Tenant, "deletion-token", d.Sealed); err == nil {
-			return string(plain)
-		}
-	}
-	return ""
+	return w.Eraser.OpenToken(d), nil
 }
+
+// static reports whether idp-host is called with the workspace's own static credential, which no job holds.
+func (w *Worker) static() bool { return w.Host != nil && w.Host.Auth == dispatch.AuthStatic }
 
 // Adopt hands the member's pending jobs a fresh credential (the member has just made a request with a live session). fresh is called only
 // when a job of the member is waiting for one, so a request that finds nothing waiting costs one query and no token exchange.
 func (w *Worker) Adopt(ctx context.Context, tenant, subject string, fresh func() (string, error)) {
+	if w.static() {
+		return
+	}
 	pending, err := w.Eraser.PendingDeletions(ctx, tenant, subject)
 	if err != nil || len(pending) == 0 {
 		return
 	}
 	var waiting []*postgres.Deletion
 	for _, d := range pending {
-		if d.Step < 2 && (d.State == "awaiting_session" || (len(d.Sealed) == 0 && w.heldFor(d.ID) == "")) {
+		if d.Step < 3 && (d.State == "awaiting_session" || (len(d.Sealed) == 0 && w.heldFor(d.ID) == "")) {
 			waiting = append(waiting, d)
 		}
 	}
@@ -143,11 +140,7 @@ func (w *Worker) Adopt(ctx context.Context, tenant, subject string, fresh func()
 	for _, d := range waiting {
 		w.Hold(d.ID, token)
 	}
-	sealed, err := w.Seal(tenant, token)
-	if err == nil {
-		_, err = w.Eraser.AdoptToken(ctx, tenant, subject, sealed)
-	}
-	if err != nil {
+	if _, err := w.Eraser.AdoptToken(ctx, tenant, subject, token); err != nil {
 		w.logger().Warn("a deletion job was not given a fresh credential", "error", err)
 		return
 	}
@@ -159,6 +152,14 @@ func (w *Worker) heldFor(id string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return string(w.mem[id])
+}
+
+// Held is how many member credentials this worker holds in memory.
+func (w *Worker) Held() int {
+	w.init()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.mem)
 }
 
 // Run works until ctx ends.
@@ -192,6 +193,9 @@ func (w *Worker) Once(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if err := w.Eraser.FlushObjects(ctx, t); err != nil { // objects of deleted files that an earlier try could not delete
+			w.logger().Warn("erasure worker: objects not deleted", "error", postgresSafe(err))
+		}
 		jobs, err := w.Eraser.ClaimDeletions(ctx, t, 10, 2*time.Minute)
 		if err != nil {
 			w.logger().Warn("erasure worker: jobs not claimed", "error", err)
@@ -210,6 +214,31 @@ func (w *Worker) Once(ctx context.Context) {
 			if err := w.Eraser.PurgeErasure(ctx, t, id); err != nil {
 				w.logger().Warn("erasure not complete", "erasure", id, "error", postgresSafe(err))
 			}
+		}
+	}
+	w.prune(ctx, tenants)
+}
+
+// prune forgets the credentials held for jobs that are not pending any more, wherever they finished.
+func (w *Worker) prune(ctx context.Context, tenants []string) {
+	if w.Held() == 0 {
+		return
+	}
+	live := map[string]bool{}
+	for _, t := range tenants {
+		ids, err := w.Eraser.PendingDeletionIDs(ctx, t)
+		if err != nil {
+			return // not sure what is pending: keep everything
+		}
+		for _, id := range ids {
+			live[id] = true
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id := range w.mem {
+		if !live[id] {
+			delete(w.mem, id)
 		}
 	}
 }
@@ -237,32 +266,36 @@ func (w *Worker) deletion(ctx context.Context, d *postgres.Deletion) {
 		d.Step = 1
 	}
 	if d.Step < 2 {
-		token := w.token(d)
-		if token == "" {
-			fail("awaiting_session", "no credential for idp-host")
+		if err := w.Eraser.Clean(ctx, d); err != nil {
+			fail("retrying", "cleanup: "+safe(err))
 			return
 		}
-		switch err := w.hostDelete(ctx, d.Thread, token); {
-		case err == nil:
-		case errors.Is(err, errSession):
-			w.Hold(d.ID, "")
-			fail("awaiting_session", "idp-host refused the member's credential")
-			return
-		default:
-			fail("retrying", "idp-host: "+safe(err))
-			return
-		}
-		if err := w.Eraser.HostDeleted(ctx, d); err != nil {
-			fail("retrying", "record: "+safe(err))
-			return
-		}
-		w.Hold(d.ID, "")
 		d.Step = 2
 	}
-	if err := w.Eraser.Clean(ctx, d); err != nil {
-		fail("retrying", "cleanup: "+safe(err))
+	token, err := w.token(d)
+	if err != nil {
+		fail("retrying", "credential: "+safe(err))
 		return
 	}
+	if token == "" {
+		fail("awaiting_session", "no credential for idp-host")
+		return
+	}
+	switch err := w.hostDelete(ctx, d.Thread, token); {
+	case err == nil:
+	case errors.Is(err, errSession):
+		w.Hold(d.ID, "")
+		fail("awaiting_session", "idp-host refused the member's credential")
+		return
+	default:
+		fail("retrying", "idp-host: "+safe(err))
+		return
+	}
+	if err := w.Eraser.HostDeleted(ctx, d); err != nil {
+		fail("retrying", "record: "+safe(err))
+		return
+	}
+	w.Hold(d.ID, "")
 	w.logger().Info("conversation deleted", "job", d.ID)
 }
 

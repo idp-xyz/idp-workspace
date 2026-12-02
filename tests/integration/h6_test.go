@@ -16,6 +16,7 @@ import (
 
 	"idp-workspace/adapters/identity"
 	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/dispatch"
 )
 
 // Conversation deletion and subject erasure (H6; ADR-0001 D37). Real PostgreSQL, a fake idp-host.
@@ -74,7 +75,7 @@ func TestH6DeletionJobSurvivesARestartAndRetriesHostFailures(t *testing.T) {
 	h.host.deleteReply = func(n int, _ h6Del) int { return http.StatusBadGateway }
 	h.host.mu.Unlock()
 	h.stopWorker()
-	if n := h.count(`SELECT count(*) FROM thread_deletions WHERE status = 'pending' AND step = 1 AND sealed_token IS NOT NULL`); n != 1 {
+	if n := h.count(`SELECT count(*) FROM thread_deletions WHERE status = 'pending' AND step = 2 AND sealed_token IS NOT NULL`); n != 1 {
 		t.Fatalf("the job in the table: %d pending at step 1 with a sealed credential", n)
 	}
 	h.host.mu.Lock()
@@ -99,8 +100,9 @@ func TestH6DeletionWaitsForTheMembersSession(t *testing.T) {
 	h := newH6(t)
 	h.setup()
 	thread, run := h.ask("bob", "", "question")
+	bobToken := h.tokens["bob"] // read here: the fake idp-host answers on its own goroutines
 	h.host.deleteReply = func(n int, d h6Del) int {
-		if d.Auth == "Bearer "+h.tokens["bob"] {
+		if d.Auth == "Bearer "+bobToken {
 			return http.StatusUnauthorized
 		}
 		return http.StatusNoContent
@@ -111,8 +113,18 @@ func TestH6DeletionWaitsForTheMembersSession(t *testing.T) {
 	eventually(t, "awaiting_session", func() bool {
 		return h.count(`SELECT count(*) FROM thread_deletions WHERE state = 'awaiting_session' AND sealed_token IS NULL`) == 1
 	})
-	if n := h.count(`SELECT count(*) FROM inbox_items WHERE external_ref = $1`, "run:"+run); n != 1 {
-		t.Fatalf("this workspace was cleaned before idp-host had deleted: %d items", n)
+	// the local cleanup does not wait for idp-host: while the job waits for the session nothing of the conversation is visible here
+	if n := h.count(`SELECT count(*) FROM inbox_items WHERE external_ref = $1`, "run:"+run); n != 0 {
+		t.Fatalf("the conversation's item is still visible while the job waits for the session: %d", n)
+	}
+	if n := h.count(`SELECT count(*) FROM action_invocations WHERE subject = 'bob' AND result->>'threadId' IS NOT NULL`); n != 0 {
+		t.Fatalf("the invocation still names the thread")
+	}
+	if got := h.conversations("bob"); len(got) != 0 {
+		t.Fatalf("listed: %v", got)
+	}
+	if n := h.count(`SELECT count(*) FROM thread_deletions WHERE step = 2 AND status = 'pending'`); n != 1 {
+		t.Fatalf("the job should be at step 2 (cleaned, idp-host not yet)")
 	}
 	// a new session of the member (another token for the same subject): any request that lists the conversations hands it over
 	fresh, err := identityToken("bob", h.tenantA, "ws-member")
@@ -200,22 +212,29 @@ func TestH6EachDeletionStepLeavesNothingBehind(t *testing.T) {
 	if h.blobs.count() != 2 {
 		t.Fatalf("objects before: %d", h.blobs.count())
 	}
+	// an item another producer put for the run (not the follower's) goes too, whoever it is assigned to
+	h.must(201, "POST", "/v1/workspaces/us-ops/inbox/items", "svc-eer", map[string]any{"externalRef": "approval:" + run1, "kind": "approval", "title": "Approve the run",
+		"ref": map[string]any{"system": "host", "kind": "run", "id": run1}, "assignees": map[string]any{"roles": []string{"approver"}}})
 	h.exec(`DELETE FROM file_runs_ended`) // the follower ended these runs already; the cleanup must do it for the deleted ones itself
-	// the object store is down: the cleanup fails as a whole, the files stay, and the job tries again
+	// the object store is down: the file rows are gone for good in the cleanup's transaction (a row never names a missing object), the
+	// objects are deleted after it commits, and the job tries again; idp-host is not asked before the local side is done
 	h.blobs.failDelete = true
 	h.startWorker()
 	h.must(202, "DELETE", "/v1/workspaces/us-ops/conversations/"+t1, "bob", nil)
-	eventually(t, "the failed cleanup", func() bool {
-		return h.count(`SELECT count(*) FROM thread_deletions WHERE step = 2 AND status = 'pending' AND attempts >= 1`) == 1
+	eventually(t, "the failed object delete", func() bool {
+		return h.count(`SELECT count(*) FROM thread_deletions WHERE step = 1 AND status = 'pending' AND attempts >= 1`) == 1
 	})
-	if n := h.count(`SELECT count(*) FROM member_files WHERE id = $1::uuid`, f1.ID); n != 1 {
-		t.Fatalf("a file row was deleted although its object was not")
+	if n := h.count(`SELECT count(*) FROM member_files WHERE id = $1::uuid`, f1.ID); n != 0 {
+		t.Fatalf("the file row stayed")
 	}
-	if n := h.count(`SELECT count(*) FROM inbox_items WHERE external_ref = $1`, "run:"+run1); n != 1 {
-		t.Fatalf("the item was deleted although the cleanup failed as a whole")
+	if h.blobs.count() != 2 || h.count(`SELECT count(*) FROM file_object_tombstones`) != 1 {
+		t.Fatalf("the object waits for its delete: %d objects, %d tombstones", h.blobs.count(), h.count(`SELECT count(*) FROM file_object_tombstones`))
 	}
-	if len(h.host.delCalls()) != 1 {
-		t.Fatalf("idp-host was called again after it had deleted: %d", len(h.host.delCalls()))
+	if n := h.count(`SELECT count(*) FROM inbox_items WHERE external_ref = $1`, "run:"+run1); n != 0 {
+		t.Fatalf("the cleanup's transaction did not commit")
+	}
+	if len(h.host.delCalls()) != 0 {
+		t.Fatalf("idp-host was asked before the local cleanup was done")
 	}
 	h.blobs.mu.Lock()
 	h.blobs.failDelete = false
@@ -240,6 +259,7 @@ func TestH6EachDeletionStepLeavesNothingBehind(t *testing.T) {
 		arg     any
 	}{
 		{"inbox items", `SELECT count(*) FROM inbox_items WHERE external_ref = ANY($1)`, refs},
+		{"another producer's item", `SELECT count(*) FROM inbox_items WHERE external_ref = $1`, "approval:" + run1},
 		{"inbox marks", `SELECT count(*) FROM inbox_marks WHERE item_id = $1::uuid`, item1},
 		{"work contexts", `SELECT count(*) FROM work_contexts WHERE subject = 'bob' AND context->>'thread' = $1`, t1},
 		{"files", `SELECT count(*) FROM member_files WHERE source = ANY($1)`, refs},
@@ -248,6 +268,9 @@ func TestH6EachDeletionStepLeavesNothingBehind(t *testing.T) {
 		if n := h.count(c.q, c.arg); n != 0 {
 			t.Errorf("%s left behind: %d", c.name, n)
 		}
+	}
+	if n := h.count(`SELECT count(*) FROM file_object_tombstones`); n != 0 {
+		t.Errorf("object tombstones left: %d", n)
 	}
 	if h.blobs.count() != 1 {
 		t.Errorf("objects after: %d (the other conversation's file stays, this one's goes)", h.blobs.count())
@@ -379,8 +402,15 @@ func TestH6ErasureLifecycle(t *testing.T) {
 	})
 	t.Run("self-erasure", func(t *testing.T) {
 		h.must(409, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": "era1", "reason": "myself"}, key("key-era1-0020")...)
-		if n := h.count(`SELECT count(*) FROM erasures`); n != 1 {
+		if n := h.count(`SELECT count(*) FROM erasures WHERE requested_by = 'era1' AND approved_by IS NULL AND status = 'awaiting_approval'`); n != 1 {
 			t.Fatalf("a self-erasure left a row: %d", n)
+		}
+	})
+	t.Run("the-subject-cannot-approve-their-own-erasure", func(t *testing.T) {
+		out := h.must(201, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": "era2", "reason": "leaving"}, key("key-era1-0030")...)
+		h.must(409, "POST", "/api/v1/erasures/"+out["erasureId"].(string)+"/approve", "era2", nil)
+		if st := h.must(200, "GET", "/api/v1/erasures/"+out["erasureId"].(string), "era1", nil)["status"]; st != "awaiting_approval" {
+			t.Fatalf("%v", st)
 		}
 	})
 	t.Run("four-eyes", func(t *testing.T) {
@@ -416,7 +446,7 @@ func TestH6ErasureLifecycle(t *testing.T) {
 		if n := h.count(`SELECT count(*) FROM erasures x WHERE strpos(x::text, $1) > 0`, h6Subject); n != 0 {
 			t.Fatalf("the erased subject is in the erasure record")
 		}
-		if list := h.must(200, "GET", "/api/v1/erasures", "era1", nil)["erasures"].([]any); len(list) != 1 {
+		if list := h.must(200, "GET", "/api/v1/erasures", "era1", nil)["erasures"].([]any); len(list) != 2 {
 			t.Fatalf("%v", list)
 		}
 		if list := h.must(200, "GET", "/api/v1/erasures", "erb", nil)["erasures"].([]any); len(list) != 0 {
@@ -629,7 +659,7 @@ func TestH6RolesStayApart(t *testing.T) {
 	}
 	for _, q := range []string{
 		`SELECT 1 FROM workspace_members`, `SELECT 1 FROM app_releases`, `DELETE FROM action_invocations`, `DELETE FROM audit_events`, `DELETE FROM workspaces`, `DELETE FROM erasures`, `DELETE FROM run_tombstones`,
-		`UPDATE inbox_items SET kind = 'task'`, `UPDATE action_invocations SET status = 'failed'`, `UPDATE audit_events SET action = 'x'`, `UPDATE member_files SET name = 'x'`, `INSERT INTO inbox_items (id) VALUES (gen_random_uuid())`,
+		`UPDATE inbox_items SET kind = 'task'`, `UPDATE action_invocations SET status = 'failed'`, `UPDATE audit_events SET action = 'x'`, `UPDATE member_files SET name = 'x'`, `UPDATE erasures SET requested_by = 'x'`, `UPDATE erasures SET subject_hmac = 'x'`, `UPDATE erasures SET reason_sha256 = 'x'`, `UPDATE erasures SET idem_key = 'x'`, `INSERT INTO inbox_items (id) VALUES (gen_random_uuid())`,
 	} {
 		mustDeny("the eraser role", eraserExec(q), q)
 	}
@@ -661,4 +691,171 @@ func TestH6RolesStayApart(t *testing.T) {
 
 func identityToken(sub, tenant string, roles ...string) (string, error) {
 	return identity.DevToken([]byte(devSecret), profile, sub, tenant, roles, 2*time.Hour) // another lifetime: another token
+}
+
+// requestAndApprove makes an erasure of subject and approves it; it returns the erasure id.
+func (h *h6) requestAndApprove(subject, key string) string {
+	h.t.Helper()
+	out := h.must(201, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": subject, "reason": "left the company"}, "Idempotency-Key", key)
+	id := out["erasureId"].(string)
+	h.must(200, "POST", "/api/v1/erasures/"+id+"/approve", "era2", nil)
+	return id
+}
+
+func (h *h6) erasureStatus(id string) map[string]any {
+	h.t.Helper()
+	return h.must(200, "GET", "/api/v1/erasures/"+id, "era1", nil)
+}
+
+// Other members' rows that name the subject by id (an entity of another member's context, an item's entity, an assignee next to roles)
+// are pseudonymized to the erasure marker, not deleted, and the erasure verifies. Others' content is otherwise kept; a free-text
+// mention in it is declared as not covered.
+func TestH6ErasurePseudonymizesReferencesInOthersRows(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	zed := h6Subject
+	h.must(200, "PUT", "/v1/workspaces/us-ops/context", "carol", map[string]any{"entities": []any{map[string]any{"type": "employee", "id": zed}, map[string]any{"type": "order", "id": "1001"}}})
+	own := h.must(201, "POST", "/v1/workspaces/us-ops/inbox/items", "svc-eer", map[string]any{"externalRef": "task:ref", "kind": "task", "title": "Onboard " + zed + " keeps this free text", "summary": "carol's summary",
+		"ref": map[string]any{"system": "external", "kind": "task", "id": "t9"}, "assignees": map[string]any{"subjects": []string{"carol"}}, "entities": []any{map[string]any{"type": "employee", "id": zed}}})
+	// the subject plus a role: a shared item, whose content is not the subject's
+	roles := h.must(201, "POST", "/v1/workspaces/us-ops/inbox/items", "svc-eer", map[string]any{"externalRef": "approval:roles", "kind": "approval", "title": "Roles item stays", "summary": "the approvers' summary",
+		"ref": map[string]any{"system": "eer", "kind": "execution", "id": "e7"}, "assignees": map[string]any{"subjects": []string{zed}, "roles": []string{"approver"}}})
+	// and one that is only the subject's
+	solo := h.must(201, "POST", "/v1/workspaces/us-ops/inbox/items", "svc-eer", map[string]any{"externalRef": "approval:solo", "kind": "approval", "title": "Solo item goes", "summary": "zed's own",
+		"ref": map[string]any{"system": "eer", "kind": "execution", "id": "e8"}, "assignees": map[string]any{"subjects": []string{zed}}})
+	h.must(204, "DELETE", "/api/v1/workspaces/us-ops/members/"+zed, "alice", nil)
+	h.startWorker()
+	id := h.requestAndApprove(zed, "key-refs-000001")
+	eventually(t, "verified", func() bool { return h.erasureStatus(id)["status"] == "verified" })
+	marker := postgres.ErasedMarker(id)
+
+	if res := h.sql(`SELECT context::text FROM work_contexts WHERE subject = 'carol'`); len(res) != 1 || strings.Contains(res[0], zed) || !strings.Contains(res[0], marker) || !strings.Contains(res[0], `"1001"`) {
+		t.Errorf("carol's context: %v", res)
+	}
+	if res := h.sql(`SELECT entities::text FROM inbox_items WHERE id = $1::uuid`, own["itemId"]); strings.Contains(res[0], zed) || !strings.Contains(res[0], marker) {
+		t.Errorf("the item's entities: %v", res)
+	}
+	if res := h.sql(`SELECT title FROM inbox_items WHERE id = $1::uuid`, own["itemId"]); !strings.Contains(res[0], "keeps this free text") {
+		t.Errorf("another member's content was changed: %v", res)
+	}
+	if res := h.sql(`SELECT title || '/' || summary || '/' || assignee_subjects::text || '/' || assignee_roles::text FROM inbox_items WHERE id = $1::uuid`, roles["itemId"]); res[0] != "Roles item stays/the approvers' summary/{"+marker+"}/{approver}" {
+		t.Errorf("the shared item: %v", res)
+	}
+	if res := h.sql(`SELECT title FROM inbox_items WHERE id = $1::uuid`, solo["itemId"]); res[0] != "[erased]" {
+		t.Errorf("the solo item: %v", res)
+	}
+	done := h.erasureStatus(id)
+	if d := done["domains"].(map[string]any)["references"].(map[string]any); d["status"] != "done" || d["rows"].(float64) < 2 {
+		t.Errorf("the references domain: %v", d)
+	}
+}
+
+// An erasure that cannot verify does not loop for ever: after five attempts it is failed for good, with the reason in its domains.
+// The scan covers every table of the database (new ones too) and says loudly when it cannot read one.
+func TestH6ErasureThatCannotVerifyEndsFailed(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	zed := h6Subject
+	// something the purge does not know and the verification does: a row of a table that is not on any list, naming the subject
+	h.exec(`CREATE TABLE zz_leak (note text, tags text[], doc jsonb)`)
+	h.exec(`GRANT SELECT ON zz_leak TO idp_ws_eraser`)
+	h.exec(`INSERT INTO zz_leak VALUES ('x', ARRAY[$1::text], '{}')`, zed)
+	h.exec(`INSERT INTO zz_leak VALUES ('y', '{}', jsonb_build_object('who', $1::text))`, zed)
+	h.startWorker()
+	id := h.requestAndApprove(zed, "key-fail-0000001")
+	eventually(t, "failed for good", func() bool {
+		st := h.erasureStatus(id)
+		return st["status"] == "failed" && st["attempts"].(float64) >= 5
+	})
+	time.Sleep(400 * time.Millisecond) // many backoffs of the test's length: it must not go on
+	st := h.erasureStatus(id)
+	if st["status"] != "failed" || st["attempts"].(float64) != 5 {
+		t.Fatalf("the erasure goes on: %v attempts %v", st["status"], st["attempts"])
+	}
+	v := st["domains"].(map[string]any)["verify"].(map[string]any)
+	if v["status"] != "failed" || !strings.Contains(fmt.Sprint(v["error"]), "zz_leak") {
+		t.Fatalf("the verification does not say where: %v", v)
+	}
+	if n := h.count(`SELECT count(*) FROM erasures WHERE id = $1::uuid AND subject_sealed IS NOT NULL`, id); n != 1 {
+		t.Fatalf("a failed erasure keeps its sealed subject for the operator")
+	}
+}
+
+func TestH6VerificationFailsLoudlyOnATableItCannotRead(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.exec(`CREATE TABLE zz_unreadable (note text)`) // no grant to the eraser role
+	h.startWorker()
+	id := h.requestAndApprove("someone-9", "key-read-0000001")
+	eventually(t, "failed for good", func() bool {
+		st := h.erasureStatus(id)
+		return st["status"] == "failed" && st["attempts"].(float64) >= 5
+	})
+	v := h.erasureStatus(id)["domains"].(map[string]any)["verify"].(map[string]any)
+	if !strings.Contains(fmt.Sprint(v["error"]), "zz_unreadable") {
+		t.Fatalf("%v", v)
+	}
+}
+
+// The credential held for a deletion: bound to its job and subject, not kept in memory once the job is finished anywhere, and a static
+// service credential is never sealed into a row.
+func TestH6SealedCredentialIsBoundToItsJobAndPruned(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	t1, _ := h.ask("bob", "", "bob's")
+	t2, _ := h.ask("carol", "", "carol's")
+	h.host.deleteReply = func(int, h6Del) int { return http.StatusBadGateway } // both jobs stay pending
+	h.startWorker()
+	h.must(202, "DELETE", "/v1/workspaces/us-ops/conversations/"+t1, "bob", nil)
+	h.call("DELETE", "/v1/workspaces/us-ops/conversations/"+t2, "carol", nil)
+	eventually(t, "both jobs tried", func() bool { return len(h.host.delCalls()) >= 2 })
+	// the sealed credential of bob's job moved into carol's row: it must not open there
+	h.stopWorker()
+	h.exec(`UPDATE thread_deletions SET sealed_token = (SELECT sealed_token FROM thread_deletions WHERE subject = 'bob') WHERE subject = 'carol'`)
+	h.host.mu.Lock()
+	h.host.dels, h.host.deleteReply = nil, nil
+	h.host.mu.Unlock()
+	h.startWorker()
+	eventually(t, "carol's job to wait", func() bool {
+		return h.count(`SELECT count(*) FROM thread_deletions WHERE subject = 'carol' AND state = 'awaiting_session'`) == 1
+	})
+	for _, d := range h.host.delCalls() {
+		if d.Thread == t2 {
+			t.Fatalf("carol's thread was deleted with another job's credential: %+v", d)
+		}
+	}
+	// memory: bob's job finishes in another process; this worker's copy of the credential goes
+	h.must(200, "GET", "/v1/workspaces/us-ops/conversations/"+t1+"/deletion", "bob", nil)
+	h.worker.Hold(h.sql(`SELECT id::text FROM thread_deletions WHERE subject = 'bob'`)[0], "a-token")
+	h.exec(`UPDATE thread_deletions SET status = 'done', step = 3, sealed_token = NULL WHERE subject = 'bob'`)
+	eventually(t, "the held credential to be pruned", func() bool { return h.worker.Held() == 0 })
+}
+
+func TestH6StaticCredentialIsNeverSealed(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	thread, _ := h.ask("bob", "", "q")
+	h.a.Dispatcher.Host = &dispatch.Downstream{Endpoint: h.host.srv.URL, Auth: dispatch.AuthStatic, Token: func() (string, error) { return "static-service-token", nil }}
+	h.host.deleteReply = func(n int, _ h6Del) int {
+		if n <= 2 {
+			return http.StatusBadGateway
+		}
+		return http.StatusNoContent
+	}
+	h.startWorker()
+	h.must(202, "DELETE", "/v1/workspaces/us-ops/conversations/"+thread, "bob", nil)
+	eventually(t, "two failed attempts", func() bool { return len(h.host.delCalls()) >= 2 })
+	// while the job is pending: no credential in its row, none in memory
+	if n := h.count(`SELECT count(*) FROM thread_deletions WHERE status = 'pending' AND sealed_token IS NULL`); n != 1 {
+		t.Fatalf("the pending job row holds a sealed credential")
+	}
+	if h.worker.Held() != 0 {
+		t.Fatalf("the worker holds a credential in memory")
+	}
+	h.waitDeleted("bob", thread)
+	for _, d := range h.host.delCalls() {
+		if d.Auth != "Bearer static-service-token" {
+			t.Fatalf("calls: %+v", h.host.delCalls())
+		}
+	}
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { Conversations } from '../src/Conversations.tsx';
+import { Conversations, purgeLegacyTitles } from '../src/Conversations.tsx';
 import { Launcher } from '../src/Launcher.tsx';
 import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
@@ -207,7 +207,8 @@ describe('a deleted conversation seen from a tab that still holds its id', () =>
     const side = screen.getByLabelText('对话列表');
     expect(within(side).queryByText('Another question')).toBeNull();
     expect((screen.getByLabelText('消息') as HTMLTextAreaElement).value).toBe('and then?'); // typed text is not lost
-    // sending again starts a new conversation
+    // sending again starts a new conversation (once the page has left the failed turn behind)
+    await waitFor(() => expect((screen.getByLabelText('发送') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByLabelText('发送'));
     await waitFor(() => expect(calls.invoke).toHaveLength(2));
     expect(calls.invoke[1][1]).not.toHaveProperty('threadId');
@@ -232,5 +233,32 @@ describe('the launcher and a deleted conversation', () => {
     fireEvent.click(screen.getByText('发起'));
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
     expect(invoke.mock.calls[1][1]).not.toHaveProperty('threadId');
+  });
+});
+
+describe('titles that an earlier version of the shell stored', () => {
+  const seed = () => {
+    localStorage.setItem('idp.conversation-title/us-ops/thr_old', 'Where is order 1001? my old question');
+    localStorage.setItem('idp.conversation-title/other-ws/thr_x', 'another old question');
+    localStorage.setItem('idp.conversation-agent/us-ops', 'orders/order.review');
+    localStorage.setItem('idp-workspace.theme', 'dark');
+  };
+  const titleKeys = () => Object.keys(localStorage).filter((k) => k.startsWith('idp.conversation-title/'));
+
+  it('purgeLegacyTitles removes every title key of every workspace and nothing else', () => {
+    seed();
+    purgeLegacyTitles(localStorage);
+    expect(titleKeys()).toEqual([]);
+    expect(localStorage.getItem('idp.conversation-agent/us-ops')).toBe('orders/order.review');
+    expect(localStorage.getItem('idp-workspace.theme')).toBe('dark');
+  });
+
+  it('the conversation page purges them on load', async () => {
+    seed();
+    const { api } = fakeApi();
+    render(<Conversations {...props(api)} />);
+    await screen.findByLabelText('对话列表');
+    expect(titleKeys()).toEqual([]);
+    expect(everythingStored()).not.toMatch(/old question/);
   });
 });

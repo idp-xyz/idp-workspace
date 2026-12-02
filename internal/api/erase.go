@@ -6,6 +6,7 @@ import (
 
 	"idp-workspace/adapters/store/postgres"
 	"idp-workspace/internal/authorization"
+	"idp-workspace/internal/dispatch"
 	"idp-workspace/internal/observability"
 	"idp-workspace/internal/transport"
 )
@@ -82,15 +83,15 @@ func (a *API) conversationDelete(r *http.Request, p authorization.Principal) (in
 	if err != nil {
 		return 0, nil, err
 	}
-	token, err := ds.Bearer(p)
-	if err != nil {
-		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error())
+	// the credential the job calls idp-host with: the member's own (taken now, sealed for the job); a static service credential of the
+	// workspace is not the member's and is not stored: the job uses it when it runs
+	token := ""
+	if ds.Auth != dispatch.AuthStatic {
+		if token, err = ds.Bearer(p); err != nil {
+			return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error())
+		}
 	}
-	sealed, err := a.Erase.Seal(p.Tenant, token)
-	if err != nil {
-		return 0, nil, err
-	}
-	job, created, err := a.Erase.Eraser.CreateDeletion(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, thread, sealed)
+	job, created, err := a.Erase.Eraser.CreateDeletion(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, thread, token)
 	if err != nil {
 		return 0, nil, err
 	}

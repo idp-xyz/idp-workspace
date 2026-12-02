@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,10 @@ var IdempotencyKeyRE = regexp.MustCompile(`^[A-Za-z0-9_.:-]{8,200}$`)
 func ErasedMarker(erasureID string) string { return "erased-" + erasureID[:8] }
 
 // ErasureDomains are the purge domains, in order; "verify" is the last.
-var ErasureDomains = []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "invocations", "verify"}
+var ErasureDomains = []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "references", "invocations", "verify"}
+
+// MaxErasureAttempts is how many times a failed erasure is tried: after that it stays failed, with its reasons in its domains, for an operator.
+const MaxErasureAttempts = 5
 
 const erasureCols = `id::text, status, domains, requested_by, coalesce(approved_by, ''), reason_sha256, attempts, created_at, updated_at, tenant_id::text, subject_sealed`
 
@@ -170,6 +174,9 @@ func (e *Eraser) ApproveErasure(ctx context.Context, tenant, id, by string) (*wo
 		if err != nil {
 			return fmt.Errorf("the sealed subject cannot be opened: %w", err)
 		}
+		if by == string(plain) {
+			return fail("CONFLICT", "the subject of an erasure cannot approve it")
+		}
 		if err := tombstoneSubject(ctx, tx, tenant, id, string(plain)); err != nil {
 			return err
 		}
@@ -263,8 +270,8 @@ func (e *Eraser) ClaimErasures(ctx context.Context, tenant string, lease time.Du
 	var out []string
 	err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `UPDATE erasures SET status = 'running', lease_until = now() + make_interval(secs => $1), updated_at = now()
-			WHERE id IN (SELECT id FROM erasures WHERE (status IN ('pending', 'failed') AND not_before <= now()) OR (status = 'running' AND lease_until < now())
-				ORDER BY not_before LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id::text`, lease.Seconds())
+			WHERE id IN (SELECT id FROM erasures WHERE (status = 'pending' AND not_before <= now()) OR (status = 'failed' AND attempts < $2 AND not_before <= now()) OR (status = 'running' AND lease_until < now())
+				ORDER BY not_before LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id::text`, lease.Seconds(), MaxErasureAttempts)
 		if err != nil {
 			return err
 		}
@@ -297,7 +304,7 @@ var purgeDomains = []purgeDomain{
 		if err != nil {
 			return 0, err
 		}
-		if err := e.deleteFiles(ctx, tx, `owner = $1`, p.subject); err != nil {
+		if err := e.deleteFiles(ctx, tx, p.tenant, `owner = $1`, p.subject); err != nil {
 			return 0, err
 		}
 		// what the subject's runs left of file tickets: their uses go, and the runs are marked as ended
@@ -311,11 +318,11 @@ var purgeDomains = []purgeDomain{
 		return n, e.endRuns(ctx, tx, p.tenant, runs)
 	}},
 	{"inbox", func(ctx context.Context, e *Eraser, tx pgx.Tx, p *purge) (int, error) {
-		// an item that is only the subject's (nobody else is assigned): its words go, and the assignee is the marker; an item shared with
+		// an item that is only the subject's (nobody else is assigned: no other subject, no role): its words go, and the assignee is the marker; an item shared with
 		// others only loses the subject from its assignees
 		tag, err := tx.Exec(ctx, `UPDATE inbox_items SET title = '[erased]', summary = '', sources = NULL, unverified_citations = NULL, knowledge_sources = NULL, unlisted_citations = NULL,
 				resolution = CASE WHEN resolution IS NULL THEN NULL ELSE resolution - 'note' END, entities = '[]', actions = '[]', assignee_subjects = ARRAY[$2::text], version = version + 1, updated_at = now()
-			WHERE assignee_subjects = ARRAY[$1::text]`, p.subject, p.marker)
+			WHERE assignee_subjects = ARRAY[$1::text] AND cardinality(assignee_roles) = 0`, p.subject, p.marker)
 		if err != nil {
 			return 0, err
 		}
@@ -353,6 +360,28 @@ var purgeDomains = []purgeDomain{
 		c, err := tx.Exec(ctx, `UPDATE audit_events SET resource_id = $2 WHERE resource_id = $1`, p.subject, p.marker)
 		return int(a.RowsAffected() + b.RowsAffected() + c.RowsAffected()), err
 	}},
+	{"references", func(ctx context.Context, e *Eraser, tx pgx.Tx, p *purge) (int, error) {
+		// other members' rows that name the subject by id in a structured field (an entity, an item's reference, an invocation's target, an audit
+		// detail) keep their content and name the marker instead: the exact id is replaced wherever it is a JSON string. Free text is not touched
+		total := 0
+		for _, c := range []struct{ table, column, extra string }{
+			{"work_contexts", "context", ", version = version + 1, updated_at = now()"},
+			{"inbox_items", "entities", ", version = version + 1, updated_at = now()"},
+			{"inbox_items", "actions", ""},
+			{"inbox_items", "ref", ""},
+			{"inbox_items", "resolution", ""},
+			{"action_invocations", "target", ""},
+			{"audit_events", "detail", ""},
+		} {
+			tag, err := tx.Exec(ctx, `UPDATE `+c.table+` SET `+c.column+` = erase_json_replace(`+c.column+`, $1, $2)`+c.extra+`
+				WHERE `+c.column+` IS NOT NULL AND (strpos(`+c.column+`::text, $1) > 0 OR strpos(`+c.column+`::text, $3) > 0)`, p.subject, p.marker, jsonInner(p.subject))
+			if err != nil {
+				return 0, err
+			}
+			total += int(tag.RowsAffected())
+		}
+		return total, nil
+	}},
 	{"invocations", func(ctx context.Context, e *Eraser, tx pgx.Tx, p *purge) (int, error) {
 		// the target's answers (a run's reference, a webhook's body, an error's message) become a tombstone; the digests, the idempotency key
 		// and the request hash could confirm a guessed request and go too; the row stays, as the marker's
@@ -364,10 +393,85 @@ var purgeDomains = []purgeDomain{
 	}},
 }
 
-// verifyTables are the tables that can hold a member's content; the scan looks in each, row by row as text, for the subject's id.
-// workspace_members is not among them: membership ends with the account (runbook step 0), not here. The erasure record holds an HMAC.
-var verifyTables = []string{"action_invocations", "work_contexts", "inbox_items", "inbox_marks", "member_files", "audit_events", "connection_pending", "thread_deletions",
-	"run_tombstones", "file_ticket_uses", "file_runs_ended"}
+// verifyExcluded are the tables the verification does not read, and why: the record of the processing (an HMAC), the memberships (they
+// end with the account, runbook step 0), and the administrators' records of what they configured (published, installed, created: the
+// accountability records of the design's section 9, kept with their retention). Every other table of the database is read.
+var verifyExcluded = map[string]bool{"erasures": true, "schema_migrations": true, "tenants": true, "workspace_members": true, "workspaces": true, "installations": true, "app_releases": true}
+
+// VerifyNotCovered is what the verification does not look for: a mention of the subject in free text inside someone else's content (the
+// title or summary of another member's item, a message in an app's own backend). Exact references in structured fields are covered.
+const VerifyNotCovered = "free-text mentions of the subject inside other members' content"
+
+// jsonInner is the subject as it appears inside a JSON string (quotes, backslashes and control characters escaped), without the quotes.
+func jsonInner(subject string) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(subject)
+	s := strings.TrimSpace(b.String())
+	return s[1 : len(s)-1]
+}
+
+// verifySubject reads every table of the public schema that is not excluded, as the catalog lists them, and looks for the subject as an
+// exact value: a text column equal to it, a text array holding it, a JSON column holding it as a string. A table it cannot read is an
+// error, not a pass. It returns "table.column(rows)" for each place it finds the subject, never a value.
+func verifySubject(ctx context.Context, tx pgx.Tx, subject string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT c.relname, a.attname, t.typname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped JOIN pg_type t ON t.oid = a.atttypid
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND t.typname IN ('text', 'varchar', 'bpchar', '_text', '_varchar', 'json', 'jsonb') ORDER BY 1, 2`)
+	if err != nil {
+		return nil, err
+	}
+	type col struct{ table, name, typ string }
+	var cols []col
+	for rows.Next() {
+		var c col
+		if err := rows.Scan(&c.table, &c.name, &c.typ); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if !verifyExcluded[c.table] {
+			cols = append(cols, c)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	quoted := `"` + jsonInner(subject) + `"`
+	var found []string
+	for _, c := range cols {
+		var cond string
+		arg := subject
+		switch c.typ {
+		case "_text", "_varchar":
+			cond = `$1 = ANY("` + c.name + `")`
+		case "json", "jsonb":
+			cond, arg = `strpos("`+c.name+`"::text, $1) > 0`, quoted
+		default:
+			cond = `"` + c.name + `" = $1`
+		}
+		// a savepoint per column: a table the role cannot read is reported by name, and the others are still read
+		if _, err := tx.Exec(ctx, `SAVEPOINT verify_col`); err != nil {
+			return nil, err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM "`+c.table+`" WHERE `+cond, arg).Scan(&n); err != nil {
+			var pg *pgconn.PgError
+			code := ""
+			if errors.As(err, &pg) {
+				code = pg.Code
+			}
+			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT verify_col`)
+			return nil, fmt.Errorf("the verification cannot read table %s (%s %s)", c.table, c.typ, code)
+		}
+		_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT verify_col`)
+		if n > 0 {
+			found = append(found, fmt.Sprintf("%s.%s(%d)", c.table, c.name, n))
+		}
+	}
+	return found, nil
+}
 
 func count(ctx context.Context, tx pgx.Tx, q string, args ...any) (int, error) {
 	var n int
@@ -444,20 +548,16 @@ func (e *Eraser) PurgeErasure(ctx context.Context, tenant, id string) error {
 			return e.failErasure(ctx, tenant, id, dom.name, err)
 		}
 	}
-	// verification: the subject's id is nowhere in what is left
+	// the objects of the deleted files go before the verification (a failed delete fails the erasure here, and the tombstones stay)
+	if err := e.FlushObjects(ctx, tenant); err != nil {
+		return e.failErasure(ctx, tenant, id, "files", err)
+	}
+	// verification: the subject's id is nowhere in what is left (structured fields; see VerifyNotCovered for what it does not look for)
 	var found []string
 	err = e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		found = nil
-		for _, t := range verifyTables {
-			var n int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM `+t+` x WHERE strpos(x::text, $1) > 0`, p.subject).Scan(&n); err != nil {
-				return err
-			}
-			if n > 0 {
-				found = append(found, fmt.Sprintf("%s:%d", t, n))
-			}
-		}
-		return nil
+		var err error
+		found, err = verifySubject(ctx, tx, p.subject)
+		return err
 	})
 	if err != nil {
 		return e.failErasure(ctx, tenant, id, "verify", err)
@@ -499,7 +599,16 @@ func (e *Eraser) failErasure(ctx context.Context, tenant, id, domain string, cau
 		} else if err := setDomain(ctx, tx, id, domain, failed); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE erasures SET status = 'failed', attempts = attempts + 1, lease_until = NULL, not_before = now() + make_interval(secs => least(300, 5 * power(2, least(attempts, 6)))), updated_at = now() WHERE id = $1`, id)
+		var attempts int
+		if err := tx.QueryRow(ctx, `SELECT attempts FROM erasures WHERE id = $1 FOR UPDATE`, id).Scan(&attempts); err != nil {
+			return err
+		}
+		delay := 5 * time.Second << min(attempts, 6)
+		if e.ErasureBackoff != nil {
+			delay = e.ErasureBackoff(attempts)
+		}
+		delay = min(delay, 5*time.Minute)
+		_, err := tx.Exec(ctx, `UPDATE erasures SET status = 'failed', attempts = attempts + 1, lease_until = NULL, not_before = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1`, id, delay.Seconds())
 		return err
 	})
 	if werr != nil {

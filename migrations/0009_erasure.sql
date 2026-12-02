@@ -12,9 +12,10 @@ END $$;
 
 -- the durable deletion job of one conversation (a member's thread): tombstone the runs, delete at idp-host, clean here. The row
 -- stays when it is done: it is the tombstone of the thread (a deleted id answers 410 to the member who owned it, never 404).
--- step: 0 nothing done, 1 the runs are tombstoned, 2 idp-host has deleted the thread, 3 this workspace is cleaned (= done).
--- sealed_token: the member's credential for idp-host (AES-GCM under a key derived from the erasure master key), kept only until
--- step 2 and only when that key is configured; state 'awaiting_session' says the credential was refused or is missing.
+-- step: 0 nothing done, 1 the runs are tombstoned, 2 this workspace is cleaned (nothing of the conversation is visible here any more),
+-- 3 idp-host has deleted the thread (= done). The local cleanup does not wait for idp-host, which needs the member's credential.
+-- sealed_token: the member's credential for idp-host (AES-GCM under a key derived from the erasure master key, bound to tenant, job and
+-- subject), kept only until step 3, only when that key is configured and never for a static service credential; state 'awaiting_session' says the credential was refused or is missing.
 CREATE TABLE thread_deletions (
   id           uuid PRIMARY KEY,
   tenant_id    uuid NOT NULL REFERENCES tenants(id),
@@ -77,10 +78,38 @@ CREATE UNIQUE INDEX erasures_one_per_subject ON erasures (tenant_id, subject_hma
 CREATE UNIQUE INDEX erasures_one_per_key ON erasures (tenant_id, requested_by, idem_key);
 CREATE INDEX erasures_due ON erasures (not_before) WHERE status IN ('pending', 'running', 'failed');
 
+-- an object of a file the cleanup deleted, until the object is deleted too: the rows go in the transaction, the objects after it commits
+-- (a row never names an object that is gone), and a failed object delete is tried again from here
+CREATE TABLE file_object_tombstones (
+  tenant_id  uuid NOT NULL REFERENCES tenants(id),
+  object_key text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, object_key)
+);
+
+-- replaces every string equal to old by new, anywhere in a JSON document: the references to an erased subject in other members' rows
+CREATE FUNCTION erase_json_replace(j jsonb, old text, new text) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $f$
+DECLARE r jsonb;
+BEGIN
+  CASE jsonb_typeof(j)
+    WHEN 'string' THEN
+      IF j #>> '{}' = old THEN RETURN to_jsonb(new); END IF;
+      RETURN j;
+    WHEN 'array' THEN
+      SELECT coalesce(jsonb_agg(erase_json_replace(e, old, new) ORDER BY ord), '[]'::jsonb) INTO r FROM jsonb_array_elements(j) WITH ORDINALITY AS t(e, ord);
+      RETURN r;
+    WHEN 'object' THEN
+      SELECT coalesce(jsonb_object_agg(key, erase_json_replace(value, old, new)), '{}'::jsonb) INTO r FROM jsonb_each(j);
+      RETURN r;
+    ELSE
+      RETURN j;
+  END CASE;
+END $f$;
+
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['thread_deletions', 'run_tombstones', 'erasures'] LOOP
+  FOREACH t IN ARRAY ARRAY['thread_deletions', 'run_tombstones', 'erasures', 'file_object_tombstones'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY tenant_isolation ON %I USING (tenant_id = current_tenant()) WITH CHECK (tenant_id = current_tenant())', t);
@@ -95,12 +124,15 @@ GRANT SELECT ON thread_deletions, run_tombstones, erasures TO idp_ws_app;
 GRANT SELECT ON tenants, schema_migrations TO idp_ws_eraser;
 GRANT SELECT, INSERT, UPDATE, DELETE ON thread_deletions TO idp_ws_eraser;
 GRANT SELECT, INSERT ON run_tombstones TO idp_ws_eraser;
-GRANT SELECT, INSERT, UPDATE ON erasures TO idp_ws_eraser;
+GRANT SELECT, INSERT ON erasures TO idp_ws_eraser;
+GRANT UPDATE (status, domains, attempts, approved_by, approved_at, not_before, lease_until, updated_at, subject_sealed, verified_at) ON erasures TO idp_ws_eraser;
 GRANT SELECT ON action_invocations TO idp_ws_eraser;
-GRANT UPDATE (subject, result, error, input_digest, idempotency_key, request_sha256) ON action_invocations TO idp_ws_eraser;
+GRANT UPDATE (subject, result, error, target, input_digest, idempotency_key, request_sha256) ON action_invocations TO idp_ws_eraser;
 GRANT SELECT, DELETE ON inbox_items, inbox_marks, work_contexts, member_files, file_ticket_uses, connection_pending TO idp_ws_eraser;
-GRANT UPDATE (title, summary, sources, unverified_citations, knowledge_sources, unlisted_citations, resolution, assignee_subjects, entities, actions, version, updated_at) ON inbox_items TO idp_ws_eraser;
+GRANT UPDATE (title, summary, sources, unverified_citations, knowledge_sources, unlisted_citations, resolution, assignee_subjects, entities, actions, ref, version, updated_at) ON inbox_items TO idp_ws_eraser;
+GRANT UPDATE (context, version, updated_at) ON work_contexts TO idp_ws_eraser;
 GRANT SELECT, INSERT ON file_runs_ended TO idp_ws_eraser;
+GRANT SELECT, INSERT, DELETE ON file_object_tombstones TO idp_ws_eraser;
 GRANT SELECT, INSERT ON audit_events TO idp_ws_eraser;
 GRANT UPDATE (subject, resource_id, detail) ON audit_events TO idp_ws_eraser;
 GRANT USAGE ON SEQUENCE audit_events_id_seq TO idp_ws_eraser;

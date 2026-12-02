@@ -267,6 +267,7 @@ func (h *h6) openEraser() {
 		h.t.Fatal(err)
 	}
 	er.Blobs = h.blobs
+	er.ErasureBackoff = func(int) time.Duration { return 20 * time.Millisecond }
 	h.er = er
 	h.worker = &erase.Worker{Eraser: er, Host: h.a.Dispatcher.Host, Interval: 40 * time.Millisecond, Backoff: func(int) time.Duration { return 80 * time.Millisecond }}
 	h.a.Erase = h.worker
@@ -290,6 +291,8 @@ func (h *h6) stopWorker() {
 	if h.er != nil {
 		h.er.Close()
 		h.er = nil
+		// a service that stops in the middle of a job leaves its lease, which expires after two minutes; the test does not wait for that
+		h.exec(`UPDATE thread_deletions SET lease_until = NULL`)
 	}
 }
 

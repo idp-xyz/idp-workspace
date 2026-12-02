@@ -61,6 +61,17 @@ function takesMessage(schema: Record<string, unknown>): boolean {
 
 // The browser keeps the member's choice of agent (an app/action name) and nothing they wrote: a conversation's title is read from idp-host
 // (the thread's first message) when the list is shown and lives in memory only (H6).
+const LEGACY_TITLE_PREFIX = 'idp.conversation-title/';
+
+/** an earlier shell kept each conversation's first question under idp.conversation-title/<workspace>/<thread>: those are the member's words, so they are removed on load (H6) */
+export function purgeLegacyTitles(store: Pick<Storage, 'length' | 'key' | 'removeItem'> = localStorage): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < store.length; i++) { const k = store.key(i); if (k && k.startsWith(LEGACY_TITLE_PREFIX)) keys.push(k); }
+    keys.forEach((k) => store.removeItem(k));
+  } catch { /* storage not available: nothing was kept there */ }
+}
+
 const AGENT_KEY = (ws: string) => `idp.conversation-agent/${ws}`;
 
 export interface ConversationsProps {
@@ -86,6 +97,7 @@ const ConnectionPromptContext = createContext<ConnectionPrompt>({ titleOf: (id) 
 const KnowledgeContext = createContext<KnowledgeActions | undefined>(undefined);
 
 export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConnection, knowledge, pollMs = 1500 }: ConversationsProps) {
+  useEffect(() => { purgeLegacyTitles(); }, []);
   const [roles, setRoles] = useState<string[] | null | undefined>(undefined);
   const [list, setList] = useState<Conversation[]>([]);
   const [titles, setTitles] = useState<Record<string, string>>({});
