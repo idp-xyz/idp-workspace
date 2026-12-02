@@ -851,3 +851,21 @@ Go（`internal/api/knowledge_test.go`、`internal/workspace/sources_test.go`、`
 | the front-end KnowledgeBase type is the contract's (a property removed from the schema) | 1：the base the page reads is the base the workspace sends |
 
 **验证**：`make test`；`apps/web`：`npm run typecheck`、`npm test`（vitest 238 个）、`vite build`。没有碰存储，没有再跑集成测试。没有跑真实浏览器。
+
+### 与 CMI 的最后对齐（接 D36-9 到 D36-17；2026-12-02 决策人委托维护方决定）
+
+CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定如下。**D36-12 里"反斜杠是字符"的向量作废，D36-17 里 `reason` 的位置与 D35-9 里 Markdown 与文本"不写 `awaitsOriginal`"改为下面的。**
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D36-18 | **文件名里有反斜杠也拒绝**（逐个上传时，该文件标"失败"并说原因：Windows 上打的压缩包拿它当路径分隔符）；同时把行分隔符 U+2028 与段分隔符 U+2029 也列入拒绝（CMI 本来就拒）。共用向量 `tests/vectors/kb-uri-vectors.json` 更新为 44 条：反斜杠那条移到"被拒"一组，另加 U+2028、U+2029 两条被拒的；其余不变。请 CMI 逐字节重新复制 | 与 CMI 对 zip 条目的规则一致，同一个文件的两条路只在"拒不拒"上不再有差别 |
+| D36-19 | **导入请求必须带长度**：Workspace 把成员请求的 `Content-Length` 原样带给 CMI（不分块），没有长度的导入请求自己回 411 `LENGTH_REQUIRED`，不问 CMI。原件的上传仍可不带长度 | CMI 按 `Content-Length` 精确预留缓冲，分块的体它要预留两倍 |
+| D36-20 | **Markdown 与纯文本也发 `awaitsOriginal: true`**（加 `text`），随后 `PUT …/original`：这样原件才是让版本生效、或发现它是副本的那一步，与 zip 的条目一致（CMI 那一侧正在加这个形状，说明出来之前按描述写）。文件按 UTF-8 **逐字节**读成文字：字节顺序标记与换行原样保留，**不是有效 UTF-8 的文件在页面上就拒**（说"请先转成 UTF-8"），不发出去。`PUT` 回 422（字节与文字不符）时，该文件标失败并说"写进去的文字与文件的字节对不上……请确认文件是 UTF-8 文本"，写下的版本照 D36-11 撤回。PDF 的 422 不用这句话 | 原件必须等于文字，CMI 才接受 |
+| D36-21 | **名字确认**：分页 `?after=`、`limit`（缺省 100、至多 1000）、`next`；失效别名的原因在 **`duplicateOf.reason`**（不再读顶层的 `reason`），`withdrawn`、`expired`、`erased`、`failed`、`replaced` 五种各有说明（"已被撤回"、"已过期"、"已被擦除"、"转换失败，已不在"、"已被新版本替换"）；导入上传 5 分钟 | |
+| D36-22 | **两个新的 429 分开说**：`IMPORT_LIMIT`（每人同时 3 个导入、租户 10 个、排队的压缩包合计 1 GiB）写明数字并说"等一个导入结束再传"，**不自动重试**（它是进行中的导入的数目，等一下不会好；重试只给上传并发的 `RATE_LIMITED`）；报错的 `RATE_LIMITED`（每人每小时 20 次）在文档页与引用列表的报错表单里说"报错太频繁：每小时最多 20 次"，已写的字保留 | |
+
+**写测试的顺序与红**：向量文件先改，其余测试先写，在当时的代码上跑出红：Go 一个（没有长度的导入得 202 而不是 411）；前端 12 个——共用向量一个（反斜杠、U+2028/2029）、Markdown 与文本三个（BOM 与换行原样、非 UTF-8 拒绝、422 的说明）、原有的 Markdown 用例一个（现在要 `awaitsOriginal`）、`IMPORT_LIMIT` 不重试与说明三个（含组件）、报错限流三个、失效别名一个。"导入请求带长度、不分块"在 Go 里本来就是绿的（Go 的客户端设了 `ContentLength` 就不会分块），测试把它钉住。
+
+**拿掉一个控制、看测试失败**（2026-12-02 自己跑过，16 项：Go 1、前端 15，最终每一项都被抓住；第一次前端那批因为我的脚本里一个模式写错（`\u2028` 被替换成了真的字符）整批没跑，改正后重跑）：没有长度的导入回 411；反斜杠与行、段分隔符被拒；Markdown 与文本也等原件；非 UTF-8 被拒；字节顺序标记保留；422 的说明；`IMPORT_LIMIT` 不重试；`IMPORT_LIMIT` 的说明；报错限流的说明；文档页与引用列表的报错都用这句；失效别名的原因读 `duplicateOf.reason`；`expired`、`erased`、`failed` 各自的说明。
+
+**验证**：`make test`；`apps/web`：`npm run typecheck`、`npm test`（vitest 248 个）、`vite build`。
