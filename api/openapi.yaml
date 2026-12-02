@@ -158,7 +158,7 @@ paths:
       responses: {'202': {description: '{importId}'}, '413': {$ref: '#/components/responses/Error'}, '415': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}}
   /v1/knowledge/imports/{id}:
     parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}}]
-    get: {summary: 'The import job: {status: running|done|failed, entries: [{path, uri, documentId?, duplicateOf?, error?}], counts}; only its starter and administrators see it (404 otherwise). ws-member', responses: {'200': {description: the job}, '404': {$ref: '#/components/responses/Error'}}}
+    get: {summary: 'The import job, paged: ?after= (the `next` of the page before: a whole number) and ?limit= (1 to 1000) are forwarded to idp-cmi and checked here first (422 INVALID, idp-cmi not asked); a page without `next` is the last. {status: running|done|failed, entries: [{path, uri, documentId?, duplicateOf?, error?}], counts}; only its starter and administrators see it (404 otherwise). ws-member', responses: {'200': {description: the job}, '404': {$ref: '#/components/responses/Error'}}}
   /v1/me/connections:
     get:
       summary: 'The connected services (D30; contract 1.4.0): the third-party MCP services idp-mcp-bridge offers, with the caller''s own state of each (not_required, not_connected, connected, reauthorization_required with a reason) and, for an operator, the reviewer account''s. Called at the bridge with the caller''s own token exchanged for the bridge''s audience; every field re-checked. Only with targets.connections: without it there is no such route (404) and /v1/me says connections:false. 502 CONNECTIONS_UNAVAILABLE. ws-member'

@@ -799,7 +799,7 @@ func TestKnowledgeImportStatusRefusesACursorOrALimitThatIsNotOneBeforeIdpCMIIsAs
 	f := newFakeCMI(t, map[string]string{"bob-token": "bob"})
 	srv := kbServer(t, f.downstream())
 	for _, q := range []string{"?after=abc", "?after=-1", "?after=1.5", "?after=", "?after=%20", "?after=1;2", "?after=99999999999", "?after=" + strings.Repeat("9", 50),
-		"?limit=0", "?limit=-5", "?limit=1001", "?limit=x", "?limit=1.5", "?limit=99999999999", "?limit=1%0A", "?after=1&limit=0"} {
+		"?limit=0", "?limit=-5", "?limit=+5", "?limit=007", "?limit=1001", "?limit=x", "?limit=1.5", "?limit=99999999999", "?limit=1%0A", "?after=1&limit=0"} {
 		resp, raw := kbCall(t, srv, "GET", "/v1/knowledge/imports/imp-1"+q, "bob-token", nil, nil)
 		if q == "?after=" { // an empty value is no value
 			if resp.StatusCode != 200 {
