@@ -80,30 +80,60 @@ CREATE INDEX erasures_due ON erasures (not_before) WHERE status IN ('pending', '
 
 -- an object of a file the cleanup deleted, until the object is deleted too: the rows go in the transaction, the objects after it commits
 -- (a row never names an object that is gone), and a failed object delete is tried again from here
+-- ref is the deletion job or the erasure that made the tombstone: each flushes its own keys only, so an object the store refuses for good
+-- holds back no one else; a sweep retries them all, best effort (tried_at orders it so no key starves the others)
 CREATE TABLE file_object_tombstones (
   tenant_id  uuid NOT NULL REFERENCES tenants(id),
   object_key text NOT NULL,
+  ref        uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
+  tried_at   timestamptz,
   PRIMARY KEY (tenant_id, object_key)
 );
 
--- replaces every string equal to old by new, anywhere in a JSON document: the references to an erased subject in other members' rows
-CREATE FUNCTION erase_json_replace(j jsonb, old text, new text) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $f$
+-- What names a person, and only that, is pseudonymized in other members' rows (an id such as 1001 may also be an order number):
+--  erase_json_replace_keys: the value of a principal key (subject, member, actor, by, ...) equal to old, anywhere in the document;
+--  erase_entity_refs: the id of an entity reference ({type, id}) whose type is one of the person types and whose id is old;
+-- and the two predicates the verification uses to look for exactly those.
+CREATE FUNCTION erase_json_replace_keys(j jsonb, keys text[], old text, new text) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $f$
 DECLARE r jsonb;
 BEGIN
   CASE jsonb_typeof(j)
-    WHEN 'string' THEN
-      IF j #>> '{}' = old THEN RETURN to_jsonb(new); END IF;
-      RETURN j;
     WHEN 'array' THEN
-      SELECT coalesce(jsonb_agg(erase_json_replace(e, old, new) ORDER BY ord), '[]'::jsonb) INTO r FROM jsonb_array_elements(j) WITH ORDINALITY AS t(e, ord);
+      SELECT coalesce(jsonb_agg(erase_json_replace_keys(e, keys, old, new) ORDER BY ord), '[]'::jsonb) INTO r FROM jsonb_array_elements(j) WITH ORDINALITY AS t(e, ord);
       RETURN r;
     WHEN 'object' THEN
-      SELECT coalesce(jsonb_object_agg(key, erase_json_replace(value, old, new)), '{}'::jsonb) INTO r FROM jsonb_each(j);
+      SELECT coalesce(jsonb_object_agg(key, CASE WHEN key = ANY(keys) AND jsonb_typeof(value) = 'string' AND value #>> '{}' = old THEN to_jsonb(new)
+                                                  ELSE erase_json_replace_keys(value, keys, old, new) END), '{}'::jsonb) INTO r FROM jsonb_each(j);
       RETURN r;
     ELSE
       RETURN j;
   END CASE;
+END $f$;
+
+CREATE FUNCTION erase_json_has_key(j jsonb, keys text[], old text) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$
+BEGIN
+  CASE jsonb_typeof(j)
+    WHEN 'array' THEN
+      RETURN EXISTS (SELECT 1 FROM jsonb_array_elements(j) e WHERE erase_json_has_key(e, keys, old));
+    WHEN 'object' THEN
+      RETURN EXISTS (SELECT 1 FROM jsonb_each(j) WHERE (key = ANY(keys) AND jsonb_typeof(value) = 'string' AND value #>> '{}' = old) OR erase_json_has_key(value, keys, old));
+    ELSE
+      RETURN false;
+  END CASE;
+END $f$;
+
+CREATE FUNCTION erase_entity_refs(arr jsonb, types text[], old text, new text) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $f$
+BEGIN
+  IF arr IS NULL OR jsonb_typeof(arr) <> 'array' THEN RETURN arr; END IF;
+  RETURN (SELECT coalesce(jsonb_agg(CASE WHEN jsonb_typeof(e) = 'object' AND e->>'type' = ANY(types) AND e->>'id' = old THEN jsonb_set(e, '{id}', to_jsonb(new)) ELSE e END ORDER BY ord), '[]'::jsonb)
+          FROM jsonb_array_elements(arr) WITH ORDINALITY AS t(e, ord));
+END $f$;
+
+CREATE FUNCTION erase_has_entity(arr jsonb, types text[], old text) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$
+BEGIN
+  IF arr IS NULL OR jsonb_typeof(arr) <> 'array' THEN RETURN false; END IF;
+  RETURN coalesce((SELECT bool_or(jsonb_typeof(e) = 'object' AND e->>'type' = ANY(types) AND e->>'id' = old) FROM jsonb_array_elements(arr) e), false);
 END $f$;
 
 DO $$
@@ -133,6 +163,7 @@ GRANT UPDATE (title, summary, sources, unverified_citations, knowledge_sources, 
 GRANT UPDATE (context, version, updated_at) ON work_contexts TO idp_ws_eraser;
 GRANT SELECT, INSERT ON file_runs_ended TO idp_ws_eraser;
 GRANT SELECT, INSERT, DELETE ON file_object_tombstones TO idp_ws_eraser;
+GRANT UPDATE (tried_at) ON file_object_tombstones TO idp_ws_eraser;
 GRANT SELECT, INSERT ON audit_events TO idp_ws_eraser;
 GRANT UPDATE (subject, resource_id, detail) ON audit_events TO idp_ws_eraser;
 GRANT USAGE ON SEQUENCE audit_events_id_seq TO idp_ws_eraser;

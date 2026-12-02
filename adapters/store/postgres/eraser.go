@@ -32,6 +32,8 @@ type Eraser struct {
 	TicketKeep time.Duration
 	// ErasureBackoff is the delay before the n-th retry of a failed erasure (default 5s doubling to 5 minutes).
 	ErasureBackoff func(attempts int) time.Duration
+	// PersonTypes are the entity types whose id names a person (default member, employee, user, person): only such references to an erased subject are pseudonymized.
+	PersonTypes []string
 }
 
 // OpenEraser connects as the eraser login and verifies the role: it must be a member of idp_ws_eraser and able to neither bypass
@@ -496,7 +498,7 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM work_contexts WHERE subject = $1 AND (context->>'thread' = $2 OR context->>'itemId' = ANY($3))`, d.Subject, d.Thread, items); err != nil {
 			return err
 		}
-		if err := e.deleteFiles(ctx, tx, d.Tenant, `owner = $1 AND source = ANY($2)`, d.Subject, sources); err != nil {
+		if err := e.deleteFiles(ctx, tx, d.Tenant, d.ID, `owner = $1 AND source = ANY($2)`, d.Subject, sources); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM file_ticket_uses WHERE run = ANY($1)`, runs); err != nil {
@@ -511,7 +513,7 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 	if err != nil {
 		return err
 	}
-	if err := e.FlushObjects(ctx, d.Tenant); err != nil {
+	if err := e.FlushObjects(ctx, d.Tenant, d.ID); err != nil {
 		return err
 	}
 	return e.InTenant(ctx, d.Tenant, func(tx pgx.Tx) error {
@@ -523,7 +525,7 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 // deleteFiles deletes the rows selected by where (with its arguments) and writes a tombstone for each object they named, in the same
 // transaction. The objects are deleted by FlushObjects after the commit: a row never names an object that is gone, and an object that
 // cannot be deleted now is still named by a tombstone and is tried again.
-func (e *Eraser) deleteFiles(ctx context.Context, tx pgx.Tx, tenant, where string, args ...any) error {
+func (e *Eraser) deleteFiles(ctx context.Context, tx pgx.Tx, tenant, ref, where string, args ...any) error {
 	rows, err := tx.Query(ctx, `DELETE FROM member_files WHERE `+where+` RETURNING coalesce(object_key, '')`, args...)
 	if err != nil {
 		return err
@@ -544,19 +546,47 @@ func (e *Eraser) deleteFiles(ctx context.Context, tx pgx.Tx, tenant, where strin
 		return err
 	}
 	for _, k := range keys {
-		if _, err := tx.Exec(ctx, `INSERT INTO file_object_tombstones (tenant_id, object_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, tenant, k); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO file_object_tombstones (tenant_id, object_key, ref) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, tenant, k, ref); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// FlushObjects deletes the objects named by the tenant's tombstones and then the tombstones. An object that is not there counts as
-// deleted; any other failure leaves its tombstone for the next try and is returned.
-func (e *Eraser) FlushObjects(ctx context.Context, tenant string) error {
+// FlushObjects deletes the objects that one job or erasure (ref) tombstoned, and then their tombstones. An object that is not there counts as
+// deleted; any other failure leaves its tombstone for the next try and is returned, to that job or erasure only: it never looks at
+// another's keys, so an object the store refuses for good holds back nobody else.
+func (e *Eraser) FlushObjects(ctx context.Context, tenant, ref string) error {
+	failed, err := e.flush(ctx, tenant, `ref = $1::uuid`, ref, 500)
+	if err != nil {
+		return err
+	}
+	return failed
+}
+
+// SweepObjects retries the tenant's tombstones that are left (an object the store could not delete when its job or erasure ran), best
+// effort: it goes past a key that fails, and what it returns is for the log, never a reason to fail a job or an erasure. The ones tried
+// longest ago go first, so a key that never goes does not starve the others.
+func (e *Eraser) SweepObjects(ctx context.Context, tenant string) error {
+	failed, err := e.flush(ctx, tenant, `true`, nil, 200)
+	if err != nil {
+		return err
+	}
+	return failed
+}
+
+// flush deletes up to limit tombstoned objects selected by where (one argument, or none); it returns the first object failure, and a
+// database error separately. Every key is tried even after one fails, the failed ones are marked as tried.
+func (e *Eraser) flush(ctx context.Context, tenant, where string, arg any, limit int) (failed error, err error) {
 	var keys []string
-	err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT object_key FROM file_object_tombstones ORDER BY created_at LIMIT 500`)
+	err = e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		args := []any{limit}
+		q := `SELECT object_key FROM file_object_tombstones WHERE ` + where + ` ORDER BY tried_at NULLS FIRST, created_at LIMIT $1`
+		if arg != nil {
+			q = `SELECT object_key FROM file_object_tombstones WHERE ` + strings.Replace(where, "$1", "$2", 1) + ` ORDER BY tried_at NULLS FIRST, created_at LIMIT $1`
+			args = append(args, arg)
+		}
+		rows, err := tx.Query(ctx, q, args...)
 		if err != nil {
 			return err
 		}
@@ -571,31 +601,30 @@ func (e *Eraser) FlushObjects(ctx context.Context, tenant string) error {
 		return rows.Err()
 	})
 	if err != nil || len(keys) == 0 {
-		return err
+		return nil, err
 	}
 	if e.Blobs == nil {
-		return errors.New("a file is in the object store, which is not configured")
+		return errors.New("a file is in the object store, which is not configured"), nil
 	}
-	var first error
-	var done []string
+	var done, bad []string
 	for _, k := range keys {
-		if err := e.Blobs.Delete(ctx, k); err != nil { // a missing object is the store's success
-			if first == nil {
-				first = fmt.Errorf("object not deleted: %w", err)
+		if derr := e.Blobs.Delete(ctx, k); derr != nil { // a missing object is the store's success
+			if failed == nil {
+				failed = fmt.Errorf("object not deleted: %w", derr)
 			}
+			bad = append(bad, k)
 			continue
 		}
 		done = append(done, k)
 	}
-	if len(done) > 0 {
-		if err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `DELETE FROM file_object_tombstones WHERE object_key = ANY($1)`, done)
-			return err
-		}); err != nil {
+	err = e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM file_object_tombstones WHERE object_key = ANY($1)`, done); err != nil {
 			return err
 		}
-	}
-	return first
+		_, err := tx.Exec(ctx, `UPDATE file_object_tombstones SET tried_at = now() WHERE object_key = ANY($1)`, bad)
+		return err
+	})
+	return failed, err
 }
 
 // endRuns marks runs as ended for file tickets: a ticket that has not expired yet stops working.

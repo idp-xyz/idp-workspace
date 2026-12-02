@@ -14,6 +14,8 @@
 //	IDP_MIGRATION_DATABASE_URL   schema owner connection (migrate, ensure-login, ensure-eraser-login, seed-tenant)
 //	IDP_ERASER_DATABASE_URL      erasure connection (a member of idp_ws_eraser, never of idp_ws_app; H6): deleting conversations and erasing subjects; off when
 //	                             unset (those routes then answer 503)
+//	IDP_WORKSPACE_ERASURE_PERSON_TYPES  comma-separated entity types whose id names a person (default member,employee,user,person): an erased subject is
+//	                             pseudonymized only in references of those types
 //	IDP_WORKSPACE_ERASURE_KEY[_FILE]  master key (>= 32 bytes) of the HMAC of an erased subject and of the sealing of a deleting member's credential;
 //	                             without it no erasure can be requested and a deletion job holds the credential in memory only
 //	IDP_WORKSPACE_LISTEN         default 127.0.0.1:8560
@@ -302,6 +304,13 @@ func serve(log *slog.Logger) error {
 		}
 		defer er.Close()
 		er.Blobs = store.Blobs
+		if v := env("IDP_WORKSPACE_ERASURE_PERSON_TYPES", ""); v != "" { // entity types whose id names a person
+			for _, t := range strings.Split(v, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					er.PersonTypes = append(er.PersonTypes, t)
+				}
+			}
+		}
 		eraseWorker = &erase.Worker{Eraser: er, Host: d.Host, Log: log}
 		if keys == nil {
 			log.Warn("no erasure key: a subject cannot be erased, and a conversation deletion keeps the member's credential in memory only (it is lost at a restart)")

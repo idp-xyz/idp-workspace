@@ -859,3 +859,109 @@ func TestH6StaticCredentialIsNeverSealed(t *testing.T) {
 		}
 	}
 }
+
+// One object the store refuses for good (an object lock) holds back nobody else: another member's deletion completes, an erasure of a
+// subject with no files verifies, and the locked object keeps being retried by the sweep.
+func TestH6ALockedObjectBlocksNobodyElse(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	ctx := context.Background()
+	t1, run1 := h.ask("bob", "", "bob's")
+	t2, run2 := h.ask("carol", "", "carol's")
+	for owner, run := range map[string]string{"bob": run1, "carol": run2} {
+		if _, err := h.store.PutFile(ctx, h.tenantA, postgres.FileInput{WorkspaceID: h.workspaceID(), Owner: owner, Name: "answer.txt", MediaType: "text/plain", Source: "run:" + run, Content: []byte(owner), Retention: time.Hour}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bobKey := h.sql(`SELECT object_key FROM member_files WHERE owner = 'bob'`)[0]
+	h.blobs.lock(bobKey)
+	h.startWorker()
+	h.must(202, "DELETE", "/v1/workspaces/us-ops/conversations/"+t1, "bob", nil) // bob's own object cannot be deleted: his job waits, first
+	eventually(t, "bob's object to be tried", func() bool { return h.blobs.attempts(bobKey) >= 1 })
+	h.must(202, "DELETE", "/v1/workspaces/us-ops/conversations/"+t2, "carol", nil)
+	h.waitDeleted("carol", t2) // not held back by bob's locked object
+	id := h.requestAndApprove("nobody-with-files", "key-lock-0000001")
+	eventually(t, "the erasure to verify", func() bool { return h.erasureStatus(id)["status"] == "verified" })
+	// an object whose job is long gone (a tombstone with no one waiting for it) is deleted by the sweep
+	_ = h.blobs.Put(ctx, "files/orphan/object", []byte("x"))
+	h.exec(`INSERT INTO file_object_tombstones (tenant_id, object_key, ref) VALUES ($1::uuid, 'files/orphan/object', gen_random_uuid())`, h.tenantA)
+	eventually(t, "the sweep to delete the orphan object", func() bool {
+		return h.count(`SELECT count(*) FROM file_object_tombstones WHERE object_key = 'files/orphan/object'`) == 0
+	})
+	// the locked object is still named, still retried, and nothing else is waiting for it
+	before := h.blobs.attempts(bobKey)
+	eventually(t, "the sweep to retry the locked object", func() bool { return h.blobs.attempts(bobKey) > before })
+	if n := h.count(`SELECT count(*) FROM file_object_tombstones`); n != 1 {
+		t.Fatalf("tombstones: %d", n)
+	}
+	if h.deletionState("bob", t1) == "done" {
+		t.Fatalf("bob's job finished although his object cannot be deleted")
+	}
+	h.blobs.unlock(bobKey)
+	h.waitDeleted("bob", t1)
+	if n := h.count(`SELECT count(*) FROM file_object_tombstones`); n != 0 || h.blobs.count() != 0 {
+		t.Fatalf("after the lock is gone: %d tombstones, %d objects", n, h.blobs.count())
+	}
+}
+
+// The references domain pseudonymizes only what names a person: assignees, the principal keys of an audit detail, entities of a person
+// type. A subject id that is also an order number or a ref id leaves those alone, and the erasure verifies.
+func TestH6ReferencesNameOnlyPersons(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.must(200, "PUT", "/v1/workspaces/us-ops/context", "carol", map[string]any{"entities": []any{map[string]any{"type": "order", "id": "1001"}, map[string]any{"type": "employee", "id": "1001"}}})
+	ref := h.must(201, "POST", "/v1/workspaces/us-ops/inbox/items", "svc-eer", map[string]any{"externalRef": "task:order", "kind": "task", "title": "Order 1001",
+		"ref": map[string]any{"system": "external", "kind": "order", "id": "1001"}, "assignees": map[string]any{"subjects": []string{"1001", "carol"}},
+		"entities": []any{map[string]any{"type": "order", "id": "1001"}, map[string]any{"type": "user", "id": "1001"}}})
+	h.exec(`INSERT INTO audit_events (tenant_id, subject, action, detail) VALUES ($1::uuid, 'alice', 'x.y', '{"by": "1001", "order": "1001", "nested": {"actor": "1001", "sku": "1001"}}')`, h.tenantA)
+	h.startWorker()
+	id := h.requestAndApprove("1001", "key-person-00001")
+	eventually(t, "verified", func() bool { return h.erasureStatus(id)["status"] == "verified" })
+	marker := postgres.ErasedMarker(id)
+	if res := h.sql(`SELECT context::text FROM work_contexts WHERE subject = 'carol'`); !strings.Contains(res[0], `{"id": "1001", "type": "order"}`) || !strings.Contains(res[0], `{"id": "`+marker+`", "type": "employee"}`) {
+		t.Errorf("carol's context: %v", res)
+	}
+	if res := h.sql(`SELECT ref::text FROM inbox_items WHERE id = $1::uuid`, ref["itemId"]); !strings.Contains(res[0], `"id": "1001"`) {
+		t.Errorf("an unrelated ref id was rewritten: %v", res)
+	}
+	if res := h.sql(`SELECT entities::text FROM inbox_items WHERE id = $1::uuid`, ref["itemId"]); !strings.Contains(res[0], `{"id": "1001", "type": "order"}`) || !strings.Contains(res[0], `{"id": "`+marker+`", "type": "user"}`) {
+		t.Errorf("the item's entities: %v", res)
+	}
+	if res := h.sql(`SELECT assignee_subjects::text FROM inbox_items WHERE id = $1::uuid`, ref["itemId"]); res[0] != "{"+marker+",carol}" {
+		t.Errorf("assignees: %v", res)
+	}
+	if res := h.sql(`SELECT detail::text FROM audit_events WHERE action = 'x.y'`); !strings.Contains(res[0], `"by": "`+marker+`"`) || !strings.Contains(res[0], `"actor": "`+marker+`"`) || !strings.Contains(res[0], `"order": "1001"`) || !strings.Contains(res[0], `"sku": "1001"`) {
+		t.Errorf("audit detail: %v", res)
+	}
+}
+
+// The list of person types is configurable.
+func TestH6PersonTypesAreConfigurable(t *testing.T) {
+	h := newH6(t)
+	h.personTypes = []string{"badge"}
+	h.setup()
+	h.must(200, "PUT", "/v1/workspaces/us-ops/context", "carol", map[string]any{"entities": []any{map[string]any{"type": "badge", "id": "1001"}, map[string]any{"type": "employee", "id": "1001"}}})
+	h.startWorker()
+	id := h.requestAndApprove("1001", "key-types-000001")
+	eventually(t, "verified", func() bool { return h.erasureStatus(id)["status"] == "verified" })
+	marker := postgres.ErasedMarker(id)
+	if res := h.sql(`SELECT context::text FROM work_contexts WHERE subject = 'carol'`); !strings.Contains(res[0], `{"id": "`+marker+`", "type": "badge"}`) || !strings.Contains(res[0], `{"id": "1001", "type": "employee"}`) {
+		t.Errorf("carol's context: %v", res)
+	}
+}
+
+// A producer's payload is not scanned: an action whose input has a key equal to the subject does not stop the erasure from verifying.
+func TestH6ProducerPayloadKeyDoesNotBlockVerification(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	zed := h6Subject
+	it := h.must(201, "POST", "/v1/workspaces/us-ops/inbox/items", "svc-eer", map[string]any{"externalRef": "task:payload", "kind": "task", "title": "Payload",
+		"ref": map[string]any{"system": "external", "kind": "task", "id": "p1"}, "assignees": map[string]any{"subjects": []string{"carol"}},
+		"actions": []any{map[string]any{"app": "orders", "action": "order.hold", "input": map[string]any{zed: "x", "reason": "keyed by " + zed}}}})
+	h.startWorker()
+	id := h.requestAndApprove(zed, "key-payload-00001")
+	eventually(t, "verified", func() bool { return h.erasureStatus(id)["status"] == "verified" })
+	if res := h.sql(`SELECT actions::text FROM inbox_items WHERE id = $1::uuid`, it["itemId"]); !strings.Contains(res[0], zed) {
+		t.Errorf("another producer's payload was changed: %v", res)
+	}
+}

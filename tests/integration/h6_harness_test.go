@@ -40,6 +40,29 @@ type memBlobs struct {
 	mu         sync.Mutex
 	objs       map[string][]byte
 	failDelete bool
+	locked     map[string]bool // objects the store refuses to delete (an object lock)
+	tries      map[string]int  // delete attempts per key
+}
+
+func (m *memBlobs) lock(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.locked == nil {
+		m.locked = map[string]bool{}
+	}
+	m.locked[key] = true
+}
+
+func (m *memBlobs) unlock(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.locked, key)
+}
+
+func (m *memBlobs) attempts(key string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tries[key]
 }
 
 func (m *memBlobs) Put(_ context.Context, key string, data []byte) error {
@@ -61,8 +84,15 @@ func (m *memBlobs) Get(_ context.Context, key string, _ int64) ([]byte, error) {
 func (m *memBlobs) Delete(_ context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tries == nil {
+		m.tries = map[string]int{}
+	}
+	m.tries[key]++
 	if m.failDelete {
 		return fmt.Errorf("the object store is down")
+	}
+	if m.locked[key] {
+		return fmt.Errorf("object locked")
 	}
 	delete(m.objs, key)
 	return nil
@@ -195,16 +225,17 @@ func (h *h6Host) streams() int {
 
 type h6 struct {
 	*env
-	host      *h6Host
-	blobs     *memBlobs
-	keys      *postgres.Keys
-	eraserURL string
-	a         *api.API
-	er        *postgres.Eraser
-	worker    *erase.Worker
-	cancel    context.CancelFunc
-	done      chan struct{}
-	runs      map[string]string // thread -> its last run id
+	host        *h6Host
+	blobs       *memBlobs
+	keys        *postgres.Keys
+	eraserURL   string
+	a           *api.API
+	er          *postgres.Eraser
+	worker      *erase.Worker
+	cancel      context.CancelFunc
+	done        chan struct{}
+	runs        map[string]string // thread -> its last run id
+	personTypes []string          // nil = the default list
 }
 
 // newH6 builds the environment. The worker is not running until startWorker is called.
@@ -267,6 +298,7 @@ func (h *h6) openEraser() {
 		h.t.Fatal(err)
 	}
 	er.Blobs = h.blobs
+	er.PersonTypes = h.personTypes
 	er.ErasureBackoff = func(int) time.Duration { return 20 * time.Millisecond }
 	h.er = er
 	h.worker = &erase.Worker{Eraser: er, Host: h.a.Dispatcher.Host, Interval: 40 * time.Millisecond, Backoff: func(int) time.Duration { return 80 * time.Millisecond }}

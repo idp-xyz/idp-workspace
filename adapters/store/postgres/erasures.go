@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -304,7 +303,7 @@ var purgeDomains = []purgeDomain{
 		if err != nil {
 			return 0, err
 		}
-		if err := e.deleteFiles(ctx, tx, p.tenant, `owner = $1`, p.subject); err != nil {
+		if err := e.deleteFiles(ctx, tx, p.tenant, p.id, `owner = $1`, p.subject); err != nil {
 			return 0, err
 		}
 		// what the subject's runs left of file tickets: their uses go, and the runs are marked as ended
@@ -361,26 +360,34 @@ var purgeDomains = []purgeDomain{
 		return int(a.RowsAffected() + b.RowsAffected() + c.RowsAffected()), err
 	}},
 	{"references", func(ctx context.Context, e *Eraser, tx pgx.Tx, p *purge) (int, error) {
-		// other members' rows that name the subject by id in a structured field (an entity, an item's reference, an invocation's target, an audit
-		// detail) keep their content and name the marker instead: the exact id is replaced wherever it is a JSON string. Free text is not touched
+		// other members' rows that name the subject as a person in a field known to hold one keep their content and name the marker instead:
+		// the principal keys of an audit detail, of an invocation's target and of an item's resolution, and the entity references whose type is
+		// a person type. Nothing else is rewritten (an id such as 1001 may be an order number): see VerifyNotCovered
 		total := 0
+		types := e.personTypes()
 		for _, c := range []struct{ table, column, extra string }{
-			{"work_contexts", "context", ", version = version + 1, updated_at = now()"},
-			{"inbox_items", "entities", ", version = version + 1, updated_at = now()"},
-			{"inbox_items", "actions", ""},
-			{"inbox_items", "ref", ""},
-			{"inbox_items", "resolution", ""},
-			{"action_invocations", "target", ""},
 			{"audit_events", "detail", ""},
+			{"action_invocations", "target", ""},
+			{"inbox_items", "resolution", ""},
 		} {
-			tag, err := tx.Exec(ctx, `UPDATE `+c.table+` SET `+c.column+` = erase_json_replace(`+c.column+`, $1, $2)`+c.extra+`
-				WHERE `+c.column+` IS NOT NULL AND (strpos(`+c.column+`::text, $1) > 0 OR strpos(`+c.column+`::text, $3) > 0)`, p.subject, p.marker, jsonInner(p.subject))
+			tag, err := tx.Exec(ctx, `UPDATE `+c.table+` SET `+c.column+` = erase_json_replace_keys(`+c.column+`, $3::text[], $1, $2)`+c.extra+`
+				WHERE `+c.column+` IS NOT NULL AND erase_json_has_key(`+c.column+`, $3::text[], $1)`, p.subject, p.marker, PrincipalKeys)
 			if err != nil {
 				return 0, err
 			}
 			total += int(tag.RowsAffected())
 		}
-		return total, nil
+		tag, err := tx.Exec(ctx, `UPDATE inbox_items SET entities = erase_entity_refs(entities, $3::text[], $1, $2), version = version + 1, updated_at = now() WHERE erase_has_entity(entities, $3::text[], $1)`, p.subject, p.marker, types)
+		if err != nil {
+			return 0, err
+		}
+		total += int(tag.RowsAffected())
+		tag, err = tx.Exec(ctx, `UPDATE work_contexts SET context = jsonb_set(context, '{entities}', erase_entity_refs(context->'entities', $3::text[], $1, $2)), version = version + 1, updated_at = now()
+			WHERE erase_has_entity(context->'entities', $3::text[], $1)`, p.subject, p.marker, types)
+		if err != nil {
+			return 0, err
+		}
+		return total + int(tag.RowsAffected()), nil
 	}},
 	{"invocations", func(ctx context.Context, e *Eraser, tx pgx.Tx, p *purge) (int, error) {
 		// the target's answers (a run's reference, a webhook's body, an error's message) become a tombstone; the digests, the idempotency key
@@ -398,76 +405,87 @@ var purgeDomains = []purgeDomain{
 // accountability records of the design's section 9, kept with their retention). Every other table of the database is read.
 var verifyExcluded = map[string]bool{"erasures": true, "schema_migrations": true, "tenants": true, "workspace_members": true, "workspaces": true, "installations": true, "app_releases": true}
 
-// VerifyNotCovered is what the verification does not look for: a mention of the subject in free text inside someone else's content (the
-// title or summary of another member's item, a message in an app's own backend). Exact references in structured fields are covered.
-const VerifyNotCovered = "free-text mentions of the subject inside other members' content"
+// PrincipalKeys are the JSON keys that name a principal in what this workspace writes: the audit details (subject), a resolution (by), and
+// the usual names a producer or an app uses for who did something. The value of one of these keys that equals the subject is a reference
+// to them.
+var PrincipalKeys = []string{"subject", "member", "actor", "by", "requestedBy", "approvedBy", "owner", "user"}
 
-// jsonInner is the subject as it appears inside a JSON string (quotes, backslashes and control characters escaped), without the quotes.
-func jsonInner(subject string) string {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(subject)
-	s := strings.TrimSpace(b.String())
-	return s[1 : len(s)-1]
+// DefaultPersonTypes are the entity types whose id names a person, unless configured otherwise.
+var DefaultPersonTypes = []string{"member", "employee", "user", "person"}
+
+func (e *Eraser) personTypes() []string {
+	if len(e.PersonTypes) > 0 {
+		return e.PersonTypes
+	}
+	return DefaultPersonTypes
 }
 
-// verifySubject reads every table of the public schema that is not excluded, as the catalog lists them, and looks for the subject as an
-// exact value: a text column equal to it, a text array holding it, a JSON column holding it as a string. A table it cannot read is an
-// error, not a pass. It returns "table.column(rows)" for each place it finds the subject, never a value.
-func verifySubject(ctx context.Context, tx pgx.Tx, subject string) ([]string, error) {
+// VerifyNotCovered is what the verification does not look for, and the purge does not rewrite: a mention of the subject in free text inside
+// someone else's content (the title or summary of another member's item); the subject's id as the id of an entity whose type is not a
+// person type, as a value under a key that is not a principal key, as a key, or anywhere else in a producer's or an app's payload (an item's
+// actions, a ref, a webhook body); a person-type entity only counts for the types that are configured. Those are other members' business
+// data, which the erasure does not change.
+const VerifyNotCovered = "free-text mentions; the id as a non-person entity, as a value under a non-principal key, as a key, or elsewhere in a payload"
+
+// verifySubject looks for the subject in the places that can hold it. In every table of the public schema that is not excluded, as the
+// catalog lists them: a text column equal to it, a text array holding it. In JSON, only the fields that name a person: the principal keys
+// of an audit detail, an invocation's target and an item's resolution, and the person-type entities of an item and of a work context.
+// A table it cannot read is an error, not a pass. It returns "table.column(rows)" for each place it finds the subject, never a value.
+func verifySubject(ctx context.Context, tx pgx.Tx, subject string, personTypes []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `SELECT c.relname, a.attname, t.typname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped JOIN pg_type t ON t.oid = a.atttypid
-		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND t.typname IN ('text', 'varchar', 'bpchar', '_text', '_varchar', 'json', 'jsonb') ORDER BY 1, 2`)
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND t.typname IN ('text', 'varchar', 'bpchar', '_text', '_varchar') ORDER BY 1, 2`)
 	if err != nil {
 		return nil, err
 	}
-	type col struct{ table, name, typ string }
-	var cols []col
+	type probe struct {
+		table, column, cond string
+		args                []any
+	}
+	var probes []probe
 	for rows.Next() {
-		var c col
-		if err := rows.Scan(&c.table, &c.name, &c.typ); err != nil {
+		var table, name, typ string
+		if err := rows.Scan(&table, &name, &typ); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if !verifyExcluded[c.table] {
-			cols = append(cols, c)
+		if verifyExcluded[table] {
+			continue
 		}
+		cond := `"` + name + `" = $1`
+		if typ == "_text" || typ == "_varchar" {
+			cond = `$1 = ANY("` + name + `")`
+		}
+		probes = append(probes, probe{table, name, cond, []any{subject}})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	quoted := `"` + jsonInner(subject) + `"`
+	for _, j := range []struct{ table, column string }{{"audit_events", "detail"}, {"action_invocations", "target"}, {"inbox_items", "resolution"}} {
+		probes = append(probes, probe{j.table, j.column, `erase_json_has_key("` + j.column + `", $2::text[], $1)`, []any{subject, PrincipalKeys}})
+	}
+	probes = append(probes, probe{"inbox_items", "entities", `erase_has_entity(entities, $2::text[], $1)`, []any{subject, personTypes}},
+		probe{"work_contexts", "context.entities", `erase_has_entity(context->'entities', $2::text[], $1)`, []any{subject, personTypes}})
 	var found []string
-	for _, c := range cols {
-		var cond string
-		arg := subject
-		switch c.typ {
-		case "_text", "_varchar":
-			cond = `$1 = ANY("` + c.name + `")`
-		case "json", "jsonb":
-			cond, arg = `strpos("`+c.name+`"::text, $1) > 0`, quoted
-		default:
-			cond = `"` + c.name + `" = $1`
-		}
-		// a savepoint per column: a table the role cannot read is reported by name, and the others are still read
+	for _, pr := range probes {
+		// a savepoint per probe: a table the role cannot read is reported by name
 		if _, err := tx.Exec(ctx, `SAVEPOINT verify_col`); err != nil {
 			return nil, err
 		}
 		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM "`+c.table+`" WHERE `+cond, arg).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM "`+pr.table+`" WHERE `+pr.cond, pr.args...).Scan(&n); err != nil {
 			var pg *pgconn.PgError
 			code := ""
 			if errors.As(err, &pg) {
 				code = pg.Code
 			}
 			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT verify_col`)
-			return nil, fmt.Errorf("the verification cannot read table %s (%s %s)", c.table, c.typ, code)
+			return nil, fmt.Errorf("the verification cannot read %s.%s (%s)", pr.table, pr.column, code)
 		}
 		_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT verify_col`)
 		if n > 0 {
-			found = append(found, fmt.Sprintf("%s.%s(%d)", c.table, c.name, n))
+			found = append(found, fmt.Sprintf("%s.%s(%d)", pr.table, pr.column, n))
 		}
 	}
 	return found, nil
@@ -549,14 +567,14 @@ func (e *Eraser) PurgeErasure(ctx context.Context, tenant, id string) error {
 		}
 	}
 	// the objects of the deleted files go before the verification (a failed delete fails the erasure here, and the tombstones stay)
-	if err := e.FlushObjects(ctx, tenant); err != nil {
+	if err := e.FlushObjects(ctx, tenant, id); err != nil {
 		return e.failErasure(ctx, tenant, id, "files", err)
 	}
 	// verification: the subject's id is nowhere in what is left (structured fields; see VerifyNotCovered for what it does not look for)
 	var found []string
 	err = e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		var err error
-		found, err = verifySubject(ctx, tx, p.subject)
+		found, err = verifySubject(ctx, tx, p.subject, e.personTypes())
 		return err
 	})
 	if err != nil {

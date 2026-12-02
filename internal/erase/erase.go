@@ -193,8 +193,9 @@ func (w *Worker) Once(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := w.Eraser.FlushObjects(ctx, t); err != nil { // objects of deleted files that an earlier try could not delete
-			w.logger().Warn("erasure worker: objects not deleted", "error", postgresSafe(err))
+		// objects of deleted files that an earlier try could not delete: best effort, logged, and no job or erasure waits for it
+		if err := w.Eraser.SweepObjects(ctx, t); err != nil {
+			w.logger().Warn("erasure worker: some objects are not deleted", "error", postgresSafe(err))
 		}
 		jobs, err := w.Eraser.ClaimDeletions(ctx, t, 10, 2*time.Minute)
 		if err != nil {
