@@ -230,7 +230,7 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
     if (!media) return set(i, { status: 'skipped', message: '跳过：不是知识库收的类型（PDF、Word、PowerPoint、Excel、Markdown、纯文本）' });
     if (f.size > MAX_ORIGINAL) return set(i, { status: 'failed', message: '超过 50 MiB，没有上传' });
     set(i, { status: 'uploading' });
-    let written: string | null = null; // the version this file has written, until its original is stored
+    let written: string | null = null; // the version this file has written: if anything after it fails, that version is revoked
     try {
       const { base, meta } = opts;
       // a PDF or an Office file is a version that waits for the text its original is converted to; a Markdown or text file is its own text
@@ -249,7 +249,6 @@ export async function uploadFiles(api: Api, files: File[], opts: UploadOptions, 
       const doc = await withRetry(() => api.createKnowledgeDocument(body), opts.retry);
       written = doc.documentId;
       const put = await withRetry(() => api.uploadOriginal(doc.documentId, f, media), opts.retry);
-      written = null;
       if (put.duplicateOf) set(i, { status: 'duplicate', duplicateOf: put.duplicateOf, documentId: doc.documentId });
       else set(i, { status: 'stored', documentId: doc.documentId });
     } catch (e) {

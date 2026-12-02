@@ -790,3 +790,64 @@ Go（`internal/api/knowledge_test.go`、`internal/workspace/sources_test.go`、`
 **验证**：`make test`；`apps/web`：`npm run typecheck`、`npm test`（vitest 218 个）、`vite build`；Go 集成测试（一个 PostgreSQL 容器，用完已删）。没有跑真实浏览器。
 
 **平台验收要在浏览器里补查的**：一次用知识工具的运行（idp-host 1.14.0 以上，来源带 `locator`）：来源列表"打开"直接到大纲里对应的那一项，文字就是那一处；换一份已被重新转换、大纲里没有那一项的文档，"打开"仍读出那一处并说明是直接读取；一个 1.14.0 之前的运行（没有 `locator`）仍按 `where` 打开；一个只能读、不能管理的成员没有"知识库管理"，管理者有；归档的库在管理页里说"现在不能上传"；列表里的 `duplicate` 项显示为别名，撤回前问"删除别名"。
+
+### 评审之后的修正（接 D35、D36；2026-12-02 决策人委托维护方决定）
+
+一次独立的安全评审（评审的是 215ebae）没有发现安全缺陷，提出两条应改的与几条小的；决策人委托维护方决定，下面是维护方的决定。**这些改了 D35-3、D35-9 与 D35-12 里写的东西：以这里为准。**
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D36-9 | **文件夹上传同时至多 2 个**（以前 3 个）：CMI 对一个调用者同时只收 2 个原件上传，且与导入共用，第三个会得 429。`MAX_PARALLEL = 2`，页面上的说明也改了 | 与 CMI 的限额一致 |
+| D36-10 | **429 重试**：写版本与存原件、以及开始一个导入，遇到 429 都再试，最多 3 次，两次之间等 0.5 秒、1.5 秒；只有 429 重试（其他失败不重试）；第 3 次还是 429，文件标失败，写"请求太频繁，请稍后再试"。写版本那一步成功过的，重试的只是存原件，**不会再写一个版本**。CMI 要给导入单独的闸门，那以后导入不再挡上传；两种情况的代码是同一份（导入也走重试） | 限额是短暂的，不该因此丢文件 |
+| D36-11 | **失败后撤回写下的版本**：一个文件在版本写下之后失败（原件没存上，不论原因），页面立即 `DELETE` 那个版本（PDF/Office 是等原件的占位版本，Markdown/文本是有文字没原件的现行版本，都占配额）；撤回也失败时，结果里说"写下的版本没能撤回，请到列表里撤回它"。内容重复（`duplicateOf`）不是失败：它是别名，不撤回。版本都没写成的（例如 403）没有什么要撤回 | 与 CMI 导入器自己的清理一致 |
+| D36-12 | **同一个文件，文件夹与 zip 给出同一个 uri**：路径先转成 NFC；每一段按 Go 的 `url.PathEscape` 逐字节转义（`A-Za-z0-9-_.~` 与 `$&+=:@` 不动，其余每个 UTF-8 字节写成大写的 `%XX`；空格是 `%20`；`( ) ! * '` 与 `[ ]` 也转义；`/ ; , ? # %` 当然转义）；**不再裁空白、不再去掉任何字符、不再丢掉 `.`、`..` 与空段**——以前的 `encodeURIComponent`、裁剪、去控制字符会让 `Q&A (v2).pdf` 在两条路上得到两个 uri，CMI 的去重就对不上。**含 C0/C1 控制字符、双向字符或其他格式字符（Cf）的名字、空段、`.`、`..`、开头的 `/`、空路径，一律拒绝**，该文件标"失败"并说原因（与 CMI 对 zip 条目名拒绝的相同）；`.DS_Store` 之类不是知识库的类型的文件仍标"跳过"。**共用的测试向量**：`tests/vectors/kb-uri-vectors.json`（42 条：`Q&A (v2).pdf`、空格、中文、`+`、`%`、`#`、`?`、`;`、`=`、`@`、`,`、NFD 输入、反斜杠、表情，以及 20 条被拒的名字），前端测试逐条断言；Go 测试 `TestKnowledgeURIVectorsAreWhatGoPathEscapeWrites` 用真正的 `url.PathEscape` 核对同一份向量（所以期望值就是 Go 的行为）；CMI 一侧可以把同一份文件放进它自己的测试 | 一个文件只该有一个 uri |
+| D36-13 | **传输时限与 CMI 对齐**：原件的上传与下载 10 分钟（`KnowledgeFileTransfer`，以前 15 分钟）；zip 的上传 5 分钟（`KnowledgeImportTransfer`），CMI 给导入的更短的上限定下来之后再对齐 | 不比 CMI 等得更久 |
+| D36-14 | **下载链接在点击之后才释放**：`URL.revokeObjectURL` 延迟 1 秒，免得有的浏览器把点击后立即失效的链接的下载取消 | |
+| D36-15 | **读源码的安全检查**（`knowledgeSecurity.test.ts`）也看 `Sources.tsx`、`Inbox.tsx`、`App.tsx`：不能有从字符串造标记、执行代码、iframe/embed/object/script、`javascript:`、除 Api 客户端之外的请求（`fetch(`、`XMLHttpRequest`、`WebSocket`），也不能用字面地址造 `src` 与 `href` | 共用文件里加了知识库的代码，要受同样的约束 |
+| D36-16 | **前端的 `KbBase` 就是后端发的**：一个测试把前端类型（`Required<KbBase>`）的属性与契约 `KnowledgeBase` 的属性逐个比对（只有 `source` 是可选的），契约里去掉一个属性它就红 | e0d4a6d 换到 CMI 的成员路由之后确认 |
+| D36-17 | **来自 CMI 的两件新东西，按评审给出的形状先写**：(a) 别名状态 **`orphaned`**（别名对应的文档被撤回或替换，原因在文档的 `reason`）：列表（"我的知识库"与管理页）显示"别名已失效"，在"转换"一栏写原因（`withdrawn`→"它对应的文档已被撤回"、`replaced`→"……已被新版本替换"，别的原因当文字显示、先清理）并说"请重新上传"，撤回前问的是"删除别名"；文档页同样说明、不取大纲；(b) **导入状态分页**：`GET /v1/knowledge/imports/{id}?after=&limit=`，答案里的 `next` 是下一页的游标；页面把一次答案的所有页读完再给界面（最多 50 页，游标重复就停），没有游标就是一页。**字段名（`reason`、`next`）是照描述猜的**，CMI 的补充说明出来之后核对、需要就改 | 描述里只有 `?after=`、`limit` 与 `orphaned`、`reason` 这几个词 |
+
+**写测试的顺序与红**：先写测试，在当时的代码上跑出红，20 个前端用例失败（`knowledge.test.ts`：并行数 2 的两个、共用向量一个、不裁剪、NFC、被拒的名字、六个 429/清理用例、分页一个；`KnowledgeUpload.test.tsx` 两个；`KnowledgeDocument.test.tsx` 两个：下载释放与 `orphaned`；`MyKnowledge.test.tsx` 两个 `orphaned`；`knowledgeApi.test.ts` 一个：分页参数），Go 的传输时限一个（编译不过，常量还没有）。向量文件另有 Go 测试，写完就绿（它核对的是向量对 Go 行为的正确性）。读源码检查的扩展与 `KbBase` 契约比对一开始就是绿的（那些文件本来就干净），靠下面的拿掉实验证明它们抓得住。
+
+**拿掉一个控制、看测试失败**（2026-12-02 自己跑过，共 36 项：Go 2、前端 34，最终每一项都至少被一个用例抓住；其中三项读源码检查与 `KbBase` 契约比对是手工跑的，其余用脚本）。**第一遍有 1 项没被抓住**：存原件成功之后把"已写下的版本"清空，那一行是多余的（之后不会再有失败走到撤回），已从代码里删掉。
+
+| 控制 | 抓住它的用例（失败数：第一个） |
+|---|---|
+| a file window is 10 minutes (idp-cmi's) | 1：TransferWindowsDoNotOutlastIdpCMIs |
+| an import window is shorter than a file's | 1：TransferWindowsDoNotOutlastIdpCMIs |
+| at most two uploads at a time | 2：runQueue > never runs more than two at once (idp-cmi takes two uploads of a caller at a time),  |
+| a 429 is tried again | 3：KnowledgeUpload > tries a zip again when idp-cmi answers 429 (an import shares its gate with th |
+| at most three tries | 2：uploadFiles against idp-cmi's limits (429, and a version left behind) > gives up after three 42 |
+| the wait grows between tries | 2：uploadFiles against idp-cmi's limits (429, and a version left behind) > gives up after three 42 |
+| only a 429 is tried again | 1：uploadFiles against idp-cmi's limits (429, and a version left behind) > does not retry what is  |
+| a file that failed after its version was written has the version revoked | 3：uploadFiles against idp-cmi's limits (429, and a version left behind) > does not retry what is  |
+| a version that could not be revoked is said | 1：uploadFiles against idp-cmi's limits (429, and a version left behind) > revokes the active text |
+| writing the version is tried again after a 429 | 1：uploadFiles against idp-cmi's limits (429, and a version left behind) > retries the writing of  |
+| the original is tried again after a 429 | 2：uploadFiles against idp-cmi's limits (429, and a version left behind) > gives up after three 42 |
+| the start of an import is tried again after a 429 | 2：KnowledgeUpload > tries a zip again when idp-cmi answers 429 (an import shares its gate with th |
+| the zip form uses that retry | 1：KnowledgeUpload > tries a zip again when idp-cmi answers 429 (an import shares its gate with th |
+| a name with an empty segment is refused | 1：uploadFiles (a folder, a few files) > writes the uri of every shared vector exactly as Go's url |
+| a name with . or .. is refused | 2：uploadFiles (a folder, a few files) > refuses a file whose name idp-cmi would refuse, with a re |
+| a name with a control, bidirectional or format character is refused | 2：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a folder with a re |
+| a refused name creates nothing | 2：KnowledgeUpload > has a folder picker that reads relative paths, and uploads a folder with a re |
+| a uri is of the NFC form | 1：uploadFiles (a folder, a few files) > writes the uri of every shared vector exactly as Go's url |
+| a uri keeps $ & + = : @ and nothing else of the reserved | 2：uploadFiles (a folder, a few files) > keeps what a trim or a strip would have changed: Q&A (v2) |
+| a uri escapes in upper case | 2：uploadFiles (a folder, a few files) > creates the waiting version with the path in its uri and  |
+| a uri escapes ( ) ! * and the quote like Go | 2：uploadFiles (a folder, a few files) > keeps what a trim or a strip would have changed: Q&A (v2) |
+| a name is not trimmed | 1：uploadFiles (a folder, a few files) > keeps what a trim or a strip would have changed: Q&A (v2) |
+| the pages of an import are read | 1：pollImport with a paged status > reads every page of the entries of one answer, by the cursor i |
+| the pages of an import are not followed for ever | 1：pollImport with a paged status > does not follow a cursor for ever |
+| a cursor used twice ends the reading | 1：pollImport with a paged status > stops when the cursor it is given is one it has already used |
+| a page is asked for by its cursor | 1：the knowledge client > asks for a page of an import's entries by the cursor and the limit it is |
+| an orphaned alias has its label | 3：KnowledgeDocument > says an orphaned alias no longer holds, with the reason, and asks to upload |
+| an orphaned alias says what happened | 1：a document of status orphaned (an alias whose document is gone) > is shown in "my knowledge bas |
+| an orphaned alias's reason is cleaned | 1：a document of status orphaned (an alias whose document is gone) > is shown in "my knowledge bas |
+| an orphaned alias is removed as an alias | 1：KnowledgeDocument > says an orphaned alias no longer holds, with the reason, and asks to upload |
+| the document page says an alias is orphaned | 1：KnowledgeDocument > says an orphaned alias no longer holds, with the reason, and asks to upload |
+| the download link is revoked after the click | 1：KnowledgeDocument > downloads the original through the workspace route, and never offers to sho |
+| the citation list is scanned: markup from a string | 1：knowledgeSecurity > the citation list, the inbox and the shell make no markup… |
+| the inbox is scanned: a frame | 1：knowledgeSecurity > the citation list, the inbox and the shell make no markup… |
+| the shell is scanned: a script | 1：knowledgeSecurity > the citation list, the inbox and the shell make no markup… |
+| the front-end KnowledgeBase type is the contract's (a property removed from the schema) | 1：the base the page reads is the base the workspace sends |
+
+**验证**：`make test`；`apps/web`：`npm run typecheck`、`npm test`（vitest 238 个）、`vite build`。没有碰存储，没有再跑集成测试。没有跑真实浏览器。
