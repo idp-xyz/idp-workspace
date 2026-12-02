@@ -60,6 +60,36 @@ const runItem: InboxItem = { itemId: 'r1', workspaceId: 'w1', producer: 'p', ext
   knowledgeSources: [kb(1)], version: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' };
 const ws = { workspaceId: 'w1', name: 'us-ops', displayName: 'US' };
 
+describe('the locator of a citation (D36)', () => {
+  const loc = { headings: ['总则', '适用范围'], page: 3 };
+  it('hands the structured place to "打开" together with the label, and "报错" still carries the label', async () => {
+    const open = vi.fn();
+    const report = vi.fn(async () => {});
+    render(<RunSources knowledgeSources={[kb(1, { locator: loc, where: '总则 > 适用范围 p.3' })]} knowledge={{ open, report }} />);
+    fireEvent.click(screen.getByText('打开'));
+    expect(open).toHaveBeenCalledWith('doc_1', '总则 > 适用范围 p.3', loc);
+    fireEvent.click(screen.getByText('报错'));
+    expect((screen.getByLabelText('位置') as HTMLInputElement).value).toBe('总则 > 适用范围 p.3');
+    fireEvent.change(screen.getByLabelText('哪里不对'), { target: { value: '错了' } });
+    fireEvent.click(screen.getByText('提交报错'));
+    await waitFor(() => expect(report).toHaveBeenCalledWith('doc_1', '总则 > 适用范围 p.3', '错了'));
+  });
+
+  it('opens by `where` alone for a source of an older run, and does not pass a locator that is not one', () => {
+    const open = vi.fn();
+    render(<RunSources knowledgeSources={[kb(1), kb(2, { locator: { page: '3' } as never }), kb(3, { locator: 'page 3' as never })]} knowledge={{ open, report: async () => {} }} />);
+    for (const t of ['Doc 1', 'Doc 2', 'Doc 3']) fireEvent.click(within(screen.getByText(t).closest('li')!).getByText('打开'));
+    expect(open.mock.calls).toEqual([['doc_1', '第 1 页'], ['doc_2', '第 2 页'], ['doc_3', '第 3 页']]);
+  });
+
+  it('opens at the place the locator names even when the source has no `where`', () => {
+    const open = vi.fn();
+    render(<RunSources knowledgeSources={[kb(1, { where: undefined, locator: loc })]} knowledge={{ open, report: async () => {} }} />);
+    fireEvent.click(screen.getByText('打开'));
+    expect(open).toHaveBeenCalledWith('doc_1', undefined, loc);
+  });
+});
+
 describe('the inbox', () => {
   it('has a "知识库报错" section fed live from idp-cmi for the member, and keeps nothing', async () => {
     const reports = [{ reportId: 'r1', documentId: 'a', uri: 'kb://ops/a.pdf', title: '运价表', where: '第 3 页', text: '数字<b>不对</b>', reportedBy: 'carol', reportedAt: '2026-12-02T08:00:00Z', status: 'open' }];
@@ -97,6 +127,10 @@ describe('the inbox', () => {
   });
 });
 
+const ops = { name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook', status: 'active', canWrite: true, canManage: true };
+const mine = { name: 'personal-bob-1', displayName: 'Bob', scope: 'subject', source: 'member-notes', status: 'active', canWrite: true, canManage: false };
+const readable = { name: 'hr', displayName: 'HR', scope: 'organization', source: 'hr', status: 'active', canWrite: false, canManage: false };
+
 describe('the shell', () => {
   const build = (me: Record<string, unknown>, bases: unknown[]) => {
     const urls: string[] = [];
@@ -118,20 +152,38 @@ describe('the shell', () => {
   };
 
   it('offers "我的知识库" to a member and "知识库管理" only to a manager of some base', async () => {
-    const member = build({ knowledge: true }, []);
+    const member = build({ knowledge: true }, [mine, readable]);
     const a = render(<App api={member.api} />);
     expect(await a.findByText('我的知识库')).toBeTruthy();
     await waitFor(() => expect(member.urls).toContain('/v1/knowledge/bases'));
     expect(a.queryByText('知识库管理')).toBeNull(); // hidden for a member who manages no base
     a.unmount();
-    const manager = build({ knowledge: true }, [{ name: 'ops', displayName: 'Ops', scope: 'team' }]);
+    const manager = build({ knowledge: true }, [mine, readable, { ...ops }]);
     const b = render(<App api={manager.api} />);
     expect(await b.findByText('知识库管理')).toBeTruthy();
     b.unmount();
   });
 
+  it('offers "知识库管理" for a base the member can manage and for no other: the flags are idp-cmi\'s, not a guess from roles', async () => {
+    // a base that is only readable, a personal base that is writable, and one that is archived and managed (an administrator sees it) but not writable
+    const a = build({ knowledge: true }, [readable, mine]);
+    const only = render(<App api={a.api} />);
+    await only.findByText('我的知识库');
+    await waitFor(() => expect(a.urls).toContain('/v1/knowledge/bases'));
+    expect(only.queryByText('知识库管理')).toBeNull();
+    only.unmount();
+    const archived = build({ knowledge: true }, [readable, { ...ops, status: 'archived', canWrite: false }]);
+    const b = render(<App api={archived.api} />);
+    expect(await b.findByText('知识库管理')).toBeTruthy(); // can manage it, even though it cannot take an upload
+    b.unmount();
+    const admin = build({ knowledge: true, roles: ['ws-admin'] }, [readable]);
+    const c = render(<App api={admin.api} />);
+    await c.findByText('我的知识库');
+    expect(c.queryByText('知识库管理')).toBeNull(); // the workspace's own administrator role is not a right over knowledge
+  });
+
   it('offers neither when the workspace has no knowledge base configured, and asks nothing', async () => {
-    const none = build({ knowledge: false }, [{ name: 'ops', displayName: 'Ops', scope: 'team' }]);
+    const none = build({ knowledge: false }, [{ ...ops }]);
     const a = render(<App api={none.api} />);
     await a.findByText('收件箱是空的。');
     expect(a.queryByText('我的知识库')).toBeNull();
@@ -140,7 +192,7 @@ describe('the shell', () => {
   });
 
   it('opens the page of "我的知识库" and "知识库管理" from the navigation', async () => {
-    const m = build({ knowledge: true }, [{ name: 'ops', displayName: 'Ops', scope: 'team' }]);
+    const m = build({ knowledge: true }, [mine, { ...ops }]);
     const a = render(<App api={m.api} />);
     fireEvent.click(await a.findByText('我的知识库'));
     await waitFor(() => expect(m.urls.some((u) => u.startsWith('/v1/knowledge/documents') && u.includes('knowledgeBase=me'))).toBe(true));

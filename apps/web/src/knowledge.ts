@@ -1,6 +1,7 @@
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
 import { plainTitle } from './Sources.tsx';
+export { describeLocator, readLocator, sameLocator } from './locator.ts';
 import type { Entity, KbBase, KbDuplicate, KbImport } from './types.ts';
 
 // The logic of the knowledge pages (ADR-0001 D35; agreement docs/adr/kb5-api.md): the upload queue, the import's polling and the
@@ -86,6 +87,13 @@ export function readableUri(uri: string): string {
   let shown = uri;
   try { shown = decodeURIComponent(uri); } catch { /* not a valid encoding: as it is */ }
   return plainTitle(shown);
+}
+
+/** an import entry's error as idp-cmi writes it, "<code>: message" or "internal error", for a person: the message first, the code after it, as plain text */
+export function importError(error: string): string {
+  if (error === 'internal error') return '内部错误';
+  const m = /^([a-z0-9_.-]{1,64}): ([\s\S]+)$/.exec(error);
+  return m ? `${plainTitle(m[2])}（${m[1]}）` : plainTitle(error);
 }
 
 /** "same as …, stored once": a copy of a document that is already in the base */

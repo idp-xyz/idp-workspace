@@ -110,14 +110,14 @@ func (f *fakeCMI) serve(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == "GET" && path == "/api/v1/knowledge/bases":
+	case r.Method == "GET" && path == "/v1/knowledge/bases":
+		// the member route of idp-cmi (contract 1.8.0): what the caller can see, with the flags decided in SQL; the same list whoever asks
 		_, _ = io.WriteString(w, `{"knowledgeBases":[
- {"name":"ops","displayName":"Ops handbook","source":"ops-handbook","scope":{"kind":"team","id":"ops"},"managers":{"subjects":["bob"],"roles":[]},"status":"active"},
- {"name":"hr","displayName":"HR","scope":{"kind":"organization","id":"hr"},"managers":{"subjects":["carol"],"roles":["hr-lead"]},"status":"active"},
- {"name":"all","displayName":"All staff‮","scope":{"kind":"tenant"},"managers":{"roles":["cmi-admin"]},"status":"active"},
- {"name":"readonly","displayName":"Read only","scope":{"kind":"tenant"},"managers":{},"status":"active"},
- {"name":"personal-bob-1a2b3c","displayName":"Bob's own","scope":{"kind":"subject","id":"bob"},"managers":{"subjects":["bob"]},"status":"active"},
- {"name":"old-handbook","displayName":"Old","scope":{"kind":"team","id":"ops"},"managers":{"subjects":["bob"],"roles":["cmi-admin"]},"status":"archived"}]}`)
+ {"name":"ops","displayName":"Ops handbook","scope":{"kind":"team"},"source":"ops-handbook","status":"active","canWrite":true,"canManage":true},
+ {"name":"hr","displayName":"HR","scope":{"kind":"organization"},"source":"hr","status":"active","canWrite":false,"canManage":false},
+ {"name":"all","displayName":"All staff\u202e","scope":{"kind":"tenant"},"source":"all-staff","status":"archived","canWrite":false,"canManage":true},
+ {"name":"personal-bob-1a2b3c","displayName":"Bob's own","scope":{"kind":"subject"},"source":"member-notes","status":"active","canWrite":true,"canManage":false},
+ {"name":"Bad Name!","displayName":"not a base name","scope":{"kind":"team"},"source":"x","status":"active","canWrite":true,"canManage":true}]}`)
 	case r.Method == "GET" && path == "/v1/knowledge/documents":
 		_, _ = io.WriteString(w, `{"documents":[{"documentId":"d1","title":"Rates","uri":"kb://me/rates.pdf","status":"active","version":1}]}`)
 	case r.Method == "POST" && path == "/v1/knowledge/documents":

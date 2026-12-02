@@ -623,12 +623,30 @@
             "documentId": "doc_9f2c",
             "where": "Refunds \u003e Limits",
             "source": "policies",
-            "cited": true
+            "cited": true,
+            "locator": {
+              "headings": [
+                "Refunds",
+                "Limits"
+              ],
+              "page": 3
+            }
           },
           {
             "n": 4,
-            "title": "Order handbook",
+            "title": "Rate sheet",
             "documentId": "doc_1a07",
+            "where": "sheet Q3 A12:F40",
+            "cited": false,
+            "locator": {
+              "sheet": "Q3",
+              "range": "A12:F40"
+            }
+          },
+          {
+            "n": 6,
+            "title": "Order handbook",
+            "documentId": "doc_1b11",
             "cited": false
           }
         ],
@@ -913,12 +931,27 @@
             "name": "ops-handbook",
             "displayName": "运营手册",
             "scope": "team",
-            "source": "ops-handbook"
+            "source": "ops-handbook",
+            "status": "active",
+            "canWrite": true,
+            "canManage": true
           },
           {
             "name": "company-policy",
             "displayName": "公司制度",
-            "scope": "tenant"
+            "scope": "tenant",
+            "status": "archived",
+            "canWrite": false,
+            "canManage": true
+          },
+          {
+            "name": "personal-bob-1a2b3c",
+            "displayName": "我的知识库",
+            "scope": "subject",
+            "source": "member-notes",
+            "status": "active",
+            "canWrite": true,
+            "canManage": false
           }
         ]
       }

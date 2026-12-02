@@ -526,42 +526,79 @@ func TestKnowledgeReportReachesIdpCMIWithJustTheTwoFields(t *testing.T) {
 	}
 }
 
-func TestKnowledgeBasesAreTheOnesTheMemberManages(t *testing.T) {
+func TestKnowledgeBasesAreWhatIdpCMIShowsTheMemberWithItsOwnFlags(t *testing.T) {
 	f := newFakeCMI(t, map[string]string{"bob-token": "bob", "hrlead-token": "hrlead", "root-token": "root"})
 	srv := kbServer(t, f.downstream())
-	names := func(token string) []string {
+	type base struct {
+		Name, DisplayName, Scope, Source, Status string
+		CanWrite, CanManage                      bool
+	}
+	get := func(token string) []base {
 		resp, raw := kbCall(t, srv, "GET", "/v1/knowledge/bases", token, nil, nil)
 		var out struct {
-			KnowledgeBases []struct{ Name, DisplayName, Scope string } `json:"knowledgeBases"`
+			KnowledgeBases []base `json:"knowledgeBases"`
 		}
 		if resp.StatusCode != 200 || json.Unmarshal(raw, &out) != nil {
 			t.Fatalf("%d %s", resp.StatusCode, raw)
 		}
-		var n []string
-		for _, b := range out.KnowledgeBases {
-			n = append(n, b.Name)
-			if strings.ContainsRune(b.DisplayName, '‮') {
-				t.Errorf("the display name keeps a bidirectional control character: %q", b.DisplayName)
+		return out.KnowledgeBases
+	}
+	want := []base{
+		{"ops", "Ops handbook", "team", "ops-handbook", "active", true, true},
+		{"hr", "HR", "organization", "hr", "active", false, false},
+		{"all", "All staff", "tenant", "all-staff", "archived", false, true}, // the bidirectional override is gone from the display name
+		{"personal-bob-1a2b3c", "Bob's own", "subject", "member-notes", "active", true, false},
+	}
+	// the flags are idp-cmi's, whoever asks: a role the token holds (a CMI administrator's, a manager's) changes nothing in the workspace
+	for _, token := range []string{"bob-token", "hrlead-token", "root-token"} {
+		got := get(token)
+		if len(got) != len(want) {
+			t.Fatalf("%s: %+v", token, got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: %+v, want %+v", token, got[i], want[i])
 			}
 		}
-		return n
 	}
-	if got := names("bob-token"); strings.Join(got, ",") != "ops" {
-		t.Errorf("bob: %v", got)
+	for _, c := range f.calls {
+		if c.URI != "/v1/knowledge/bases" {
+			t.Errorf("%s: the member's route of idp-cmi is the only one asked, not the administrators'", c.URI)
+		}
 	}
-	if _, raw := kbCall(t, srv, "GET", "/v1/knowledge/bases", "bob-token", nil, nil); !strings.Contains(string(raw), `"source":"ops-handbook"`) {
-		t.Errorf("the page needs the base's source to create a document in it: %s", raw)
+}
+
+func TestKnowledgeBasesWhenIdpCMIAnswersSomethingElse(t *testing.T) {
+	ds := hostDouble(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"knowledgeBases":[{"name":"ops","displayName":"Ops","scope":{"kind":"team"},"source":"ops","status":"active","canWrite":"yes","canManage":true}]}`)
+	})
+	srv := kbServer(t, ds)
+	resp, raw := kbCall(t, srv, "GET", "/v1/knowledge/bases", "bob-token", nil, nil)
+	if code, _ := problemOf(t, raw); resp.StatusCode != 502 || code != "TARGET_UNAVAILABLE" {
+		t.Fatalf("a flag that is not a boolean is not guessed at: %d %s", resp.StatusCode, raw)
 	}
-	if got := names("hrlead-token"); strings.Join(got, ",") != "hr" {
-		t.Errorf("hrlead (by role): %v", got)
-	}
-	if got := names("root-token"); strings.Join(got, ",") != "ops,hr,all,readonly" { // a CMI administrator manages every base
-		t.Errorf("root: %v", got)
-	}
-	// carol is a manager of hr by subject
-	f.accept["carol-token"] = "carol"
-	if got := names("carol-token"); strings.Join(got, ",") != "hr" {
-		t.Errorf("carol: %v", got)
+}
+
+// What the workspace relies on for who may do what: its routes ask for the ws-member role and nothing about managing a base (hiding
+// "知识库管理" is the page's convenience); idp-cmi decides every write and every resolve, and its refusal reaches the page as it is.
+func TestKnowledgeAMemberWhoIsNoManagerIsRefusedByIdpCMIAndTheRefusalReachesThePage(t *testing.T) {
+	ds := hostDouble(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+		_, _ = io.WriteString(w, `{"error":{"code":"FORBIDDEN","message":"not a manager of knowledge base ops"}}`)
+	})
+	srv := kbServer(t, ds)
+	for _, rt := range []struct{ m, p, body, ctype string }{
+		{"POST", "/v1/knowledge/documents", `{"uri":"kb://ops/a.pdf","title":"a","source":"ops-handbook","text":"placeholder","awaitsOriginal":true,"knowledgeBase":"ops"}`, "application/json"},
+		{"PUT", "/v1/knowledge/documents/d1/original", "%PDF", "application/pdf"},
+		{"POST", "/v1/knowledge/imports?knowledgeBase=ops", "PK\x03\x04", "application/zip"},
+		{"POST", "/v1/knowledge/reports/r1/resolve", `{"note":"x"}`, "application/json"},
+		{"POST", "/v1/knowledge/documents/d1/ingest", "", ""},
+		{"DELETE", "/v1/knowledge/documents/d1", "", ""},
+	} {
+		resp, raw := kbCall(t, srv, rt.m, rt.p, "bob-token", strings.NewReader(rt.body), map[string]string{"Content-Type": rt.ctype})
+		if code, _ := problemOf(t, raw); resp.StatusCode != 403 || code != "FORBIDDEN" {
+			t.Errorf("%s %s: %d %s", rt.m, rt.p, resp.StatusCode, raw)
+		}
 	}
 }
 

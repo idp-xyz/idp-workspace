@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
-import { DocTable, converting } from './KnowledgeDocs.tsx';
+import { DocTable, converting, revokeQuestion } from './KnowledgeDocs.tsx';
 import { ReportsSection } from './KnowledgeReports.tsx';
 import { KnowledgeUpload } from './KnowledgeUpload.tsx';
 import type { KbBase, KbDocument } from './types.ts';
 
 export interface KnowledgeAdminProps {
   api: Api;
-  /** the bases the member manages (GET /v1/knowledge/bases); the shell offers this page only when there is one */
+  /** the bases the member can see (idp-cmi's member route, GET /v1/knowledge/bases, with its flags); the page works on those with canManage, and offers an upload only where canWrite. The shell offers the page only when there is one that can be managed */
   bases: KbBase[];
   confirm(question: string): Promise<boolean>;
   notify(message: string, level: string): void;
@@ -18,7 +18,8 @@ export interface KnowledgeAdminProps {
 // The managers' page (ADR-0001 D35): the documents of a base the member manages, filtered by type, state, owner and review due; uploads with
 // the metadata form; the open reports on the base's documents. The shell shows it to a manager of some base (or a CMI administrator) only,
 // and idp-cmi still decides every call: a member who reaches the page some other way is told no by it.
-export function KnowledgeAdmin({ api, bases, confirm, notify, onOpen }: KnowledgeAdminProps) {
+export function KnowledgeAdmin({ api, bases: visible, confirm, notify, onOpen }: KnowledgeAdminProps) {
+  const bases = visible.filter((b) => b.canManage === true);
   const [baseName, setBaseName] = useState(bases[0]?.name ?? '');
   const [docType, setDocType] = useState('');
   const [status, setStatus] = useState('');
@@ -63,9 +64,9 @@ export function KnowledgeAdmin({ api, bases, confirm, notify, onOpen }: Knowledg
   if (!base) return <p className="muted">你没有可管理的知识库。</p>;
 
   const revoke = async (d: KbDocument) => {
-    if (!(await confirm(`撤回“${d.title.slice(0, 60)}”？撤回后它不会再被检索到。`))) return;
+    if (!(await confirm(revokeQuestion(d)))) return;
     setBusy(d.documentId);
-    try { await api.revokeDocument(d.documentId, '管理者在知识库管理页撤回'); notify('已撤回', 'success'); } catch (e) { notify(friendly(e, '撤回失败'), 'error'); } finally { setBusy(null); await load(); }
+    try { await api.revokeDocument(d.documentId, '管理者在知识库管理页撤回'); notify(d.status === 'duplicate' ? '已删除别名' : '已撤回', 'success'); } catch (e) { notify(friendly(e, '撤回失败'), 'error'); } finally { setBusy(null); await load(); }
   };
   const reprocess = async (d: KbDocument) => {
     setBusy(d.documentId);
@@ -89,7 +90,9 @@ export function KnowledgeAdmin({ api, bases, confirm, notify, onOpen }: Knowledg
         <label className="check"><input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} />我负责的</label>
         <label className="check"><input type="checkbox" checked={overdue} onChange={(e) => setOverdue(e.target.checked)} />复核到期</label>
       </div>
-      <KnowledgeUpload api={api} base={base} notify={notify} onDone={() => void load()} />
+      {base.canWrite === true
+        ? <KnowledgeUpload api={api} base={base} notify={notify} onDone={() => void load()} />
+        : <p className="muted">这个库现在不能上传（已归档，或你没有写入的权限）。</p>}
       <h3>文档</h3>
       {error && <p className="error" role="alert">{error}</p>}
       {docs === null && !error && <p className="muted">加载中…</p>}

@@ -6,14 +6,17 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"idp-workspace/internal/workspace"
 )
 
+// (pinned at 1.14.0 since the knowledge sources carry a locator, idp-host D101.)
 // TestHostContractPin is the consumer side of idp.telos.host (idp-telos-go ADR-0001 T3): the copy in
 // tests/contracts/idp.telos.host/<version> is byte-identical to the registered one (checked by
 // tools/platform.py matrix), every field the workspace reads of an AgentRun is required there, and
 // the published examples decode into what the workspace reads.
 func TestHostContractPin(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.13.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.14.0/"
 	var schema struct {
 		Defs map[string]struct {
 			Required   []string                   `json:"required"`
@@ -75,5 +78,88 @@ func TestHostContractPin(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("no AgentRun example in the pinned contract")
+	}
+}
+
+// TestHostContractPinKnowledgeLocator: every field the workspace reads of a knowledge source and of its locator is in the pinned
+// idp.telos.host 1.14.0 (KnowledgeSource, SourceLocator), and the published examples with a locator are kept whole by the
+// workspace's reader.
+func TestHostContractPinKnowledgeLocator(t *testing.T) {
+	dir := "../../tests/contracts/idp.telos.host/1.14.0/"
+	raw, err := os.ReadFile(dir + "schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		ID   string `json:"$id"`
+		Defs map[string]struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if schema.ID != "urn:idp:telos:host:1.14.0" {
+		t.Fatalf("the pin is %s", schema.ID)
+	}
+	fields := func(v any) (out []string) {
+		rt := reflect.TypeOf(v)
+		for i := 0; i < rt.NumField(); i++ {
+			name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
+			out = append(out, name)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		def string
+		v   any
+	}{{"KnowledgeSource", workspace.KnowledgeSource{}}, {"SourceLocator", workspace.SourceLocator{}}} {
+		have := schema.Defs[c.def].Properties
+		if len(have) == 0 {
+			t.Fatalf("%s is not in the pinned contract", c.def)
+		}
+		for _, f := range fields(c.v) {
+			if _, ok := have[f]; !ok {
+				t.Errorf("the workspace reads %s.%s, which idp.telos.host does not publish", c.def, f)
+			}
+		}
+		if len(have) != len(fields(c.v)) {
+			t.Errorf("%s: the contract has %d properties, the workspace reads %d", c.def, len(have), len(fields(c.v)))
+		}
+	}
+	var examples struct {
+		Examples []struct {
+			Definition string          `json:"definition"`
+			Value      json.RawMessage `json:"value"`
+		} `json:"examples"`
+	}
+	raw, err = os.ReadFile(dir + "examples.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &examples); err != nil {
+		t.Fatal(err)
+	}
+	withLocator := 0
+	for _, x := range examples.Examples {
+		if x.Definition != "AgentRun" {
+			continue
+		}
+		know, dropped := workspace.ParseKnowledgeSources(x.Value)
+		var run struct {
+			K []json.RawMessage `json:"knowledgeSources"`
+		}
+		_ = json.Unmarshal(x.Value, &run)
+		if dropped != 0 || len(know) != len(run.K) {
+			t.Errorf("a published run's knowledge sources are not all kept: %d of %d, %d dropped", len(know), len(run.K), dropped)
+		}
+		for _, k := range know {
+			if k.Locator != nil {
+				withLocator++
+			}
+		}
+	}
+	if withLocator == 0 {
+		t.Fatal("no published knowledge source with a locator")
 	}
 }

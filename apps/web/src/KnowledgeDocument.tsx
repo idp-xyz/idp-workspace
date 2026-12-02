@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
 import { ingestLabel, statusLabel } from './KnowledgeDocs.tsx';
+import { describeLocator, readLocator, sameLocator } from './locator.ts';
 import { readableUri } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
-import type { KbDocument, KbOutlineEntry, KbPassage } from './types.ts';
+import type { KbDocument, KbLocator, KbOutlineEntry, KbPassage } from './types.ts';
 
 // The document page (ADR-0001 D35; agreement, 技术选择 3): the outline of the current version, the text of one place read as plain text, the
 // original as a download and nothing else (an original is untrusted content: no PDF, HTML or SVG is rendered in the page), the aliases, and
@@ -21,11 +22,13 @@ export interface KnowledgeDocumentProps {
   documentId: string;
   /** the place a citation named, as one display string; the outline's entry with the same label is opened */
   where?: string;
+  /** the structured place the citation names (idp-host 1.14.0 and later): the outline entry with the same locator is opened, else the locator is read directly; without it, `where` is matched to a label */
+  locator?: KbLocator;
   notify(message: string, level: string): void;
   onBack(): void;
 }
 
-export function KnowledgeDocument({ api, documentId, where, notify, onBack }: KnowledgeDocumentProps) {
+export function KnowledgeDocument({ api, documentId, where, locator, notify, onBack }: KnowledgeDocumentProps) {
   const [doc, setDoc] = useState<KbDocument | null>(null);
   const [outline, setOutline] = useState<KbOutlineEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,9 +41,13 @@ export function KnowledgeDocument({ api, documentId, where, notify, onBack }: Kn
   const [reportError, setReportError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const wanted = useMemo(() => text(where, 1000), [where]);
+  // a locator that is not one is not used (the page falls back to the label, as for an older run); keyed by its content, not its identity
+  const locKey = JSON.stringify(readLocator(locator) ?? null);
+  const [direct, setDirect] = useState<KbLocator | null>(null);
 
   const read = async (entry: KbOutlineEntry) => {
     setPlace(entry);
+    setDirect(null);
     setPassages(null);
     setReadError(null);
     try { setPassages(await api.readPlace(documentId, entry.locator)); } catch (e) { setReadError(friendly(e, '读取失败')); }
@@ -53,17 +60,25 @@ export function KnowledgeDocument({ api, documentId, where, notify, onBack }: Kn
         const d = await api.knowledgeDocument(documentId);
         if (!live) return;
         setDoc(d);
-        const o = (await api.knowledgeOutline(documentId)).filter((e) => e && typeof e.label === 'string' && e.locator && typeof e.locator === 'object');
+        if (d.status === 'duplicate') { setOutline([]); return; } // an alias placeholder has no text of its own
+        const o = (await api.knowledgeOutline(documentId)).filter((e) => e && typeof e.label === 'string' && readLocator(e.locator));
         if (!live) return;
         setOutline(o);
-        const hit = wanted ? o.find((e) => labelOf(e) === wanted) : undefined;
-        if (hit) { setPlace(hit); setPassages(null); try { const p = await api.readPlace(documentId, hit.locator); if (live) setPassages(p); } catch (e) { if (live) setReadError(friendly(e, '读取失败')); } }
+        const loc = (JSON.parse(locKey) as KbLocator | null) ?? undefined;
+        const read = async (l: KbLocator) => { try { const p = await api.readPlace(documentId, l); if (live) setPassages(p); } catch (e) { if (live) setReadError(friendly(e, '读取失败')); } };
+        if (loc) {
+          const hit = o.find((e) => sameLocator(e.locator, loc));
+          if (hit) { setPlace(hit); setPassages(null); await read(hit.locator); } else { setDirect(loc); setPassages(null); await read(loc); }
+        } else if (wanted) {
+          const hit = o.find((e) => labelOf(e) === wanted);
+          if (hit) { setPlace(hit); setPassages(null); await read(hit.locator); }
+        }
       } catch (e) {
         if (live) setError(friendly(e, '打开文档失败'));
       }
     })();
     return () => { live = false; };
-  }, [api, documentId, wanted]);
+  }, [api, documentId, wanted, locKey]);
 
   const download = async () => {
     try {
@@ -79,7 +94,7 @@ export function KnowledgeDocument({ api, documentId, where, notify, onBack }: Kn
     }
   };
   const openReport = () => {
-    setReportWhere(place ? labelOf(place) : wanted);
+    setReportWhere(place ? labelOf(place) : direct ? describeLocator(direct) : wanted);
     setReportText('');
     setReportError(null);
     setReporting(true);
@@ -130,6 +145,7 @@ export function KnowledgeDocument({ api, documentId, where, notify, onBack }: Kn
           </div>
         </form>
       )}
+      {doc.status === 'duplicate' && <p className="muted">这是一个别名占位：它的内容与知识库里另一份文档完全相同，只入了一份，没有自己的原件和文字。删除（撤回）它只是去掉这个别名。</p>}
       {aliases.length > 0 && (
         <section aria-label="别名">
           <h3>别名</h3>
@@ -153,13 +169,14 @@ export function KnowledgeDocument({ api, documentId, where, notify, onBack }: Kn
           </ul>
         </nav>
         <section aria-label="正文">
-          {wanted && !place && outline !== null && <p className="muted">引用的位置：{wanted}，大纲里没有对应的一项。</p>}
+          {direct && <p className="muted">引用的位置：{describeLocator(direct)}（大纲里没有这一项，已直接读取）</p>}
+          {wanted && !place && !direct && locKey === 'null' && outline !== null && <p className="muted">引用的位置：{wanted}，大纲里没有对应的一项。</p>}
           {place && <h3>当前位置：{labelOf(place)}</h3>}
           {readError && <p className="error" role="alert">{readError}</p>}
-          {place && passages === null && !readError && <p className="muted">读取中…</p>}
+          {(place || direct) && passages === null && !readError && <p className="muted">读取中…</p>}
           {passages !== null && passages.length === 0 && <p className="muted">这一处没有文字。</p>}
           {(passages ?? []).map((p, i) => <pre key={i} className="kb-text">{body(p.text)}</pre>)}
-          {!place && !wanted && <p className="muted">从左边的大纲选一处来读。</p>}
+          {!place && !direct && !wanted && <p className="muted">从左边的大纲选一处来读。</p>}
         </section>
       </div>
     </div>

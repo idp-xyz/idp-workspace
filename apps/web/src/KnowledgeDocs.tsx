@@ -23,6 +23,11 @@ export function ingestLabel(d: KbDocument): string {
   return i.state === 'failed' && i.error ? `${base}：${REASON[i.error] ?? text(i.error, 64)}` : base;
 }
 
+/** what the member is asked before "撤回": for a duplicate (an alias placeholder) it is the alias that goes, never the document it repeats */
+export const revokeQuestion = (d: KbDocument) => (d.status === 'duplicate'
+  ? `删除别名“${text(d.title, 60)}”？这只是去掉这个重复的路径，原来的那份文档不受影响。`
+  : `撤回“${text(d.title, 60)}”？撤回后它不会再被检索到。`);
+
 /** "重新处理" is for a conversion that failed or found no text (idp-cmi: no_text) */
 export const canReprocess = (d: KbDocument) => d.ingest?.state === 'failed' || d.ingest?.error === 'no_text';
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { friendly } from './errors.ts';
-import type { KnowledgeSource, RunSource } from './types.ts';
+import { readLocator } from './locator.ts';
+import type { KbLocator, KnowledgeSource, RunSource } from './types.ts';
 
 // The sources of a finished run (ADR-0001 D29 web, D32 knowledge and web together). A title and an address come from a web page, so nothing here
 // is trusted: React renders every string as text (never as HTML or Markdown), the title is cleaned again of control
@@ -70,8 +71,8 @@ const nums = (ns: number[]) => ns.map((n) => `[${n}]`).join('、');
 
 /** what a knowledge source's "open" and "report" do: the page that shows the list decides (the shell opens the document page; a report goes to idp-cmi) */
 export interface KnowledgeActions {
-  /** goes to the document page at the place the source names */
-  open(documentId: string, where?: string): void;
+  /** goes to the document page at the place the source names: its structured locator when it has one (a run of idp-host 1.14.0 and later), else its `where` */
+  open(documentId: string, where?: string, locator?: KbLocator): void;
   /** reports a mistake in the place; rejects with the reason when it did not go */
   report(documentId: string, where: string | undefined, text: string): Promise<void>;
 }
@@ -180,12 +181,12 @@ function KnowledgeEntry({ k, actions }: { k: KnowledgeSource; actions?: Knowledg
         <span className="src-label">位置：</span>{where ? <span>{where}</span> : <span className="src-host">（文档内位置未标明）</span>}
         {source && <>{' '}<span className="src-label">来源：</span><span className="src-source">{source}</span></>}
       </div>
-      {actions && typeof k.documentId === 'string' && DOC_ID.test(k.documentId) && <KnowledgeActionsRow documentId={k.documentId} where={where} actions={actions} />}
+      {actions && typeof k.documentId === 'string' && DOC_ID.test(k.documentId) && <KnowledgeActionsRow documentId={k.documentId} where={where} locator={readLocator(k.locator)} actions={actions} />}
     </>
   );
 }
 
-function KnowledgeActionsRow({ documentId, where, actions }: { documentId: string; where: string; actions: KnowledgeActions }) {
+function KnowledgeActionsRow({ documentId, where, locator, actions }: { documentId: string; where: string; locator?: KbLocator; actions: KnowledgeActions }) {
   const [form, setForm] = useState(false);
   const [place, setPlace] = useState(where);
   const [text, setText] = useState('');
@@ -209,7 +210,7 @@ function KnowledgeActionsRow({ documentId, where, actions }: { documentId: strin
   };
   return (
     <div className="src-actions">
-      <button type="button" className="secondary" onClick={() => actions.open(documentId, where || undefined)}>打开</button>{' '}
+      <button type="button" className="secondary" onClick={() => (locator ? actions.open(documentId, where || undefined, locator) : actions.open(documentId, where || undefined))}>打开</button>{' '}
       <button type="button" className="secondary" onClick={() => { setPlace(where); setSent(false); setForm(true); }}>报错</button>
       {sent && <span className="state done"> 已报错，负责人会看到</span>}
       {form && (

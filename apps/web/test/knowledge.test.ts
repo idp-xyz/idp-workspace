@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_PARALLEL, duplicateText, kbUri, parseEntities, pollImport, runQueue, uploadFiles, validateMeta } from '../src/knowledge.ts';
+import { MAX_PARALLEL, describeLocator, readLocator, sameLocator, duplicateText, kbUri, parseEntities, pollImport, runQueue, uploadFiles, validateMeta } from '../src/knowledge.ts';
 import type { Api } from '../src/api.ts';
 
 // The logic of the knowledge pages without a screen: the upload queue (at most three at a time, a result for every file, duplicates told),
@@ -77,7 +77,7 @@ describe('uploadFiles (a folder, a few files)', () => {
 
   it('puts a document into the managers\' base with that base\'s source', async () => {
     const s = stub();
-    await uploadFiles(s.api, [file('p.pdf')], { base: { name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook' }, meta: noMeta }, () => {});
+    await uploadFiles(s.api, [file('p.pdf')], { base: { name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook', status: 'active', canWrite: true, canManage: true }, meta: noMeta }, () => {});
     expect(s.created[0]).toMatchObject({ uri: 'kb://ops/p.pdf', knowledgeBase: 'ops', source: 'ops-handbook' });
     const mine = stub();
     await uploadFiles(mine.api, [file('p.pdf')], { base: null, meta: noMeta }, () => {});
@@ -214,5 +214,35 @@ describe('the metadata form', () => {
     const r = validateMeta({ ...input, docType: 'x'.repeat(65), owner: 'bo\u0000b' });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(Object.keys(r.errors).sort()).toEqual(['docType', 'owner']);
+  });
+});
+
+
+describe('locators (D36)', () => {
+  it('reads a locator only when it is one, and keeps its strings as they are', () => {
+    expect(readLocator({ headings: ['a\u202eb'], page: 3 })).toEqual({ headings: ['a\u202eb'], page: 3 });
+    for (const bad of [undefined, null, 'x', 3, [], {}, { page: 0 }, { page: '3' }, { headings: [''] }, { headings: [1] }, { range: 'a1' }, { page: 3, extra: 1 }, { headings: Array(17).fill('h') }]) {
+      expect(readLocator(bad), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+
+  it('compares two locators by what they say, not by the order of their keys, and not across types', () => {
+    expect(sameLocator({ page: 3, headings: ['总则', '范围'] }, { headings: ['总则', '范围'], page: 3 })).toBe(true);
+    expect(sameLocator({ headings: ['a', 'b'] }, { headings: ['b', 'a'] })).toBe(false); // the path has an order
+    expect(sameLocator({ headings: ['a'] }, { headings: ['a'], page: 1 })).toBe(false);
+    expect(sameLocator({ page: 3 }, { page: 4 })).toBe(false);
+    expect(sameLocator({ page: 3 }, { page: '3' } as never)).toBe(false);
+    expect(sameLocator({ sheet: 'Q3', range: 'A1:B2' }, { range: 'A1:B2', sheet: 'Q3' })).toBe(true);
+    expect(sameLocator({ page: 3 }, undefined)).toBe(false);
+    expect(sameLocator({ page: 3 }, null as never)).toBe(false);
+  });
+
+  it('says a place in plain words, cleaned: control and bidirectional characters out, cut short', () => {
+    expect(describeLocator({ headings: ['总则', '适用范围'], page: 3 })).toBe('总则 › 适用范围 · 第 3 页');
+    expect(describeLocator({ sheet: 'Q3', range: 'A12:F40' })).toBe('工作表 Q3 · A12:F40');
+    expect(describeLocator({ slide: 4 })).toBe('第 4 张幻灯片');
+    expect(describeLocator({ table: 'Rates' })).toBe('表 Rates');
+    expect(describeLocator({ headings: ['<img src=x onerror=alert(1)>\u202e'] })).toBe('<img src=x onerror=alert(1)>');
+    expect(Array.from(describeLocator({ headings: ['x'.repeat(5000)] })).length).toBeLessThanOrEqual(300);
   });
 });

@@ -18,6 +18,77 @@ function fake(extra: Record<string, unknown> = {}) {
   return { api: api as unknown as Api, raw: api };
 }
 
+// the outline as idp-cmi writes it (its labels read "A › B · Page 3", "Slide N", "Sheet!Range", "Table X"), each with the locator the read takes
+const cmiOutline = [
+  { locator: { headings: ['总则', '适用范围'], page: 3 }, label: '总则 › 适用范围 · Page 3', chunkCount: 2 },
+  { locator: { slide: 4 }, label: 'Slide 4', chunkCount: 1 },
+  { locator: { sheet: 'Q3', range: 'A12:F40' }, label: 'Q3!A12:F40', chunkCount: 1 },
+  { locator: { table: 'Rates' }, label: 'Table Rates', chunkCount: 1 },
+];
+
+describe('KnowledgeDocument opened at a locator (D36)', () => {
+  const at = (locator: Record<string, unknown> | undefined, where: string | undefined, over: Record<string, unknown> = {}) => {
+    const f = fake({ knowledgeOutline: vi.fn(async () => cmiOutline), ...over });
+    const view = render(<KnowledgeDocument api={f.api} documentId="d1" where={where} locator={locator as never} notify={() => {}} onBack={() => {}} />);
+    return { f, view };
+  };
+
+  it('opens the outline entry whose locator is the same as the source\'s, whatever order the keys came in and whatever the labels say', async () => {
+    const { f } = at({ page: 3, headings: ['总则', '适用范围'] }, 'a place HOST named in other words');
+    await waitFor(() => expect(f.raw.readPlace).toHaveBeenCalledWith('d1', { headings: ['总则', '适用范围'], page: 3 }));
+    expect(f.raw.readPlace).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('当前位置：总则 › 适用范围 · Page 3')).toBeTruthy();
+    expect(screen.queryByText(/大纲里没有对应的一项/)).toBeNull();
+    fireEvent.click(screen.getByText('报错')); // the report starts from the place that is open
+    expect((screen.getByLabelText('位置') as HTMLInputElement).value).toBe('总则 › 适用范围 · Page 3');
+  });
+
+  it('finds a sheet or a slide the same way', async () => {
+    const { f } = at({ range: 'A12:F40', sheet: 'Q3' }, undefined);
+    await waitFor(() => expect(f.raw.readPlace).toHaveBeenCalledWith('d1', { sheet: 'Q3', range: 'A12:F40' }));
+    expect(await screen.findByText('当前位置：Q3!A12:F40')).toBeTruthy();
+  });
+
+  it('reads the locator itself when no outline entry matches, says where it is reading, and does not use the label message', async () => {
+    const loc = { headings: ['附则', '<b>过渡</b>\u202e'], page: 9 };
+    const { f, view } = at(loc, '附则 > 过渡 p.9');
+    await waitFor(() => expect(f.raw.readPlace).toHaveBeenCalledWith('d1', loc));
+    expect(f.raw.readPlace).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/运价：每公斤 3 元。/)).toBeTruthy();
+    const where = screen.getByText(/引用的位置/);
+    expect(where.textContent).toContain('附则 › <b>过渡</b> · 第 9 页'); // the document's words, as text, cleaned
+    expect(where.textContent).not.toContain('\u202e');
+    expect(view.container.querySelector('b')).toBeNull();
+    expect(screen.queryByText(/大纲里没有对应的一项/)).toBeNull();
+    // and the report from here carries a place that is plain text too
+    fireEvent.click(screen.getByText('报错'));
+    expect((screen.getByLabelText('位置') as HTMLInputElement).value).toBe('附则 › <b>过渡</b> · 第 9 页');
+  });
+
+  it('tells a direct read that failed, and keeps the outline usable', async () => {
+    const { f } = at({ page: 99 }, 'p.99', { readPlace: vi.fn(async () => { throw Object.assign(new Error('x'), { message: 'no such place' }); }) });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/no such place/));
+    fireEvent.click(await screen.findByText('Slide 4'));
+    await waitFor(() => expect(f.raw.readPlace).toHaveBeenCalledWith('d1', { slide: 4 }));
+  });
+
+  it('falls back to the label of `where` for a run that has no locator, and says so when the outline has no such label', async () => {
+    const found = at(undefined, '总则 › 适用范围 · Page 3');
+    await waitFor(() => expect(found.f.raw.readPlace).toHaveBeenCalledWith('d1', { headings: ['总则', '适用范围'], page: 3 }));
+    found.view.unmount();
+    const lost = at(undefined, '第 77 页');
+    await screen.findByText('Slide 4');
+    expect(screen.getByText(/引用的位置：第 77 页，大纲里没有对应的一项/)).toBeTruthy();
+    expect(lost.f.raw.readPlace).not.toHaveBeenCalled();
+  });
+
+  it('never matches a locator by a different type: a page "3" is not the page 3', async () => {
+    const { f } = at({ page: '3' }, '总则 › 适用范围 · Page 3');
+    // a locator that is not one is not used: the page falls back to the label, as for an old run
+    await waitFor(() => expect(f.raw.readPlace).toHaveBeenCalledWith('d1', { headings: ['总则', '适用范围'], page: 3 }));
+  });
+});
+
 describe('KnowledgeDocument', () => {
   it('shows the document, its outline and aliases as plain text, hostile strings included', async () => {
     const f = fake();
@@ -91,6 +162,14 @@ describe('KnowledgeDocument', () => {
     fireEvent.change(screen.getByLabelText('哪里不对'), { target: { value: '整份过期了' } });
     fireEvent.click(screen.getByText('提交报错'));
     await waitFor(() => expect(f.raw.reportKnowledge).toHaveBeenLastCalledWith('d1', { text: '整份过期了' }));
+  });
+
+  it('says a duplicate is an alias placeholder: no original to download, no text to read', async () => {
+    const f = fake({ knowledgeDocument: vi.fn(async () => ({ documentId: 'd2', title: '重复.pdf', uri: 'kb://me/copy.pdf', status: 'duplicate', version: 1, aliases: [] })), knowledgeOutline: vi.fn(async () => []) });
+    render(<KnowledgeDocument api={f.api} documentId="d2" notify={() => {}} onBack={() => {}} />);
+    await screen.findByText('重复.pdf');
+    expect(screen.getByText(/别名/)).toBeTruthy();
+    expect(screen.queryByText('下载原件')).toBeNull();
   });
 
   it('says a document that is not there is not there, without anything else', async () => {

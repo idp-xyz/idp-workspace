@@ -4,7 +4,8 @@
 // without a browser and the event vocabulary of idp-host is read in one place.
 
 import { CONNECTION_ID } from '../connectionId.ts';
-import type { KnowledgeSource, RunEvidence, RunSource } from '../types.ts';
+import { readLocator } from '../locator.ts';
+import type { KbLocator, KnowledgeSource, RunEvidence, RunSource } from '../types.ts';
 
 export interface AGUIEvent { type: string; [k: string]: unknown }
 
@@ -209,11 +210,14 @@ const numbers = (v: unknown): number[] => (Array.isArray(v) ? [...new Set(v.filt
 const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)) : []);
 
 /** the lists of a run as the shell keeps them: only what has the shape the components rely on (the host and the relay are not trusted to keep it); null when nothing is left */
+/** a source's locator as an optional field: absent for an older run and for one that is not a locator (the source stays, without it) */
+const locatorOf = (v: unknown): { locator?: KbLocator } => { const l = readLocator(v); return l ? { locator: l } : {}; };
+
 export function readEvidence(v: { sources?: unknown; knowledgeSources?: unknown; unverified?: unknown; unlisted?: unknown }): RunEvidence | undefined {
   const sources = objects(v.sources).filter((s) => isN(s.n) && typeof s.title === 'string' && typeof s.url === 'string').slice(0, MAX_LIST)
     .map((s): RunSource => ({ n: s.n as number, title: s.title as string, url: s.url as string, fetchedAt: optStr(s.fetchedAt), sha256: optStr(s.sha256), webN: isN(s.webN) ? s.webN : undefined, cited: s.cited === true }));
   const knowledgeSources = objects(v.knowledgeSources).filter((s) => isN(s.n) && typeof s.title === 'string' && typeof s.documentId === 'string').slice(0, MAX_LIST)
-    .map((s): KnowledgeSource => ({ n: s.n as number, title: s.title as string, documentId: s.documentId as string, where: optStr(s.where), source: optStr(s.source), cited: s.cited === true }));
+    .map((s): KnowledgeSource => ({ n: s.n as number, title: s.title as string, documentId: s.documentId as string, where: optStr(s.where), source: optStr(s.source), cited: s.cited === true, ...locatorOf(s.locator) }));
   const unverified = numbers(v.unverified);
   const unlisted = numbers(v.unlisted);
   if (!sources.length && !knowledgeSources.length && !unverified.length && !unlisted.length) return undefined;

@@ -62,6 +62,34 @@ type KnowledgeSource struct {
 	Where      string `json:"where,omitempty"`
 	Source     string `json:"source,omitempty"`
 	Cited      bool   `json:"cited"`
+	// Locator is where in the document the passage is, as idp-cmi's ContextItem.locator (idp.telos.host 1.14.0, D101); nil for a
+	// run recorded before 1.14.0 and for one whose locator is not valid.
+	Locator *SourceLocator `json:"locator,omitempty"`
+}
+
+// The bounds of a locator (idp.telos.host 1.14.0 SourceLocator, which are idp-cmi's bounds for the locator of POST /v1/context/read).
+const (
+	MaxLocatorHeadings = 16
+	MaxLocatorString   = 500 // bytes
+	MaxLocatorPage     = 1 << 30
+	// MaxLocatorBytes is the most a locator may take once written as JSON: the contract allows more (sixteen headings of 500 bytes),
+	// but an item keeps up to a hundred knowledge sources in one column of at most 1 MiB, and a place that long is not a place a reader
+	// can use. A locator over it is left out and the source falls back to its `where`.
+	MaxLocatorBytes = 2048
+)
+
+var locatorRange = regexp.MustCompile(`^[A-Z]{1,3}[0-9]+:[A-Z]{1,3}[0-9]+$`)
+
+// SourceLocator is the structured place of a knowledge passage (idp.telos.host 1.14.0 SourceLocator).
+// Its strings are the document's own words, kept exactly as given (a cleaned heading would no longer equal the one in idp-cmi's
+// outline, which is what the locator is compared with) and shown only as text.
+type SourceLocator struct {
+	Headings []string `json:"headings,omitempty"`
+	Page     int      `json:"page,omitempty"`
+	Slide    int      `json:"slide,omitempty"`
+	Sheet    string   `json:"sheet,omitempty"`
+	Range    string   `json:"range,omitempty"`
+	Table    string   `json:"table,omitempty"`
 }
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -199,6 +227,8 @@ func (k KnowledgeSource) Valid() error {
 		return fmt.Errorf("knowledge source %d: source is not clean text of at most %d characters", k.N, MaxKnowledgeSource)
 	case !validDocumentID(k.DocumentID):
 		return fmt.Errorf("knowledge source %d: the document id is empty, too long or has whitespace or control characters", k.N)
+	case k.Locator != nil && k.Locator.Valid() != nil:
+		return fmt.Errorf("knowledge source %d: %v", k.N, k.Locator.Valid())
 	}
 	return nil
 }
@@ -279,6 +309,7 @@ func parseKnowledge(raw json.RawMessage) (KnowledgeSource, bool) {
 		Where json.RawMessage `json:"where"`
 		Src   json.RawMessage `json:"source"`
 		Cited json.RawMessage `json:"cited"`
+		Loc   json.RawMessage `json:"locator"`
 	}
 	if json.Unmarshal(raw, &e) != nil {
 		return KnowledgeSource{}, false
@@ -312,6 +343,9 @@ func parseKnowledge(raw json.RawMessage) (KnowledgeSource, bool) {
 	}
 	if optional(e.Cited) && json.Unmarshal(e.Cited, &k.Cited) != nil {
 		return KnowledgeSource{}, false
+	}
+	if optional(e.Loc) {
+		k.Locator = parseLocator(e.Loc)
 	}
 	return k, true
 }
@@ -451,4 +485,88 @@ func parseSource(raw json.RawMessage) (RunSource, bool) {
 func optional(raw json.RawMessage) bool {
 	t := strings.TrimSpace(string(raw))
 	return t != "" && t != "null" && t != `""`
+}
+
+func locatorString(s string) bool {
+	return s != "" && len(s) <= MaxLocatorString && utf8.ValidString(s) && !strings.ContainsRune(s, 0) // NUL cannot be stored in a jsonb text
+}
+
+// Valid is what a locator must be before it is stored: at least one field, the contract's bounds, and no NUL.
+func (l SourceLocator) Valid() error {
+	if l.Page < 0 || l.Page > MaxLocatorPage || l.Slide < 0 || l.Slide > MaxLocatorPage {
+		return fmt.Errorf("the locator's page or slide is out of range")
+	}
+	if len(l.Headings) > MaxLocatorHeadings {
+		return fmt.Errorf("the locator has more than %d headings", MaxLocatorHeadings)
+	}
+	for _, h := range l.Headings {
+		if !locatorString(h) {
+			return fmt.Errorf("a heading of the locator is empty, too long or not text")
+		}
+	}
+	for _, v := range []string{l.Sheet, l.Table} {
+		if v != "" && !locatorString(v) {
+			return fmt.Errorf("the locator's sheet or table is too long or not text")
+		}
+	}
+	if l.Range != "" && !locatorRange.MatchString(l.Range) {
+		return fmt.Errorf("the locator's range is not like A12:F40")
+	}
+	if len(l.Headings) == 0 && l.Page == 0 && l.Slide == 0 && l.Sheet == "" && l.Range == "" && l.Table == "" {
+		return fmt.Errorf("the locator has no field")
+	}
+	if b, err := json.Marshal(l); err != nil || len(b) > MaxLocatorBytes {
+		return fmt.Errorf("the locator is longer than %d bytes", MaxLocatorBytes)
+	}
+	return nil
+}
+
+// positiveInt reads a JSON integer from 1 to MaxLocatorPage ("3", 1.5, 1e2 and null are not).
+func positiveInt(raw json.RawMessage) (int, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || len(raw) > 10 || raw[0] == '0' {
+		return 0, false
+	}
+	n := 0
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, n >= 1 && n <= MaxLocatorPage
+}
+
+// parseLocator reads a locator the way the contract defines it; anything else (an unknown field, a wrong type, out of bounds) is
+// not a locator and yields nil: the source stays, without one.
+func parseLocator(raw json.RawMessage) *SourceLocator {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil
+	}
+	var l SourceLocator
+	for k, v := range m {
+		var ok bool
+		switch k {
+		case "headings":
+			ok = json.Unmarshal(v, &l.Headings) == nil && l.Headings != nil
+		case "page":
+			l.Page, ok = positiveInt(v)
+		case "slide":
+			l.Slide, ok = positiveInt(v)
+		case "sheet":
+			ok = json.Unmarshal(v, &l.Sheet) == nil
+		case "range":
+			ok = json.Unmarshal(v, &l.Range) == nil
+		case "table":
+			ok = json.Unmarshal(v, &l.Table) == nil
+		}
+		if !ok {
+			return nil
+		}
+	}
+	if l.Valid() != nil {
+		return nil
+	}
+	return &l
 }

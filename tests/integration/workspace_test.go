@@ -754,7 +754,7 @@ func TestWorkspaceEndToEnd(t *testing.T) {
 			tb, _ := json.Marshal(title)
 			entries = append(entries, fmt.Sprintf(`{"n":%d,"title":%s,"url":%q,"cited":%v}`, i, tb, addr, i == 1 || i == 6))
 		}
-		streamOf(append(append([]string{}, answer...), `{"type":"CUSTOM","name":"idp.host/run.sources","value":{"sources":[`+strings.Join(entries, ",")+`],"knowledgeSources":[{"n":200,"title":"<b>Returns</b>","documentId":"doc_1","where":"Refunds > Limits","source":"policies","cited":true}],"unlistedCitations":[12],"unverifiedCitations":[7],"droppedInvalid":0,"droppedOverLimit":0,"conflicts":0,"checked":true}}`, `{"type":"RUN_FINISHED"}`)...)
+		streamOf(append(append([]string{}, answer...), `{"type":"CUSTOM","name":"idp.host/run.sources","value":{"sources":[`+strings.Join(entries, ",")+`],"knowledgeSources":[{"n":200,"title":"<b>Returns</b>","documentId":"doc_1","where":"Refunds > Limits","source":"policies","locator":{"headings":["Refunds","Limits <b>"],"page":3},"cited":true},{"n":201,"title":"No locator","documentId":"doc_2","locator":{"page":0}}],"unlistedCitations":[12],"unverifiedCitations":[7],"droppedInvalid":0,"droppedOverLimit":0,"conflicts":0,"checked":true}}`, `{"type":"RUN_FINISHED"}`)...)
 		runID := start()
 		done := item(runID, "finished")
 		id := done["itemId"].(string)
@@ -766,8 +766,14 @@ func TestWorkspaceEndToEnd(t *testing.T) {
 			if len(srcs) != 100 || fmt.Sprint(got["unverifiedCitations"]) != "[7]" {
 				t.Fatalf("%d sources, unverified %v", len(srcs), got["unverifiedCitations"])
 			}
-			if ks, _ := got["knowledgeSources"].([]any); len(ks) != 1 || ks[0].(map[string]any)["where"] != "Refunds > Limits" || ks[0].(map[string]any)["title"] != "<b>Returns</b>" || ks[0].(map[string]any)["documentId"] != "doc_1" || fmt.Sprint(got["unlistedCitations"]) != "[12]" {
+			ks, _ := got["knowledgeSources"].([]any)
+			if len(ks) != 2 || ks[0].(map[string]any)["where"] != "Refunds > Limits" || ks[0].(map[string]any)["title"] != "<b>Returns</b>" || ks[0].(map[string]any)["documentId"] != "doc_1" || fmt.Sprint(got["unlistedCitations"]) != "[12]" {
 				t.Fatalf("the knowledge sources and the unlisted numbers are kept: %v %v", got["knowledgeSources"], got["unlistedCitations"])
+			}
+			// the locator is kept as the host gave it (PostgreSQL's jsonb holds it: no migration); a locator that is not valid is left out, not the source
+			loc, _ := ks[0].(map[string]any)["locator"].(map[string]any)
+			if hs, _ := loc["headings"].([]any); len(hs) != 2 || hs[1] != "Limits <b>" || loc["page"] != 3.0 || ks[1].(map[string]any)["locator"] != nil || ks[1].(map[string]any)["documentId"] != "doc_2" {
+				t.Fatalf("the locators: %v", ks)
 			}
 			first := srcs[0].(map[string]any)
 			if first["n"] != 1.0 || first["title"] != "<script>alert(1)</script>" || first["cited"] != true || srcs[3].(map[string]any)["title"] != "invoicefdp.exe" ||

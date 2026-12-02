@@ -10,7 +10,9 @@ export interface ItemAction { app: string; action: string; label?: string; input
 /** a web page a finished run read or found (D29; contract RunSource): title and address are untrusted text from the page */
 export interface RunSource { n: number; title: string; url: string; fetchedAt?: string; sha256?: string; webN?: number; cited: boolean }
 /** a passage of a document a finished run was given a number for (D32; contract KnowledgeSource); `where` is a place in the document as one display string; no address: opening a document comes with the knowledge page */
-export interface KnowledgeSource { n: number; title: string; documentId: string; where?: string; source?: string; cited: boolean }
+export interface KnowledgeSource { n: number; title: string; documentId: string; where?: string; source?: string; cited: boolean; locator?: KbLocator }
+/** where in a document a passage is (idp.telos.host 1.14.0 SourceLocator; the same shape as idp-cmi's locator for a read and in the outline); the strings are the document's words, untrusted */
+export interface KbLocator { headings?: string[]; page?: number; slide?: number; sheet?: string; range?: string; table?: string }
 /** what a run's answer cites, as the conversation keeps it (D34): the lists of the run's representation or of its `run.sources` event */
 export interface RunEvidence { sources?: RunSource[]; knowledgeSources?: KnowledgeSource[]; unverified?: number[]; unlisted?: number[] }
 export interface InboxItem {
@@ -44,7 +46,7 @@ export interface ConnectionResult { connection: string; status: 'connected'; ret
 // The knowledge pages (ADR-0001 D35; agreement docs/adr/kb5-api.md). The documents, reports and imports are idp-cmi's objects, passed through
 // by the Workspace; every field is untrusted text to the page.
 /** a knowledge base the member manages (contract KnowledgeBase, idp.telos.workspace 1.6.0) */
-export interface KbBase { name: string; displayName: string; scope: string; source?: string }
+export interface KbBase { name: string; displayName: string; scope: string; source?: string; status: 'active' | 'archived'; canWrite: boolean; canManage: boolean }
 export interface KbIngest { state?: 'queued' | 'running' | 'succeeded' | 'truncated' | 'failed' | string; error?: string; notice?: string; attempts?: number }
 export interface KbDocument {
   documentId: string; title: string; uri: string; status: string; version?: number; knowledgeBase?: string; docType?: string; owner?: string;
@@ -52,7 +54,7 @@ export interface KbDocument {
   original?: { mediaType: string; byteSize: number; sha256: string };
 }
 export interface KbDuplicate { documentId: string; uri: string }
-export interface KbOutlineEntry { locator: Record<string, unknown>; label: string; chunkCount: number }
+export interface KbOutlineEntry { locator: KbLocator; label: string; chunkCount: number }
 export interface KbPassage { text: string; ref?: string }
 export interface KbReport {
   reportId: string; documentId: string; uri: string; title: string; where?: string; text: string; reportedBy: string; reportedAt: string;

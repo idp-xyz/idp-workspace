@@ -59,7 +59,7 @@ describe('KnowledgeUpload', () => {
 
   it('sends the metadata the form holds, and does not upload anything while a field is wrong', async () => {
     const f = fake();
-    render(<KnowledgeUpload api={f.api} base={{ name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook' }} notify={() => {}} />);
+    render(<KnowledgeUpload api={f.api} base={{ name: 'ops', displayName: 'Ops', scope: 'team', source: 'ops-handbook', status: 'active', canWrite: true, canManage: true }} notify={() => {}} />);
     fireEvent.change(screen.getByLabelText('业务对象'), { target: { value: 'customer:C1' } });
     fireEvent.change(screen.getByLabelText('类别'), { target: { value: '制度' } });
     fireEvent.change(screen.getByLabelText('生效日期'), { target: { value: '2026-12-01' } });
@@ -90,6 +90,24 @@ describe('KnowledgeUpload', () => {
     expect(screen.getByText('导入完成')).toBeTruthy();
     expect(screen.getByText(/type_not_allowed/)).toBeTruthy();
     expect(screen.getByRole('list', { name: '导入结果' }).textContent).not.toContain('‮'); // a path from inside a zip is untrusted text
+  });
+
+  it('shows the error of an import entry as idp-cmi writes it, "<code>: message" or "internal error", as text', async () => {
+    const entries = [
+      { path: 'a/x.exe', uri: '', error: 'unsupported_type: x.exe is not a type this library takes' },
+      { path: 'b.pdf', uri: '', error: 'internal error' },
+      { path: 'c.pdf', uri: '', error: 'too_large: <b>51 MiB</b> is over the limit\u202e' },
+    ];
+    const f = fake({ importStatus: vi.fn(async () => ({ status: 'done', entries, counts: {} })) });
+    const { container } = render(<KnowledgeUpload api={f.api} base={null} notify={() => {}} pollMs={1} />);
+    pick('选择 zip', [file('pack.zip', '', 'application/zip')]);
+    await screen.findByText('导入完成');
+    const rows = within(screen.getByRole('list', { name: '导入结果' })).getAllByRole('listitem');
+    expect(rows[0].textContent).toContain('失败：x.exe is not a type this library takes（unsupported_type）');
+    expect(rows[1].textContent).toContain('失败：内部错误');
+    expect(rows[2].textContent).toContain('失败：<b>51 MiB</b> is over the limit（too_large）');
+    expect(container.querySelector('b')).toBeNull();
+    expect(container.textContent).not.toContain('\u202e');
   });
 
   it('says what a refused zip is, and a file that is not a zip is not sent', async () => {

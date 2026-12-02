@@ -283,3 +283,89 @@ func TestTheStoreCheckAlsoRefusesWhatTheFollowerWouldNotKeepOfKnowledgeAndUnlist
 		t.Fatalf("an n in both lists is kept as given: %v", err)
 	}
 }
+
+// --- idp.telos.host 1.14.0 (ADR-0001 D36): the structured locator of a knowledge source ---
+
+func knowledgeOf(t *testing.T, entry string) (workspace.KnowledgeSource, int) {
+	t.Helper()
+	know, dropped := workspace.ParseKnowledgeSources(json.RawMessage(`{"knowledgeSources":[` + entry + `]}`))
+	if len(know) != 1 {
+		t.Fatalf("the source itself is dropped (%d dropped): %s", dropped, entry)
+	}
+	return know[0], dropped
+}
+
+func TestAKnowledgeSourceKeepsItsLocatorAsTheHostGaveIt(t *testing.T) {
+	k, _ := knowledgeOf(t, `{"n":1,"title":"Handbook","documentId":"d1","where":"page 3","locator":{"headings":["Clearance","Times [2]"],"page":3,"slide":2,"sheet":"Q3","range":"A12:F40","table":"T1"},"cited":true}`)
+	l := k.Locator
+	if l == nil || len(l.Headings) != 2 || l.Headings[1] != "Times [2]" || l.Page != 3 || l.Slide != 2 || l.Sheet != "Q3" || l.Range != "A12:F40" || l.Table != "T1" {
+		t.Fatalf("%+v", l)
+	}
+	// strings are the document's own words: kept exactly (a cleaned heading would no longer equal the outline's), only shown as text
+	k, _ = knowledgeOf(t, `{"n":1,"title":"t","documentId":"d1","locator":{"headings":["A\u202eB","tab\there"]}}`)
+	if k.Locator == nil || k.Locator.Headings[0] != "A\u202eB" || k.Locator.Headings[1] != "tab\there" {
+		t.Fatalf("%+v", k.Locator)
+	}
+	// stored as it is read: the same bytes come back from the item's column
+	raw, _ := json.Marshal(k)
+	var back workspace.KnowledgeSource
+	if err := json.Unmarshal(raw, &back); err != nil || back.Locator == nil || back.Locator.Headings[0] != "A\u202eB" {
+		t.Fatalf("%v %+v", err, back)
+	}
+	if err := k.Valid(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARunOfAnOlderHostHasNoLocator(t *testing.T) {
+	k, _ := knowledgeOf(t, `{"n":1,"title":"t","documentId":"d1","where":"p.1"}`)
+	if k.Locator != nil {
+		t.Fatalf("%+v", k.Locator)
+	}
+	raw, _ := json.Marshal(k)
+	if strings.Contains(string(raw), "locator") {
+		t.Fatalf("an item without a locator has no such field: %s", raw)
+	}
+}
+
+func TestALocatorThatIsNotOneIsLeftOutAndTheSourceStays(t *testing.T) {
+	long := strings.Repeat("x", 501)
+	bad := []string{
+		`{}`, `[]`, `"page 3"`, `null`, `5`,
+		`{"page":0}`, `{"page":-1}`, `{"page":1073741825}`, `{"page":1.5}`, `{"page":"3"}`, `{"slide":0}`,
+		`{"headings":[]}`, `{"headings":[""]}`, `{"headings":"A"}`, `{"headings":[1]}`, `{"headings":["` + long + `"]}`,
+		`{"headings":["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17"]}`,
+		`{"headings":["a\u0000b"]}`, `{"sheet":""}`, `{"sheet":"` + long + `"}`, `{"table":"a\u0000"}`,
+		`{"range":"a1:b2"}`, `{"range":"A1"}`, `{"range":"A1:B2 "}`, `{"range":"AAAA1:B2"}`,
+		`{"page":3,"extra":1}`,
+		// a locator whose strings are valid one by one but which is too large to keep with a hundred others in one column
+		`{"headings":["` + strings.Repeat("y", 500) + `","` + strings.Repeat("y", 500) + `","` + strings.Repeat("y", 500) + `","` + strings.Repeat("y", 500) + `","` + strings.Repeat("y", 500) + `"]}`,
+	}
+	for _, loc := range bad {
+		k, _ := knowledgeOf(t, `{"n":1,"title":"t","documentId":"d1","where":"p.1","locator":`+loc+`}`)
+		if k.Locator != nil || k.Where != "p.1" || k.DocumentID != "d1" {
+			t.Errorf("%.60s: %+v", loc, k)
+		}
+	}
+	good := []string{`{"page":1073741824}`, `{"headings":["` + strings.Repeat("z", 500) + `"]}`, `{"slide":1}`, `{"sheet":"S","range":"A1:ZZZ99999"}`}
+	for _, loc := range good {
+		if k, _ := knowledgeOf(t, `{"n":1,"title":"t","documentId":"d1","locator":`+loc+`}`); k.Locator == nil {
+			t.Errorf("%.60s was left out", loc)
+		}
+	}
+}
+
+func TestTheStoreRefusesALocatorThatIsNotOne(t *testing.T) {
+	ok := workspace.KnowledgeSource{N: 1, Title: "t", DocumentID: "d1", Locator: &workspace.SourceLocator{Page: 3}}
+	if err := workspace.ValidRunEvidence(nil, nil, []workspace.KnowledgeSource{ok}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []workspace.SourceLocator{{}, {Page: -1}, {Headings: []string{"a\x00b"}}, {Range: "bad"}, {Headings: make([]string, 17)}} {
+		l := l
+		k := ok
+		k.Locator = &l
+		if err := workspace.ValidRunEvidence(nil, nil, []workspace.KnowledgeSource{k}, nil); err == nil {
+			t.Errorf("%+v was accepted", l)
+		}
+	}
+}

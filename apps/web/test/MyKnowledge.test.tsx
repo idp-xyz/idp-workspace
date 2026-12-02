@@ -11,6 +11,7 @@ const docs = [
   { documentId: 'c', title: '空文档', uri: 'kb://personal-bob-1/c.docx', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'failed', error: 'no_text' } },
   { documentId: 'd', title: '正在转换的', uri: 'kb://personal-bob-1/d.pdf', knowledgeBase: 'personal-bob-1', status: 'pending', version: 1, ingest: { state: 'running' } },
   { documentId: 'e', title: '</td><img src=x onerror=alert(1)>‮', uri: 'kb://personal-bob-1/e‮.pdf', knowledgeBase: 'personal-bob-1', status: 'active', version: 1, ingest: { state: 'succeeded' } },
+  { documentId: 'g', title: '重复的文件.pdf', uri: 'kb://personal-bob-1/copy.pdf', knowledgeBase: 'personal-bob-1', status: 'duplicate', version: 1, aliases: [] },
   { documentId: 'f', title: '别的库的文档', uri: 'kb://ops/f.pdf', knowledgeBase: 'ops', status: 'active', version: 1, ingest: { state: 'succeeded' } },
 ];
 
@@ -93,8 +94,30 @@ describe('MyKnowledge', () => {
   });
 });
 
-const bases = [{ name: 'ops', displayName: '运营手册', scope: 'team', source: 'ops-handbook' }, { name: 'hr', displayName: '人事制度', scope: 'organization', source: 'hr' }];
+const bases = [
+  { name: 'ops', displayName: '运营手册', scope: 'team', source: 'ops-handbook', status: 'active' as const, canWrite: true, canManage: true },
+  { name: 'hr', displayName: '人事制度', scope: 'organization', source: 'hr', status: 'active' as const, canWrite: true, canManage: true },
+];
+const viewOnly = { name: 'policy', displayName: '只读的库', scope: 'tenant', source: 'policy', status: 'active' as const, canWrite: false, canManage: false };
+const archived = { name: 'old', displayName: '旧手册', scope: 'team', source: 'old', status: 'archived' as const, canWrite: false, canManage: true };
+const personal = { name: 'personal-bob-1', displayName: '我的', scope: 'subject', source: 'member-notes', status: 'active' as const, canWrite: true, canManage: false };
 const report = { reportId: 'r1', documentId: 'a', uri: 'kb://ops/a.pdf', title: '运价表', where: '第 3 页', text: '<b>数字</b>不对‮', reportedBy: 'carol', reportedAt: '2026-12-02T08:00:00Z', status: 'open' };
+
+describe('a document of status duplicate (an alias placeholder)', () => {
+  it('is shown as an alias of a document that is already there, with no conversion to retry, and revoking it removes the alias', async () => {
+    const f = fakeApi();
+    const confirm = vi.fn(async () => true);
+    render(<MyKnowledge api={f.api} confirm={confirm} notify={() => {}} onOpen={() => {}} />);
+    await screen.findByText('重复的文件.pdf');
+    const row = screen.getByText('重复的文件.pdf').closest('tr')!;
+    expect(row.textContent).toContain('重复（只入一份）');
+    expect(within(row).queryByText('重新处理')).toBeNull();
+    fireEvent.click(within(row).getByText('撤回'));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect((confirm.mock.calls[0] as unknown as string[])[0]).toMatch(/别名/); // what the member is asked is what happens: an alias goes, the document stays
+    await waitFor(() => expect(f.raw.revokeDocument).toHaveBeenCalledWith('g', expect.any(String)));
+  });
+});
 
 describe('KnowledgeAdmin', () => {
   it('works on the base the manager picks: documents filtered by type, status, owner and review overdue', async () => {
@@ -135,6 +158,28 @@ describe('KnowledgeAdmin', () => {
     expect(screen.getByLabelText('业务对象')).toBeTruthy(); // the metadata form of the upload
     await waitFor(() => expect(f.raw.knowledgeReports).toHaveBeenCalledWith({ status: 'open', knowledgeBase: 'ops' }));
     expect(await screen.findByText(/不对/)).toBeTruthy();
+  });
+
+  it('lists the bases the member can manage and no other, and offers an upload only where the base can take one', async () => {
+    const f = fakeApi({ knowledgeDocuments: vi.fn(async (q: Record<string, string>) => [{ ...docs[0], knowledgeBase: q.knowledgeBase }]) });
+    render(<KnowledgeAdmin api={f.api} bases={[personal, viewOnly, archived, ...bases]} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    const pick = screen.getByLabelText('知识库') as HTMLSelectElement;
+    expect(Array.from(pick.options).map((o) => o.value)).toEqual(['old', 'ops', 'hr']); // not the personal base, not the one that is only readable
+    // the first is the archived one: it is managed, so its documents and reports show, but it takes no upload
+    await screen.findByText('运价表');
+    expect(screen.queryByLabelText('业务对象')).toBeNull();
+    expect(screen.getByText(/已归档|不能上传/)).toBeTruthy();
+    expect(f.raw.knowledgeDocuments).toHaveBeenLastCalledWith(expect.objectContaining({ knowledgeBase: 'old' }));
+    fireEvent.change(pick, { target: { value: 'ops' } });
+    expect(await screen.findByLabelText('业务对象')).toBeTruthy();
+    expect(screen.queryByText(/已归档|不能上传/)).toBeNull();
+  });
+
+  it('is told "no base to manage" when the member can manage none, even if some are visible', () => {
+    const f = fakeApi();
+    render(<KnowledgeAdmin api={f.api} bases={[personal, viewOnly]} confirm={async () => true} notify={() => {}} onOpen={() => {}} />);
+    expect(screen.getByText(/没有可管理的知识库/)).toBeTruthy();
+    expect(f.raw.knowledgeDocuments).not.toHaveBeenCalled();
   });
 
   it('says so to a manager of no base (the page is not offered to them, but a stale route still tells)', () => {

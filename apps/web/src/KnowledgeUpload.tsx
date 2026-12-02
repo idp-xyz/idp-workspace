@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
-import { duplicateText, pollImport, uploadFiles, validateMeta } from './knowledge.ts';
+import { duplicateText, importError, pollImport, uploadFiles, validateMeta } from './knowledge.ts';
 import type { FileResult, MetaErrors, MetaInput } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
 import type { KbBase, KbImport } from './types.ts';
@@ -140,7 +140,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
               <li key={i}>
                 <span className="path">{clip(plainTitle(e.path), 300)}</span>{' '}
                 {e.duplicateOf ? <span className="state warn">{duplicateText(e.duplicateOf)}</span>
-                  : e.error ? <span className="state failed">失败：{clip(plainTitle(e.error), 200)}</span>
+                  : e.error ? <span className="state failed">失败：{clip(importError(e.error), 300)}</span>
                     : <span className="state done">已入库</span>}
               </li>
             ))}

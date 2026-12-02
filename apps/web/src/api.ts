@@ -91,7 +91,7 @@ export class Api {
       .then((r) => (Array.isArray(r) ? r : r?.outline ?? r?.locations ?? r?.items ?? []));
   }
   /** the text of one place of a document, as the passages idp-cmi reads there */
-  readPlace(id: string, locator?: Record<string, unknown>): Promise<KbPassage[]> {
+  readPlace(id: string, locator?: object): Promise<KbPassage[]> {
     return this.request<{ package?: { items?: { excerpt?: string; ref?: string }[] } }>('POST', `/v1/knowledge/documents/${encodeURIComponent(id)}/read`, locator ? { locator } : {})
       .then((r) => (r?.package?.items ?? []).filter((i) => typeof i.excerpt === 'string').map((i) => ({ text: i.excerpt as string, ref: i.ref })));
   }

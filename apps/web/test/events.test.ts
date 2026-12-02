@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, assistantText, newAssistantTurn, pendingConfirmations, turnsFromMessages } from '../src/agent/events.ts';
+import { applyEvent, readEvidence, assistantText, newAssistantTurn, pendingConfirmations, turnsFromMessages } from '../src/agent/events.ts';
 import type { AGUIEvent, AssistantTurn } from '../src/agent/events.ts';
 
 const play = (events: AGUIEvent[], start: AssistantTurn = newAssistantTurn('ws_1')) => events.reduce((t, ev, i) => applyEvent(t, ev, String(i + 1)), start);
@@ -206,5 +206,33 @@ describe('the sources of a run in a rebuilt history (D34)', () => {
     expect(a[1].evidence?.knowledgeSources?.map((s) => s.n)).toEqual([2]);
     expect(a[1].evidence?.unlisted).toEqual([1]);
     expect(a[1].evidence?.sources ?? []).toEqual([]);
+  });
+});
+
+describe('the locator of a knowledge source (idp.telos.host 1.14.0, D36)', () => {
+  const evidence = (knowledgeSources: unknown[]) => readEvidence({ knowledgeSources });
+  const src = (locator: unknown) => ({ n: 1, title: 'K', documentId: 'd', where: 'p.3', cited: true, locator });
+
+  it('keeps a locator as the host gave it, strings untouched (a cleaned heading would no longer equal the outline\'s)', () => {
+    const loc = { headings: ['总则\u202e', '适用范围'], page: 3, slide: 2, sheet: 'Q3', range: 'A12:F40', table: 'T1' };
+    expect(evidence([src(loc)])?.knowledgeSources?.[0].locator).toEqual(loc);
+  });
+
+  it('leaves the locator out, and keeps the source, when it is not one', () => {
+    for (const bad of [null, 'page 3', 5, [], {}, { page: 0 }, { page: '3' }, { page: 1.5 }, { headings: 'A' }, { headings: [1] }, { headings: [''] }, { sheet: 3 }, { range: 'a1:b2' }, { page: 3, extra: 1 },
+      { headings: Array.from({ length: 17 }, (_, i) => `h${i}`) }, { headings: ['x'.repeat(501)] }, { page: 2 ** 30 + 1 }]) {
+      const k = evidence([src(bad)])?.knowledgeSources?.[0];
+      expect(k, JSON.stringify(bad)).toMatchObject({ n: 1, documentId: 'd', where: 'p.3' });
+      expect(k?.locator, JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+
+  it('has none for a run of an older host, and reads it from a thread\'s history the same way as from the live event', () => {
+    expect(evidence([{ n: 1, title: 'K', documentId: 'd' }])?.knowledgeSources?.[0].locator).toBeUndefined();
+    const turns = turnsFromMessages([{ id: 'u1', role: 'user', content: 'q' }, { id: 'a1', role: 'assistant', content: 'a [1]' }], [{ runId: 'r1', status: 'COMPLETED', knowledgeSources: [src({ page: 3 })] }] as never);
+    const a = turns.filter((t) => t.kind === 'assistant') as AssistantTurn[];
+    expect(a[0].evidence?.knowledgeSources?.[0].locator).toEqual({ page: 3 });
+    const live = play([{ type: 'CUSTOM', name: 'idp.host/run.sources', value: { knowledgeSources: [src({ page: 3 })] } }]);
+    expect(live.evidence?.knowledgeSources?.[0].locator).toEqual({ page: 3 });
   });
 });

@@ -63,7 +63,7 @@ func TestHostRunGivesTheFilesWithTickets(t *testing.T) {
 		t.Fatalf("%+v %v", write, err)
 	}
 	// what the workspace sends is RunOptions of the contract it pins
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.13.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.14.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestHostRunSaysHowTheFilesAreClassified(t *testing.T) {
 	if err != nil || write.Sensitivity != "confidential" {
 		t.Fatalf("what the run delivers is classified %q: %v", write.Sensitivity, err)
 	}
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.13.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.14.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}

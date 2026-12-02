@@ -13,16 +13,22 @@ import (
 // KnowledgeBaseNamePattern is what a knowledge base's name looks like in idp-cmi.
 var KnowledgeBaseNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
-// KnowledgeBase is a knowledge base the caller may manage: the page's choice of where an upload goes. The display name is
-// cleaned to plain text (it comes from idp-cmi's configuration, not from the Workspace).
+// KnowledgeBase is a knowledge base the caller can see, with what idp-cmi says they may do in it (its member route, contract 1.8.0; the
+// flags are idp-cmi's, computed there). The display name is cleaned to plain text (it comes from idp-cmi's configuration).
 type KnowledgeBase struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
-	// Scope is the kind of the base's scope: tenant, organization, team or project.
+	// Scope is the kind of the base's scope: tenant, organization, team, project or subject (a member's own base).
 	Scope string `json:"scope"`
 	// Source is the registered source documents of this base carry (idp-cmi: a document's source must be the base's): the page
 	// puts it on the document it creates. Absent when idp-cmi did not say.
 	Source string `json:"source,omitempty"`
+	// Status is active or archived (an archived base is seen by administrators only).
+	Status string `json:"status"`
+	// CanWrite: the base is active and the caller manages it, or it is the caller's own personal base: the page offers an upload here.
+	CanWrite bool `json:"canWrite"`
+	// CanManage: the caller manages the base (an administrator, a manager of a unit base); never true for a personal base.
+	CanManage bool `json:"canManage"`
 }
 
 // KnowledgeBaseList is the answer of GET /v1/knowledge/bases.

@@ -528,7 +528,7 @@ func TestAFailedOrCutFollowShowsNoSources(t *testing.T) {
 // example comes out of the follower's reading of the event unchanged. A source the host may publish that the
 // workspace dropped would be a source the member never sees.
 func TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.13.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.14.0/"
 	raw, err := os.ReadFile(dir + "schema.json")
 	if err != nil {
 		t.Fatal(err)

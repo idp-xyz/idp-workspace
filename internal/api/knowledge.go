@@ -38,8 +38,6 @@ const (
 	KnowledgeMaxImport = 256 << 20
 	// knowledgeTransfer is how long an upload or a download may take: the server's own read and write timeouts are one minute.
 	knowledgeTransfer = 15 * time.Minute
-
-	cmiAdminRole = "cmi-admin"
 )
 
 // kbID is what a document, report or import id may look like before it goes into a path to idp-cmi: no slash, no dots-only name.
@@ -189,11 +187,12 @@ func (a *API) knowledgeRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/knowledge/reports/{id}/resolve", a.role(a.knowledgeResolve, member))
 }
 
-// knowledgeBases lists the knowledge bases the member manages: idp-cmi shows the member the bases they may see (with their
-// managers); a base is the member's to manage when they are named as a manager, hold a manager role, or are a CMI administrator.
-// idp-cmi still decides every write; this only keeps the page's choice of target to what will be accepted.
+// knowledgeBases lists the knowledge bases the member can see, with what they may do in each (idp-cmi's member route, contract 1.8.0: the
+// flags canWrite and canManage are decided there, in SQL, by the rules of the writes). The workspace adds no rule of its own: it passes
+// the flags on, cleans the display name to plain text and leaves out an entry that is not a base. The pages use the flags to choose what to
+// offer ("知识库管理" only with a base the member can manage, an upload target only where canWrite); idp-cmi still decides every write.
 func (a *API) knowledgeBases(r *http.Request, p authorization.Principal) (int, any, error) {
-	status, raw, err := a.cmiJSON(r, p, http.MethodGet, "/api/v1/knowledge/bases", nil, nil)
+	status, raw, err := a.cmiJSON(r, p, http.MethodGet, "/v1/knowledge/bases", nil, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -204,12 +203,10 @@ func (a *API) knowledgeBases(r *http.Request, p authorization.Principal) (int, a
 			Scope       struct {
 				Kind string `json:"kind"`
 			} `json:"scope"`
-			Managers struct {
-				Subjects []string `json:"subjects"`
-				Roles    []string `json:"roles"`
-			} `json:"managers"`
-			Source string `json:"source"`
-			Status string `json:"status"`
+			Source    string `json:"source"`
+			Status    string `json:"status"`
+			CanWrite  bool   `json:"canWrite"`
+			CanManage bool   `json:"canManage"`
 		} `json:"knowledgeBases"`
 	}
 	if b, _ := raw.(json.RawMessage); json.Unmarshal(b, &in) != nil {
@@ -217,24 +214,16 @@ func (a *API) knowledgeBases(r *http.Request, p authorization.Principal) (int, a
 	}
 	out := workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{}}
 	for _, b := range in.KnowledgeBases {
-		if !workspace.KnowledgeBaseNamePattern.MatchString(b.Name) || b.Scope.Kind == "subject" || strings.HasPrefix(b.Name, "personal-") || b.Status == "archived" {
-			continue // a personal base is "my knowledge base", not a managed one
-		}
-		manages := p.Has(cmiAdminRole)
-		for _, s := range b.Managers.Subjects {
-			manages = manages || s == p.Subject
-		}
-		for _, role := range b.Managers.Roles {
-			manages = manages || p.Has(role)
-		}
-		if !manages {
+		if !workspace.KnowledgeBaseNamePattern.MatchString(b.Name) || (b.Status != "active" && b.Status != "archived") {
 			continue
 		}
 		name := workspace.PlainText(b.DisplayName, 120)
 		if name == "" {
 			name = b.Name
 		}
-		out.KnowledgeBases = append(out.KnowledgeBases, workspace.KnowledgeBase{Name: b.Name, DisplayName: name, Scope: workspace.PlainText(b.Scope.Kind, 16), Source: sourceName(b.Source)})
+		out.KnowledgeBases = append(out.KnowledgeBases, workspace.KnowledgeBase{
+			Name: b.Name, DisplayName: name, Scope: workspace.PlainText(b.Scope.Kind, 16), Source: sourceName(b.Source),
+			Status: b.Status, CanWrite: b.CanWrite, CanManage: b.CanManage})
 	}
 	return status, out, nil
 }

@@ -149,8 +149,9 @@ func exampleRunItem() workspace.InboxItem {
 			{N: 1, Title: "Customs clearance times — Port Authority", URL: "https://port.example/customs/times", FetchedAt: &read, SHA256: strings.Repeat("5d", 32), WebN: 1, Cited: true},
 			{N: 2, Title: "Carrier notices", URL: "https://carrier.example/notices", WebN: 2}},
 		KnowledgeSources: []workspace.KnowledgeSource{
-			{N: 3, Title: "Returns policy", DocumentID: "doc_9f2c", Where: "Refunds > Limits", Source: "policies", Cited: true},
-			{N: 4, Title: "Order handbook", DocumentID: "doc_1a07"}},
+			{N: 3, Title: "Returns policy", DocumentID: "doc_9f2c", Where: "Refunds > Limits", Source: "policies", Cited: true, Locator: &workspace.SourceLocator{Headings: []string{"Refunds", "Limits"}, Page: 3}},
+			{N: 4, Title: "Rate sheet", DocumentID: "doc_1a07", Where: "sheet Q3 A12:F40", Locator: &workspace.SourceLocator{Sheet: "Q3", Range: "A12:F40"}},
+			{N: 6, Title: "Order handbook", DocumentID: "doc_1b11"}},
 		UnverifiedCitations: []int{7}, UnlistedCitations: []int{5}, Status: workspace.ItemOpen, Version: 3, CreatedAt: at.Add(-5 * time.Minute), UpdatedAt: at}
 }
 
@@ -227,7 +228,7 @@ func buildExamples(t *testing.T) []byte {
 	add("ConnectionResult", workspace.ConnectionResult{Connection: "linear", Status: workspace.ConnectionConnected, ReturnPath: "/connections/linear", Reviewer: true})
 	// D35: the knowledge bases the member manages
 	add("KnowledgeBaseList", workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{
-		{Name: "ops-handbook", DisplayName: "运营手册", Scope: "team", Source: "ops-handbook"}, {Name: "company-policy", DisplayName: "公司制度", Scope: "tenant"}}})
+		{Name: "ops-handbook", DisplayName: "运营手册", Scope: "team", Source: "ops-handbook", Status: "active", CanWrite: true, CanManage: true}, {Name: "company-policy", DisplayName: "公司制度", Scope: "tenant", Status: "archived", CanManage: true}, {Name: "personal-bob-1a2b3c", DisplayName: "我的知识库", Scope: "subject", Source: "member-notes", Status: "active", CanWrite: true}}})
 	add("KnowledgeBaseList", workspace.KnowledgeBaseList{KnowledgeBases: []workspace.KnowledgeBase{}})
 	f := examplesFile{Description: "idp.telos.workspace 1.6.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
@@ -291,7 +292,7 @@ func TestContractFieldsMatchGo(t *testing.T) {
 		"Installation": workspace.Installation{}, "Ref": workspace.Ref{}, "Assignees": workspace.Assignees{}, "ItemAction": workspace.ItemAction{},
 		"Resolution": workspace.Resolution{}, "Entity": workspace.Entity{}, "InboxItem": workspace.InboxItem{}, "WorkContext": workspace.WorkContext{},
 		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "KnowledgeSource": workspace.KnowledgeSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
-		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}}
+		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}}
 	for def, zero := range closed {
 		d, ok := defs[def].(map[string]any)
 		if !ok {
@@ -552,9 +553,14 @@ func TestContractAndGoAgreeOnWhatARunSourceIs(t *testing.T) {
 				unlisted []int
 			}{k, nil}
 		}(),
-		"an unlisted zero":     {nil, []int{0}},
-		"a repeated unlisted":  {nil, []int{3, 3}},
-		"an unlisted too high": {nil, []int{1000000}},
+		"a locator with no field":         {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Locator: &workspace.SourceLocator{}}}, nil},
+		"a locator range not like A1:B2":  {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Locator: &workspace.SourceLocator{Range: "a1:b2"}}}, nil},
+		"a locator with 17 headings":      {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Locator: &workspace.SourceLocator{Headings: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17"}}}}, nil},
+		"a locator with an empty heading": {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Locator: &workspace.SourceLocator{Headings: []string{""}}}}, nil},
+		"a locator page over 2^30":        {[]workspace.KnowledgeSource{{N: 1, Title: "t", DocumentID: "d", Locator: &workspace.SourceLocator{Page: 1<<30 + 1}}}, nil},
+		"an unlisted zero":                {nil, []int{0}},
+		"a repeated unlisted":             {nil, []int{3, 3}},
+		"an unlisted too high":            {nil, []int{1000000}},
 	}
 	for name, c := range kcases {
 		it := exampleRunItem()

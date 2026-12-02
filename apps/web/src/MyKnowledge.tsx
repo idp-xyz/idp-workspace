@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api } from './api.ts';
 import { friendly } from './errors.ts';
-import { DocTable, converting } from './KnowledgeDocs.tsx';
+import { DocTable, converting, revokeQuestion } from './KnowledgeDocs.tsx';
 import { KnowledgeUpload } from './KnowledgeUpload.tsx';
 import type { KbDocument } from './types.ts';
 
@@ -34,9 +34,9 @@ export function MyKnowledge({ api, confirm, notify, onOpen }: MyKnowledgeProps) 
   }, [waiting, load]);
 
   const revoke = async (d: KbDocument) => {
-    if (!(await confirm(`撤回“${d.title.slice(0, 60)}”？撤回后它不会再被检索到。`))) return;
+    if (!(await confirm(revokeQuestion(d)))) return;
     setBusy(d.documentId);
-    try { await api.revokeDocument(d.documentId, '成员在“我的知识库”撤回'); notify('已撤回', 'success'); } catch (e) { notify(friendly(e, '撤回失败'), 'error'); } finally { setBusy(null); await load(); }
+    try { await api.revokeDocument(d.documentId, '成员在“我的知识库”撤回'); notify(d.status === 'duplicate' ? '已删除别名' : '已撤回', 'success'); } catch (e) { notify(friendly(e, '撤回失败'), 'error'); } finally { setBusy(null); await load(); }
   };
   const reprocess = async (d: KbDocument) => {
     setBusy(d.documentId);
