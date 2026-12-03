@@ -72,6 +72,23 @@ func (s *Store) PutFile(ctx context.Context, tenant string, in FileInput) (*work
 	var out *workspace.MemberFile
 	uploaded := ""
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		// a run's delivery is held by the run's lock, the one a deletion's tombstone and cleanup take, and re-checks that the run is still there:
+		// a deletion that committed between the ticket's check and this store leaves no orphan file (nothing is stored, no object is put)
+		if run, ok := strings.CutPrefix(in.Source, "run:"); ok {
+			if err := lockRun(ctx, tx, tenant, run); err != nil {
+				return err
+			}
+			var gone, ended bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_tombstones WHERE run = $1), EXISTS (SELECT 1 FROM file_runs_ended WHERE run = $1)`, run).Scan(&gone, &ended); err != nil {
+				return err
+			}
+			if gone {
+				return fail("GONE", "the run was deleted")
+			}
+			if ended {
+				return fail("TICKET_ENDED", "the run has ended")
+			}
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('member_files:' || $1 || ':' || $2, 0))`, tenant, in.Owner); err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -198,6 +199,9 @@ func TestH6EachDeletionStepLeavesNothingBehind(t *testing.T) {
 	}
 	h.must(200, "POST", "/v1/workspaces/us-ops/inbox/"+item1+"/marks", "bob", map[string]any{"read": true, "archived": true})
 	h.must(200, "PUT", "/v1/workspaces/us-ops/context", "bob", map[string]any{"thread": t1, "itemId": item1, "entities": []any{}})
+	// the files are delivered while their runs go on: the follower has ended them already, so that mark is taken off for the delivery
+	eventually(t, "the follower to end the runs", func() bool { return h.count(`SELECT count(*) FROM file_runs_ended`) >= 4 })
+	h.exec(`DELETE FROM file_runs_ended`)
 	f1, err := h.store.PutFile(ctx, h.tenantA, postgres.FileInput{WorkspaceID: h.workspaceID(), Owner: "bob", Name: "answer.txt", MediaType: "text/plain", Source: "run:" + run1, Content: []byte(h6Secret), Retention: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -868,6 +872,8 @@ func TestH6ALockedObjectBlocksNobodyElse(t *testing.T) {
 	ctx := context.Background()
 	t1, run1 := h.ask("bob", "", "bob's")
 	t2, run2 := h.ask("carol", "", "carol's")
+	eventually(t, "the follower to end the runs", func() bool { return h.count(`SELECT count(*) FROM file_runs_ended`) >= 2 })
+	h.exec(`DELETE FROM file_runs_ended`) // the files are delivered while their runs go on
 	for owner, run := range map[string]string{"bob": run1, "carol": run2} {
 		if _, err := h.store.PutFile(ctx, h.tenantA, postgres.FileInput{WorkspaceID: h.workspaceID(), Owner: owner, Name: "answer.txt", MediaType: "text/plain", Source: "run:" + run, Content: []byte(owner), Retention: time.Hour}); err != nil {
 			t.Fatal(err)
@@ -1124,4 +1130,72 @@ func TestH6EraserGuardIgnoresRolesTheWorkspaceDoesNotKnow(t *testing.T) {
 	both, _ := identityToken("bob", h.tenantA, "ws-eraser", "ws-member")
 	h.tokens["bob-eraser"] = both
 	h.must(200, "GET", "/v1/me", "bob-eraser", nil)
+}
+
+// Delivery against deletion (design 6.6, review M3): a file whose run was deleted, or has ended, after the ticket was spent and before the file is
+// stored is refused and leaves nothing behind (no row in ListFiles, no object). Reproduced in order: the ticket is spent, the deletion's cleanup
+// commits, then the delivery stores.
+func TestH6DeliveryAfterTheRunWasDeletedStoresNothing(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	ctx := context.Background()
+	thread, run := h.ask("bob", "", "q")
+	eventually(t, "the follower to end the run", func() bool { return h.count(`SELECT count(*) FROM file_runs_ended WHERE run = $1`, run) == 1 })
+	h.exec(`DELETE FROM file_runs_ended`) // this scene is the window before the run ended
+	if err := h.store.SpendTicket(ctx, h.tenantA, "jti-race", run, 1, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err) // the ticket is good: the run has not ended and was not deleted yet
+	}
+	h.startWorker()
+	h.must(202, "DELETE", "/v1/workspaces/us-ops/conversations/"+thread, "bob", nil)
+	h.waitDeleted("bob", thread) // the cleanup commits here
+	in := postgres.FileInput{WorkspaceID: h.workspaceID(), Owner: "bob", Name: "late.txt", MediaType: "text/plain", Source: "run:" + run, Content: []byte(h6Secret), Retention: time.Hour}
+	objects := h.blobs.count()
+	_, err := h.store.PutFile(ctx, h.tenantA, in)
+	var se *postgres.Error
+	if err == nil || !errors.As(err, &se) || (se.Code != "GONE" && se.Code != "TICKET_ENDED") {
+		t.Fatalf("the delivery of a deleted run was accepted or failed oddly: %v", err)
+	}
+	if n := h.count(`SELECT count(*) FROM member_files WHERE source = $1`, "run:"+run); n != 0 {
+		t.Fatalf("an orphan file stays after the conversation was deleted: %d", n)
+	}
+	if h.blobs.count() != objects {
+		t.Fatalf("an object was left behind: %d", h.blobs.count()-objects)
+	}
+	files, _ := h.store.ListFiles(ctx, h.tenantA, h.workspaceID(), "bob", "", 0)
+	if len(files) != 0 {
+		t.Fatalf("listed: %v", files)
+	}
+}
+
+// A run that has ended (and a run that is only tombstoned) takes no delivery either.
+func TestH6DeliveryAfterTheRunEndedOrWasTombstonedIsRefused(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	ctx := context.Background()
+	_, run := h.ask("bob", "", "q")
+	_, run2 := h.ask("bob", "", "q2")
+	eventually(t, "the follower to end the runs", func() bool { return h.count(`SELECT count(*) FROM file_runs_ended`) == 2 })
+	h.exec(`DELETE FROM file_runs_ended`)
+	put := func(r string) error {
+		_, err := h.store.PutFile(ctx, h.tenantA, postgres.FileInput{WorkspaceID: h.workspaceID(), Owner: "bob", Name: "x.txt", MediaType: "text/plain", Source: "run:" + r, Content: []byte("x"), Retention: time.Hour})
+		return err
+	}
+	if err := put(run); err != nil {
+		t.Fatalf("a run that is going on may deliver: %v", err)
+	}
+	h.exec(`INSERT INTO file_runs_ended (tenant_id, run, expires_at) VALUES ($1::uuid, $2, now() + interval '1 hour')`, h.tenantA, run)
+	if err := put(run); err == nil || !strings.Contains(err.Error(), "TICKET_ENDED") {
+		t.Fatalf("an ended run: %v", err)
+	}
+	h.exec(`INSERT INTO run_tombstones (tenant_id, run, kind, ref) VALUES ($1::uuid, $2, 'deletion', gen_random_uuid())`, h.tenantA, run2)
+	if err := put(run2); err == nil || !strings.Contains(err.Error(), "GONE") {
+		t.Fatalf("a tombstoned run: %v", err)
+	}
+	if n := h.count(`SELECT count(*) FROM member_files WHERE source = $1`, "run:"+run2); n != 0 {
+		t.Fatalf("a file of a tombstoned run: %d", n)
+	}
+	// an upload is not a run's delivery: it is not held by any of this
+	if _, err := h.store.PutFile(ctx, h.tenantA, postgres.FileInput{WorkspaceID: h.workspaceID(), Owner: "bob", Name: "u.txt", MediaType: "text/plain", Source: "upload", Content: []byte("u"), Retention: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
 }

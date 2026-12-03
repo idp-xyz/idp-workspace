@@ -221,12 +221,18 @@ func Check(name string, data []byte) error {
 	return nil
 }
 
+// displayControl is a character that changes how a name is displayed without being seen: the bidirectional controls (a name such as
+// invoice<RLO>fdp.exe displays as invoiceexe.pdf), the zero-width and mark characters, the word joiner and the byte order mark.
+func displayControl(r rune) bool {
+	return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 || r >= 0x200b && r <= 0x200f || r == 0xfeff || r == 0x2060 || r == 0x061c
+}
+
 // SafeName keeps a file's name to one path element of printable characters (at most 200 bytes); "" when nothing is left.
 func SafeName(name string) string {
 	name = path.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
 	var b strings.Builder
 	for _, r := range name {
-		if r >= 0x20 && r != 0x7f && !(r >= 0x80 && r < 0xa0) && r != 0x2028 && r != 0x2029 && !strings.ContainsRune(`/:*?"<>|`, r) {
+		if r >= 0x20 && r != 0x7f && !(r >= 0x80 && r < 0xa0) && r != 0x2028 && r != 0x2029 && !displayControl(r) && !strings.ContainsRune(`/:*?"<>|`, r) {
 			b.WriteRune(r)
 		}
 	}
@@ -246,4 +252,28 @@ func SafeName(name string) string {
 		return ""
 	}
 	return out
+}
+
+// WithExtension forces a file's extension (an export's, say): the name is made safe, its old extension is taken off, and ext is put on, so
+// the extension the file is checked and served by is the one the name ends in. ext is lower-cased and may be given with or without the dot;
+// "" when no name is left.
+func WithExtension(name, ext string) string {
+	base := SafeName(name)
+	ext = path.Ext(SafeName("x." + strings.TrimPrefix(strings.TrimSpace(ext), ".")))
+	if base == "" || ext == "" {
+		return ""
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if stem == "" {
+		return ""
+	}
+	ext = strings.ToLower(ext)
+	if len(stem)+len(ext) > 200 {
+		cut := 200 - len(ext)
+		for cut > 0 && !utf8.RuneStart(stem[cut]) {
+			cut--
+		}
+		stem = stem[:cut]
+	}
+	return stem + ext
 }
