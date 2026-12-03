@@ -669,3 +669,13 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return raw
 }
+
+// idp.telos.host 1.16.0: an activity-delivery run is RUN_STARTED, ACTIVITY_SNAPSHOT, RUN_FINISHED with no text. The follower ignores the
+// snapshot (activities are not rendered yet, D31): the run ended, with no words, and none of the activity's content reaches the item.
+func TestReadIgnoresAnActivitySnapshot(t *testing.T) {
+	srv := host(t, `{"type":"RUN_STARTED"}`, `{"type":"ACTIVITY_SNAPSHOT","messageId":"act_run_1","activityType":"idp.host/structured-output","content":{"title":"Refund 420"},"replace":true}`, `{"type":"RUN_FINISHED"}`)
+	out, err := (&Follower{Endpoint: srv.URL}).read(context.Background(), Run{RunID: "run_1", Token: "tok"}, 0, "", nil)
+	if err != nil || out.failed || out.waiting != nil || out.text != "" || out.last != 3 || len(out.files) != 0 {
+		t.Fatalf("%+v %v", out, err)
+	}
+}

@@ -973,3 +973,14 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D37-30 | **主体名的规则（四个组件一样）**：422 当且仅当——去掉 Unicode 空白后为空；恰好是 `(none)` 或 `[erased]`；以 `erased-` 或 `deleted-` 开头（不分大小写）；不是有效的 UTF-8；含任何控制字符（C0、DEL、C1，`unicode.IsControl`）；超过 512 个字符。共用向量写在 `adapters/store/postgres/subject_test.go`：拒绝 `""`、`"  "`、`(none)`、`[erased]`、`erased-1`、`Erased-1`、`DELETED-x`、`a\x00b`、`a\nb`、`a\u0085b`、`a\x7fb`、`\xff`、513 个 `é`；接受 512 个 `é`、`erased`、`alice-erased-1`、`ops`、UUID | 评审 |
 
 **红与拿掉实验**：先写测试看红：`TestH6EraserGuardIgnoresRolesTheWorkspaceDoesNotKnow`（带 `offline_access`、`default-roles-idp` 的擦除员令牌 `GET /v1/me` 回 200；`/api/v1/erasuresX` 过了守卫）；`TestH6FailedIsTerminalAndANewRequestTakesOver` 改成"请求后旧的封存仍在、批准后才清"（请求时就被清了）；`TestValidSubjectVectors`（`[erased]`、`Erased-1`、`DELETED-x`、`\xff` 被收下）。拿掉实验 V1 到 V9：V1 守卫要求全部角色都是 `ws-eraser`；V2 守卫对任何有 `ws-eraser` 的令牌生效（成员兼擦除员也被拦）；V3 路径是裸前缀；V4 请求时接管；V5 不接管；V6 收 `[erased]`；V7 前缀区分大小写；V8 收无效 UTF-8；V9 收 C1 控制字符——全部被抓住。
+
+## 32. D38：活动（ACTIVITY_SNAPSHOT）先忽略，历史跳过活动消息（2026-12-03 决策人委托维护方决定；配合 idp-host 分支 `so`、契约 idp.telos.host 1.16.0，设计 `host-structured-output-design.md` 第 9 节，A17；活动的渲染是 D31，以后）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D38-1 | **事件流里的 `ACTIVITY_SNAPSHOT` 当作不认识的事件**：对话状态除 `lastEventId` 外不变，这条前后的事件照常生效；活动交付的运行没有任何 `TEXT_MESSAGE_*`，流是 `RUN_STARTED … ACTIVITY_SNAPSHOT … RUN_FINISHED`，运行照常结束。收件箱的跟随者（Go）同样忽略它：运行结束、没有文字，事项的摘要是原来的"没有文字回答"，活动的内容不进事项 | 活动现在不渲染（D31） |
+| D38-2 | **历史跳过 `kind: "activity"` 的消息**（`GET /v1/threads/{id}/messages` 现在可能带 `{id: "act_<run>", role: "assistant", kind: "activity", activityType, content: "<JSON 文本>"}`），不再把那段 JSON 当成助手的气泡；`HostMessage` 多了可选的 `kind`、`activityType`。Workspace **不把历史或消息发回 HOST**（发给 HOST 的只有成员这一句提问），所以不存在加上 `kind` 或 `activityType` 的地方 | 避免原始 JSON 出现在页面上 |
+| D38-3 | **已完成而没有文字的运行显示一行淡色的"已完成（没有文字回答）"**，不再留一个空的助手气泡（以前页脚也没有内容，整块是空的）。条件是：运行已完成、没有任何块、没有来源。我没有写成"已生成界面结果"，因为事件被忽略后页面并不知道这次运行是活动交付（对话状态在这个事件上不能变）；一个失败的、等待中的运行不受影响。D31 渲染活动时会替换这一行 | 看得出运行结束了，又不说错 |
+| D38-4 | **别处检查过**：会话标题取第一条 `role: user` 的消息（不会是活动）；"我的记忆"导出是 CMI 的记忆，不涉及消息；收件箱事项由跟随者按文字事件写（见 D38-1）；Go 一侧中继消息是原样转交。**契约钉住的版本不升**，仍是 1.14.0：钉住的副本必须与登记的那份逐字节相同，1.16.0 还没有登记到本仓库能看到的地方；Workspace 读的 AgentRun 字段（`runId`、`threadId`、`status`）在 1.16.0 里没有变，是只增不改，等登记之后再升 | |
+
+**红与拿掉实验**：先写测试看红：历史里的活动消息显示成了原始 JSON 的气泡（2 个）；已完成而没有文字的运行（历史里与实时）没有那一行（2 个）。"事件被忽略"的两个（reducer）与 Go 跟随者的一个写出来就是绿的（本来就忽略未知事件），是钉住行为的守卫。拿掉实验：A1 历史不再跳过活动消息；A2 去掉那一行；A3 reducer 把活动渲染成块（守卫红）——全部被抓住。**验证**：`apps/web`：`npm run typecheck`、`npm test`（272）、`vite build`；`make test`。

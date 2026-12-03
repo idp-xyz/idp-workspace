@@ -17,6 +17,9 @@ export interface HostMessage {
   toolCalls?: { id: string; type?: string; function: { name: string; arguments: string } }[];
   toolCallId?: string;
   error?: string;
+  /** idp.telos.host 1.16.0: "activity" marks the message an activity-delivery run left (content is the activity's JSON text): it is not the agent's words and is not shown (D31 will render activities); the shell never sends it back */
+  kind?: string;
+  activityType?: string;
 }
 export interface HostRun {
   runId: string; threadId?: string; status: string; failureCode?: string; failureMessage?: string;
@@ -150,6 +153,7 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
       const code = str(ev.code);
       return { ...closeText(t), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) } };
     }
+    // idp.telos.host 1.16.0 ACTIVITY_SNAPSHOT (an activity-delivery run's answer): not rendered yet (D31), so it is an event this shell does not know
     default:
       return t;
   }
@@ -273,7 +277,7 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       current = null;
       continue;
     }
-    if (m.role === 'system') continue;
+    if (m.role === 'system' || m.kind === 'activity') continue; // an activity message is structured output, not words: never shown as a bubble
     if (current === null) {
       current = newAssistantTurn(runFor(users - 1)?.runId ?? '', 'done');
       out.push(current);

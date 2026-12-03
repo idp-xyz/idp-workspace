@@ -546,6 +546,7 @@ function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload }: { turn
     <div className={`turn assistant status-${turn.status}`}>
       <div className="answer">
         {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={turn.status === 'running' && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} />)}
+        {turn.status === 'done' && turn.blocks.length === 0 && !ev && <p className="muted">已完成（没有文字回答）</p>}
         {turn.status === 'queued' && <p className="muted thinking">正在排队…</p>}
         {turn.status === 'running' && turn.blocks.length === 0 && <p className="muted thinking">思考中…</p>}
         {turn.status === 'awaiting' && pending.length === 0 && <p className="muted">智能体在等待一个工作台里无法给出的输入。</p>}
