@@ -14,6 +14,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -221,11 +222,11 @@ func Check(name string, data []byte) error {
 	return nil
 }
 
-// displayControl is a character that changes how a name is displayed without being seen: the bidirectional controls (a name such as
-// invoice<RLO>fdp.exe displays as invoiceexe.pdf), the zero-width and mark characters, the word joiner and the byte order mark.
-func displayControl(r rune) bool {
-	return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 || r >= 0x200b && r <= 0x200f || r == 0xfeff || r == 0x2060 || r == 0x061c
-}
+// displayControl is a character that changes how a name is displayed, or is not displayed at all: every format character (Unicode category
+// Cf), which covers the bidirectional controls (a name such as invoice<RLO>fdp.exe displays as invoiceexe.pdf), the zero-width and mark
+// characters, the word joiner, the invisible operators, the interlinear marks, the soft hyphen, the Mongolian vowel separator, the language
+// tags and the byte order mark.
+func displayControl(r rune) bool { return unicode.Is(unicode.Cf, r) }
 
 // SafeName keeps a file's name to one path element of printable characters (at most 200 bytes); "" when nothing is left.
 func SafeName(name string) string {

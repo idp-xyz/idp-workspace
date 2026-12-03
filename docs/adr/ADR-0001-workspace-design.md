@@ -994,3 +994,12 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D39-3 | **强制扩展名的函数 `files.WithExtension(name, ext)`**：先过 `SafeName`，去掉原来的扩展名，再加上新的（小写，带不带点都行），所以文件被检查和提供所用的扩展名就是名字最后的那个；超过 200 字节时截词干、保留扩展名；没有名字时返回空。Workspace 现在没有哪处强制扩展名，这是给导出等以后要强制的地方用的 | 设计 6.6 |
 
 **红与拿掉实验**：先写测试看红：`TestSafeNameDropsBidiAndFormatCharacters`、`TestWithExtensionReplacesTheOldOne`（先加了不改名字的占位函数，让测试能编译）、`TestH6DeliveryAfterTheRunWasDeletedStoresNothing`（SpendTicket 之后删除提交，再 `PutFile`：交付被收下，留下孤儿文件）、`TestH6DeliveryAfterTheRunEndedOrWasTombstonedIsRefused`（已结束的运行仍收交付）。竞态按先后次序确定地复现，没有靠计时。拿掉实验 X1 到 X7 全部被抓住：X1 交付既不取锁也不复查；X2 墓碑的检查去掉；X3 结束标记的检查去掉；X4 `SafeName` 不去格式字符；X5 少了 U+2066–2069；X6 零宽字符的范围缩短；X7 强制扩展名时不去掉旧的。**没有测试能抓住"不取运行锁"本身**（只有两个事务真交错时才有差别，先后次序的测试看不到）；它由复查（X1）保证结果，锁保证复查与删除不交错。已有的几个集成测试在运行结束之后才存文件，改成先取下结束标记（真实的交付发生在运行进行中）。
+
+### 接 D39：所有格式字符、运行锁在上传期间持有（2026-12-03 决策人委托维护方决定）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D39-4 | **`SafeName` 与 `WithExtension` 去掉所有 Unicode 格式字符（类别 `Cf`），不再用固定的清单**：除了 D39-2 列的，还包括不可见运算符 U+2061–2064、U+206A–206F、行间注解 U+FFF9–FFFB、软连字符 U+00AD、蒙古文元音分隔符 U+180E、语言标签字符（U+E0001、U+E0020–E007F）。判断就是 `unicode.Is(unicode.Cf, r)`，以后 Unicode 增加的格式字符自动跟上 | 审查：固定清单漏了这些 |
+| D39-5 | **记录，没有改代码：运行锁在对象存储的 `Put` 期间一直持有**。`PutFile` 在同一个事务里先取运行锁、再把对象放进对象存储、再写行，所以一次正在进行的上传（至多 25 MB）会让同一个运行的删除等到上传完。**接受**：另一种做法（先放对象、事务外检查）在被拒绝时会留下要清理的对象，而现在拒绝时什么也不会留下。等待只发生在同一个运行的交付与删除之间 | 审查 |
+
+**红与拿掉实验**：先写测试看红：`TestSafeNameDropsBidiAndFormatCharacters` 加了六组（不可见运算符、U+206A–206F、行间注解、软连字符、U+180E、标签字符），`TestWithExtensionReplacesTheOldOne` 加了两组，固定清单下六组红。拿掉实验 X8：`displayControl` 换回固定清单，测试红。

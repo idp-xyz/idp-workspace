@@ -17,6 +17,14 @@ func TestSafeNameDropsBidiAndFormatCharacters(t *testing.T) {
 		{"p⁦q⁧r⁨s⁩t.md", "pqrst.md"},
 		{"w⁠o؜rd.txt", "word.txt"},
 		{"\xef\xbb\xbfplain.txt", "plain.txt"},
+		// every format character (category Cf), not a list: the invisible operators, the interlinear marks, the soft hyphen, the Mongolian vowel
+		// separator, the language tags
+		{"a\u2061\u2062\u2063\u2064b.txt", "ab.txt"},
+		{"c\u206a\u206b\u206c\u206d\u206e\u206fd.txt", "cd.txt"},
+		{"e\ufff9\ufffa\ufffbf.txt", "ef.txt"},
+		{"g\u00adh.txt", "gh.txt"},
+		{"i\u180ej.txt", "ij.txt"},
+		{"k\U000e0001\U000e0041\U000e007fl.txt", "kl.txt"},
 	} {
 		got := SafeName(c.in)
 		if got != c.want {
@@ -41,6 +49,8 @@ func TestWithExtensionReplacesTheOldOne(t *testing.T) {
 		{"invoice‮fdp.exe", ".pdf", "invoicefdp.pdf"},
 		{"r​eport.exe", ".txt", "report.txt"},
 		{"../../etc/passwd.sh", ".md", "passwd.md"},
+		{"re\u00adport\u2062.exe", ".pdf", "report.pdf"},
+		{"x.docx", ".p\u2061df", "x.pdf"},
 	} {
 		if got := WithExtension(c.name, c.ext); got != c.want {
 			t.Errorf("WithExtension(%q, %q) = %q, want %q", c.name, c.ext, got, c.want)
