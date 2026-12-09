@@ -1003,3 +1003,40 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D39-5 | **记录，没有改代码：运行锁在对象存储的 `Put` 期间一直持有**。`PutFile` 在同一个事务里先取运行锁、再把对象放进对象存储、再写行，所以一次正在进行的上传（至多 25 MB）会让同一个运行的删除等到上传完。**接受**：另一种做法（先放对象、事务外检查）在被拒绝时会留下要清理的对象，而现在拒绝时什么也不会留下。等待只发生在同一个运行的交付与删除之间 | 审查 |
 
 **红与拿掉实验**：先写测试看红：`TestSafeNameDropsBidiAndFormatCharacters` 加了六组（不可见运算符、U+206A–206F、行间注解、软连字符、U+180E、标签字符），`TestWithExtensionReplacesTheOldOne` 加了两组，固定清单下六组红。拿掉实验 X8：`displayControl` 换回固定清单，测试红。
+
+## 34. D40：成员附的 PNG、JPEG 交给能看图的模型——查看票据（2026-12-09 决策人委托维护方决定；设计在平台仓库 `docs/adr/image-input-design.md` 第 2.4、5、12 节与第 13、14 节，配合 idp-host 契约 idp.telos.host 1.17.0）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D40-1 | **第三种票据 `kind: view`（`Ticketer.View`）**：声明同读票据（`tenant_id`、`sub`、`owner`、`file`、`run`、`jti`、`exp`、`aud`），另加 `sensitivity`，是签发时文件的存储级别（`internal` 与缺省一样不写，同写票据）。有自己的有效期 `IDP_WORKSPACE_FILE_VIEW_TTL_MIN`，不设就等于读写票据的 `IDP_WORKSPACE_FILE_TICKET_MIN`。`Open()` 认 view，且要求 `File` 不为空 | 设计 2.4、14.5 第 8、13 条 |
+| D40-2 | **签发：开关 `IDP_WORKSPACE_FILE_VIEW=on`（缺省关）。** 开了，`fileOptions` 给每个 `image/png`、`image/jpeg` 的附件再签一张查看票据，放进该条目新的可选字段 `viewTicket`；别的类型（含 webp，本批不做）不签。关着，`idp.host/attachments` 与 `idp.host/delivery` 与以前逐字节相同（测试用把随机票据遮掉后的字面串比较） | 设计 14.5 第 11 条 |
+| D40-3 | **端点 `GET /internal/v1/files/view`。** 只收 view 票据；`/content` 现在拒 view（本来就只收 read，`ticket` 与 `spend` 拆开之后种类检查仍在）。验过签名与种类之后，**在 `SpendTicket` 之前**按存储的行检查：类型只有 png、jpeg（415）；大小不得超过 `IDP_WORKSPACE_FILE_VIEW_MB`（缺省 5，413；idp-host 的 `images.maxBytes` 必须与它相同）；存储的敏感级别高于票据里签的级别（403，缺省 internal）。所以被拒绝的请求不耗一次使用。通过之后 `SpendTicket`：运行已结束则 401 `TICKET_ENDED`（同 `/content`），使用次数按 `jti` 记在同一张表里（沿用 D27 的机制），上限 `IDP_WORKSPACE_FILE_VIEW_READS`（缺省 64）。次数上限**不是安全控制**，真正的边界是有效期与运行结束。取字节之后再核一次类型与大小；日志 `file.viewed`（租户、主体、文件、运行、大小、哈希，没有字节、没有票据）；被拒绝的记 `file view refused`（原因、不含票据） | 设计 2.4、14.5 第 7、13 条 |
+| D40-4 | **读与查看分开计次**：读票据的上限仍是 `IDP_WORKSPACE_FILE_TICKET_READS`（缺省 1），查看票据用自己的上限；两种票据的 `jti` 不同，互不占用 | 设计 9 第 9 行 |
+| D40-5 | **保留期覆盖最长的有效期。** `EndRun` 记的保留与清理器的 `TicketKeep` 都取 `files.Keep`（读写与查看有效期中最长的加一分钟）；跟随者的 `TicketTTL` 取 `Ticketer.Longest()`。这样运行结束之后，它的行不会在还有查看票据有效时被清掉。**注意**：跟随者是一个 goroutine，Workspace 重启之后，运行可能永远不会被标记结束；这时只靠有效期（RUNBOOK 照此写） | 设计 14.5 第 8 条 |
+| D40-6 | **契约钉住升到 idp.telos.host 1.17.0**：`tests/contracts/idp.telos.host/1.17.0/`（1.14.0 的副本由 git 改名而来），`FileAttachment.viewTicket` 可选，格式同 `ticket`。**这份副本是在 HOST 的 1.17.0 登记之前，从 idp-host 的 1.16.0 加上这一个字段做出的**；它必须换成 HOST 登记的那份（`tools/platform.py matrix` 比对字节）。`TestHostContractPin` 加了一条：钉住的 `FileAttachment` 有 `viewTicket`；`TestViewTicketsAreIssued…` 把发出的选项对 1.17.0 的 `RunOptions` 校验 | 设计 14.5 第 11 条 |
+| D40-7 | **部署顺序：先 HOST，再把开关打开；回滚 HOST 之前先把开关关掉。** 只认 1.16.0 的 HOST 对未知字段 `viewTicket` 回 422（`strict`），所以开关开着而 HOST 还是旧的，带 PNG、JPEG 附件的运行都会被拒 | 设计 5、14.5 第 11 条 |
+
+**环境变量**：`IDP_WORKSPACE_FILE_VIEW`（`on` / `off`，缺省 `off`，别的值启动失败）、`IDP_WORKSPACE_FILE_VIEW_TTL_MIN`（缺省 = `IDP_WORKSPACE_FILE_TICKET_MIN`）、`IDP_WORKSPACE_FILE_VIEW_MB`（5）、`IDP_WORKSPACE_FILE_VIEW_READS`（64）。
+
+**写测试的顺序与红**：测试先于实现，先在当时的代码上跑出红。单元：`TestTheViewTicketLifetimeIsItsOwn`、`TestKeepCoversTheLongestTicket`（`Ticketer.View`、`ViewTTL`、`Keep` 还不存在，编译不过）、`TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn`（加了字段而不签发时：附件 0 没有 `viewTicket`）。集成（真实 PostgreSQL，一个容器、用完删掉）：`TestAReadTicketCannotViewAndAViewTicketCannotRead`、`TestAViewTicketServesOnlySmallImages`、`TestAViewTicketIsRefusedAfterItsRunEnded`、`TestViewTicketsAreCountedApartFromReads`、`TestAViewTicketAboveItsSignedSensitivityIsRefused`、`TestAnEndedRunsTicketRowOutlivesTheLongestTicket`，在只有 `Ticketer.View` 而没有端点时全部红（404）。`/content` 拒 view 那一句在实现前就是绿的（它本来只收 read），由移除行 2 钉住。
+
+**移除行**（实现之后逐行做：拿掉控制，看测试变红，再恢复；全部做过）：
+
+| 控制 | 拿掉 | 变红的测试 |
+|---|---|---|
+| `/view` 只收 view | 改成收 read | TestAReadTicketCannotViewAndAViewTicketCannotRead（另有四个测试也红：读票据在这里被当成查看票据用） |
+| `/content` 拒 view | 放行 view | TestAReadTicketCannotViewAndAViewTicketCannotRead |
+| 查看与读分开计次 | 查看用读的上限 | TestViewTicketsAreCountedApartFromReads |
+| 类型检查 | 去掉 | TestAViewTicketServesOnlySmallImages |
+| 大小检查 | 去掉 | TestAViewTicketServesOnlySmallImages |
+| 先检查、后计次 | 先 `SpendTicket` | TestAViewTicketServesOnlySmallImages、TestViewTicketsAreCountedApartFromReads |
+| 敏感级别检查 | 去掉 | TestAViewTicketAboveItsSignedSensitivityIsRefused |
+| 票据里的级别 | 签发时不写 | TestAViewTicketAboveItsSignedSensitivityIsRefused、TestTheViewTicketLifetimeIsItsOwn、TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn |
+| `Open()` 要求 `File` | 不要求 | TestTheViewTicketLifetimeIsItsOwn |
+| 运行结束即作废 | `SpendTicket` 不查 `file_runs_ended` | TestAViewTicketIsRefusedAfterItsRunEnded、TestAnEndedRunsTicketRowOutlivesTheLongestTicket |
+| 查看票据自己的有效期 | 用读票据的 | TestTheViewTicketLifetimeIsItsOwn、TestKeepCoversTheLongestTicket、TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn |
+| 保留期取最长 | `Longest` 只看读票据 | TestKeepCoversTheLongestTicket、TestTheViewTicketLifetimeIsItsOwn、TestAnEndedRunsTicketRowOutlivesTheLongestTicket |
+| 只给图片签发 | 每个附件都签 | TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn |
+| 开关 | 关着也签 | TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn |
+
+**没有测试的地方**：`cmd/idp-workspace/main.go` 把 `files.Keep` 与 `Longest()` 接到清理器与跟随者上，这条接线没有自己的测试（main 包没有测试）；`Keep` 与 `Longest` 本身有测试。`TestAViewTicketAboveItsSignedSensitivityIsRefused` 里"签发之后文件的级别被调高"一段，在表结构不让改时会跳过。**设计里有一处与实现不同**：设计 2.4 写缺省使用次数 8，第 14.5 第 7 条已改为 64，照后者。
