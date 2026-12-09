@@ -877,6 +877,22 @@
       }
     },
     {
+      "definition": "RunOptions",
+      "value": {
+        "idp.host/attachments": [
+          {
+            "mediaType": "image/png",
+            "name": "现场照片.png",
+            "ref": "e17b3c58-2a40-4d9f-b6c1-7a05d8f2c394",
+            "sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+            "size": 214011,
+            "ticket": "eyJhbGciOiJFUzI1NiIsImtpZCI6IndzLTEifQ.eyJhdWQiOiJpZHAtd29ya3NwYWNlLWZpbGVzIn0.c2lnbmF0dXJl",
+            "viewTicket": "eyJhbGciOiJFUzI1NiIsImtpZCI6IndzLTEifQ.eyJhdWQiOiJpZHAtd29ya3NwYWNlLWZpbGVzIn0.c2lnbmF0dXJl"
+          }
+        ]
+      }
+    },
+    {
       "definition": "Erasure",
       "value": {
         "approvedBy": "eraser-2",
