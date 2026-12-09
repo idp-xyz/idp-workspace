@@ -162,6 +162,7 @@ type env struct {
 	internal *httptest.Server
 	tickets  *files.Ticketer
 	ownerURL string
+	app      *api.API
 }
 
 var profile = identity.Profile{Issuer: "idp-workspace-it", Audience: "idp-workspace", TenantClaim: "tenant_id", RolesClaim: "roles"}
@@ -246,6 +247,7 @@ func newEnv(t *testing.T, opts ...func(*postgres.Store)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.app = a
 	e.api = httptest.NewServer(observability.HTTPMiddleware(tp, "idp-workspace/it", a.Handler()))
 	t.Cleanup(e.api.Close)
 	e.internal = httptest.NewServer(a.InternalHandler())

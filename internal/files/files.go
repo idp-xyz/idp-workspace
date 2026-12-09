@@ -29,13 +29,18 @@ const Audience = "idp-workspace-files"
 const (
 	KindRead  = "read"
 	KindWrite = "write"
+	// KindView lets idp-host fetch a small image to show it to a model that can see (D40). It is not a read ticket: it
+	// never reaches the sandbox, and /content refuses it as /view refuses a read ticket.
+	KindView = "view"
 )
 
 // Ticketer signs and opens tickets with the workspace's key (the app tokens' key, D15).
 type Ticketer struct {
 	Signer *apptoken.Signer
 	TTL    time.Duration
-	Now    func() time.Time
+	// ViewTTL is how long a view ticket lives (D40); 0 = as long as TTL.
+	ViewTTL time.Duration
+	Now     func() time.Time
 }
 
 // Ticket is an opened ticket. Caller is the token subject the platform forwards for the member (the ticket's sub, which
@@ -80,6 +85,17 @@ func HigherSensitivity(a, b string) string {
 	return a
 }
 
+// Above reports whether level a is higher than level b; an absent or unknown level counts as internal.
+func Above(a, b string) bool {
+	rank := func(s string) int {
+		if r, ok := levels[s]; ok {
+			return r
+		}
+		return levels["internal"]
+	}
+	return rank(a) > rank(b)
+}
+
 func (t *Ticketer) now() time.Time {
 	if t.Now != nil {
 		return t.Now()
@@ -87,12 +103,38 @@ func (t *Ticketer) now() time.Time {
 	return time.Now()
 }
 
-func (t *Ticketer) sign(c jwt.MapClaims) (string, error) {
-	now := t.now()
-	ttl := t.TTL
-	if ttl == 0 {
-		ttl = time.Hour
+func (t *Ticketer) ttl() time.Duration {
+	if t.TTL == 0 {
+		return time.Hour
 	}
+	return t.TTL
+}
+
+func (t *Ticketer) viewTTL() time.Duration {
+	if t.ViewTTL == 0 {
+		return t.ttl()
+	}
+	return t.ViewTTL
+}
+
+// Longest is the longest lifetime of any ticket this ticketer signs.
+func (t *Ticketer) Longest() time.Duration {
+	if v := t.viewTTL(); v > t.ttl() {
+		return v
+	}
+	return t.ttl()
+}
+
+// Keep is how long the end of a run has to be remembered: the longest ticket lifetime plus a minute, so that no ticket
+// of an ended run is still good when the row that refuses it goes (D27, D40).
+func Keep(t *Ticketer) time.Duration { return t.Longest() + time.Minute }
+
+func (t *Ticketer) sign(c jwt.MapClaims) (string, error) {
+	return t.signFor(c, t.ttl())
+}
+
+func (t *Ticketer) signFor(c jwt.MapClaims, ttl time.Duration) (string, error) {
+	now := t.now()
 	jti := make([]byte, 12)
 	_, _ = rand.Read(jti)
 	c["iss"], c["aud"], c["iat"], c["nbf"], c["exp"], c["jti"] = t.Signer.Issuer, Audience, now.Unix(), now.Unix(), now.Add(ttl).Unix(), base64.RawURLEncoding.EncodeToString(jti)
@@ -102,6 +144,19 @@ func (t *Ticketer) sign(c jwt.MapClaims) (string, error) {
 // Read signs a ticket that lets run (acting for caller) read one of owner's files.
 func (t *Ticketer) Read(tenant, caller, owner, file, run string) (string, error) {
 	return t.sign(jwt.MapClaims{"tenant_id": tenant, "sub": caller, "owner": owner, "kind": KindRead, "file": file, "run": run})
+}
+
+// View signs a ticket that lets idp-host fetch one of owner's files to show it, as an image, to a model (D40). It says what a
+// read ticket says, and the level the file had when the ticket was signed ("" = internal, left out like a write ticket's).
+func (t *Ticketer) View(tenant, caller, owner, file, run, sensitivity string) (string, error) {
+	c := jwt.MapClaims{"tenant_id": tenant, "sub": caller, "owner": owner, "kind": KindView, "file": file, "run": run}
+	if sensitivity != "" && sensitivity != "internal" {
+		if !ValidSensitivity(sensitivity) {
+			return "", errors.New("unknown sensitivity " + sensitivity)
+		}
+		c["sensitivity"] = sensitivity
+	}
+	return t.signFor(c, t.viewTTL())
 }
 
 // Write signs a ticket that lets run (acting for caller) deliver up to maxFiles files of up to maxBytes each to owner in
@@ -135,6 +190,7 @@ func (t *Ticketer) Open(token string) (Ticket, error) {
 	case out.Sensitivity != "" && !ValidSensitivity(out.Sensitivity):
 		return Ticket{}, ErrTicket
 	case out.Kind == KindRead && out.File != "":
+	case out.Kind == KindView && out.File != "":
 	case out.Kind == KindWrite && out.Workspace != "" && out.MaxFiles > 0 && out.MaxBytes > 0:
 	default:
 		return Ticket{}, ErrTicket

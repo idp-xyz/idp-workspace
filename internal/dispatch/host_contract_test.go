@@ -10,13 +10,13 @@ import (
 	"idp-workspace/internal/workspace"
 )
 
-// (pinned at 1.14.0 since the knowledge sources carry a locator, idp-host D101.)
+// (pinned at 1.17.0, which adds FileAttachment.viewTicket; 1.14.0 added the knowledge sources' locator, idp-host D101.)
 // TestHostContractPin is the consumer side of idp.telos.host (idp-telos-go ADR-0001 T3): the copy in
 // tests/contracts/idp.telos.host/<version> is byte-identical to the registered one (checked by
 // tools/platform.py matrix), every field the workspace reads of an AgentRun is required there, and
 // the published examples decode into what the workspace reads.
 func TestHostContractPin(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.14.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.17.0/"
 	var schema struct {
 		Defs map[string]struct {
 			Required   []string                   `json:"required"`
@@ -85,7 +85,7 @@ func TestHostContractPin(t *testing.T) {
 // idp.telos.host 1.14.0 (KnowledgeSource, SourceLocator), and the published examples with a locator are kept whole by the
 // workspace's reader.
 func TestHostContractPinKnowledgeLocator(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.14.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.17.0/"
 	raw, err := os.ReadFile(dir + "schema.json")
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +99,18 @@ func TestHostContractPinKnowledgeLocator(t *testing.T) {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatal(err)
 	}
-	if schema.ID != "urn:idp:telos:host:1.14.0" {
+	if schema.ID != "urn:idp:telos:host:1.17.0" {
 		t.Fatalf("the pin is %s", schema.ID)
+	}
+	// 1.17.0 (idp-workspace D40): the attachment's view ticket is a field of the contract
+	var att struct {
+		Defs map[string]struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		} `json:"$defs"`
+	}
+	_ = json.Unmarshal(raw, &att)
+	if _, ok := att.Defs["FileAttachment"].Properties["viewTicket"]; !ok {
+		t.Error("FileAttachment.viewTicket is not in the pinned contract")
 	}
 	fields := func(v any) (out []string) {
 		rt := reflect.TypeOf(v)

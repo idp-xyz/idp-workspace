@@ -25,6 +25,11 @@ type FileConfig struct {
 	RunFiles   int           // files one run may deliver (default 10)
 	// TicketReads is how often one read ticket may be presented (default 1: an attachment is fetched once, D27).
 	TicketReads int
+	// ViewReads is how often one view ticket may be presented (default 64). It is not a security control: the bounds are
+	// the ticket's lifetime and the end of the run (D40).
+	ViewReads int
+	// ViewMaxBytes is the largest image a view ticket serves (default 5 MiB; idp-host's images.maxBytes must be the same).
+	ViewMaxBytes int64
 	// Tickets signs the tickets a run gets for its files; nil = runs get no file access (uploads still work).
 	Tickets *files.Ticketer
 }
@@ -44,6 +49,12 @@ func (c *FileConfig) defaults() {
 	}
 	if c.RunFiles == 0 {
 		c.RunFiles = 10
+	}
+	if c.ViewReads <= 0 {
+		c.ViewReads = 64
+	}
+	if c.ViewMaxBytes <= 0 {
+		c.ViewMaxBytes = 5 << 20
 	}
 	if c.TicketReads <= 0 {
 		c.TicketReads = 1
@@ -172,7 +183,8 @@ func (a *API) InternalHandler() http.Handler {
 	a.Files.defaults()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
-	open := func(w http.ResponseWriter, r *http.Request, kind string) (files.Ticket, bool) {
+	// ticket opens the bearer ticket and checks its kind: a read ticket is not a view ticket, and neither is a write ticket.
+	ticket := func(w http.ResponseWriter, r *http.Request, kind string) (files.Ticket, bool) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || a.Files.Tickets == nil {
 			transport.WriteProblem(w, transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "a file ticket is required"))
@@ -183,11 +195,18 @@ func (a *API) InternalHandler() http.Handler {
 			transport.WriteProblem(w, transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "invalid or expired file ticket"))
 			return files.Ticket{}, false
 		}
-		// a ticket is good while its run lasts, and a read ticket for a set number of uses (D27). The use is recorded
-		// before any byte is handed out: of two presentations at once, one is refused.
+		return t, true
+	}
+	// spend records the use. A ticket is good while its run lasts, and a read ticket for a set number of uses (D27), a
+	// view ticket for its own, larger number (D40). The use is recorded before any byte is handed out: of two
+	// presentations at once, one is refused.
+	spend := func(w http.ResponseWriter, r *http.Request, t files.Ticket) bool {
 		uses := 0
-		if kind == files.KindRead {
+		switch t.Kind {
+		case files.KindRead:
 			uses = a.Files.TicketReads
+		case files.KindView:
+			uses = a.Files.ViewReads
 		}
 		if err := a.Store.SpendTicket(r.Context(), t.Tenant, t.ID, t.Run, uses, t.Expires); err != nil {
 			var se *postgres.Error
@@ -195,6 +214,13 @@ func (a *API) InternalHandler() http.Handler {
 				a.Log.Warn("file ticket refused", "reason", se.Code, "tenant", t.Tenant, "subject", t.Owner, "run", t.Run, "kind", t.Kind)
 			}
 			a.writeError(w, r, err)
+			return false
+		}
+		return true
+	}
+	open := func(w http.ResponseWriter, r *http.Request, kind string) (files.Ticket, bool) {
+		t, ok := ticket(w, r, kind)
+		if !ok || !spend(w, r, t) {
 			return files.Ticket{}, false
 		}
 		return t, true
@@ -210,6 +236,48 @@ func (a *API) InternalHandler() http.Handler {
 			return
 		}
 		a.Log.Info("file", "action", "file.read", "tenant", t.Tenant, "subject", t.Owner, "file", f.ID, "run", t.Run)
+		serveFile(w, f, data)
+	})
+	// GET /internal/v1/files/view: a small image for idp-host to show to a model (D40). What the file is and how large it
+	// is are decided from the stored row before a use is spent: a refusal does not burn one.
+	mux.HandleFunc("GET /internal/v1/files/view", func(w http.ResponseWriter, r *http.Request) {
+		t, ok := ticket(w, r, files.KindView)
+		if !ok {
+			return
+		}
+		meta, _, err := a.Store.GetFile(r.Context(), t.Tenant, "", t.Owner, t.File, false)
+		if err != nil {
+			a.writeError(w, r, err)
+			return
+		}
+		refuse := func(status int, code, why string) {
+			a.Log.Warn("file view refused", "reason", code, "tenant", t.Tenant, "subject", t.Owner, "file", meta.ID, "run", t.Run)
+			transport.WriteProblem(w, transport.Fail(status, code, why))
+		}
+		switch {
+		case meta.MediaType != "image/png" && meta.MediaType != "image/jpeg":
+			refuse(http.StatusUnsupportedMediaType, "UNSUPPORTED_TYPE", "only png and jpeg images can be viewed")
+			return
+		case meta.Size > a.Files.ViewMaxBytes:
+			refuse(http.StatusRequestEntityTooLarge, "TOO_LARGE", "an image larger than "+strconv.FormatInt(a.Files.ViewMaxBytes, 10)+" bytes cannot be viewed")
+			return
+		case files.Above(meta.Sensitivity, t.Sensitivity):
+			refuse(http.StatusForbidden, "SENSITIVITY", "the file is classified higher than the ticket allows")
+			return
+		}
+		if !spend(w, r, t) {
+			return
+		}
+		f, data, err := a.Store.GetFile(r.Context(), t.Tenant, "", t.Owner, t.File, true)
+		if err != nil {
+			a.writeError(w, r, err)
+			return
+		}
+		if f.MediaType != meta.MediaType || int64(len(data)) > a.Files.ViewMaxBytes {
+			transport.WriteProblem(w, transport.Fail(http.StatusConflict, "CHANGED", "the file changed"))
+			return
+		}
+		a.Log.Info("file", "action", "file.viewed", "tenant", t.Tenant, "subject", t.Owner, "file", f.ID, "run", t.Run, "size", f.Size, "sha256", f.SHA256)
 		serveFile(w, f, data)
 	})
 	mux.HandleFunc("POST /internal/v1/files", func(w http.ResponseWriter, r *http.Request) {

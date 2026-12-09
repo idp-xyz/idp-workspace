@@ -38,6 +38,10 @@
 //	IDP_WORKSPACE_FILE_MB (25) IDP_WORKSPACE_FILE_QUOTA_MB (200) IDP_WORKSPACE_FILE_QUOTA_FILES (500)
 //	IDP_WORKSPACE_FILE_RETENTION_DAYS (30) IDP_WORKSPACE_FILE_TICKET_MIN (60) IDP_WORKSPACE_RUN_FILES (10)   members' files
 //	IDP_WORKSPACE_FILE_TICKET_READS (1)  how often one read ticket may be presented: an attachment is fetched once (D27)
+//	IDP_WORKSPACE_FILE_VIEW (off)  on: png and jpeg attachments also get a view ticket, for idp-host to show the image to a model (D40);
+//	                             turn it on after idp-host knows idp.telos.host 1.17.0, off before idp-host is rolled back
+//	IDP_WORKSPACE_FILE_VIEW_TTL_MIN (= FILE_TICKET_MIN) IDP_WORKSPACE_FILE_VIEW_MB (5; idp-host images.maxBytes must be the same)
+//	IDP_WORKSPACE_FILE_VIEW_READS (64)   how often one view ticket may be presented (not a security control: the bounds are its lifetime and the end of the run)
 //	IDP_WORKSPACE_FILE_STORE     postgres (default) or s3: where file contents live (ADR-0001 D24); s3 takes
 //	                             IDP_WORKSPACE_S3_ENDPOINT (http(s)://host:port), _S3_BUCKET, _S3_REGION (us-east-1),
 //	                             _S3_ACCESS_KEY_FILE, _S3_SECRET_KEY_FILE, _S3_CA_FILE (optional), _S3_SSE (default true: SSE-S3)
@@ -356,18 +360,43 @@ func serve(log *slog.Logger) error {
 			return err
 		}
 	}
-	a.Files = api.FileConfig{MaxBytes: fileMB << 20, QuotaBytes: quotaMB << 20, QuotaFiles: int(quotaFiles), Retention: time.Duration(days) * 24 * time.Hour, RunFiles: int(runFiles), TicketReads: int(ticketReads)}
+	// D40: view tickets for images. Their lifetime is their own (default: a read ticket's), and what is remembered of an
+	// ended run covers the longest of the two.
+	viewMin, err := envInt("IDP_WORKSPACE_FILE_VIEW_TTL_MIN", ticketMin)
+	if err != nil {
+		return err
+	}
+	viewMB, err := envInt("IDP_WORKSPACE_FILE_VIEW_MB", 5)
+	if err != nil {
+		return err
+	}
+	viewReads, err := envInt("IDP_WORKSPACE_FILE_VIEW_READS", 64)
+	if err != nil {
+		return err
+	}
+	var fileView bool
+	switch v := strings.ToLower(env("IDP_WORKSPACE_FILE_VIEW", "off")); v {
+	case "on":
+		fileView = true
+	case "off":
+	default:
+		return errors.New("IDP_WORKSPACE_FILE_VIEW must be on or off")
+	}
+	lifetimes := &files.Ticketer{TTL: time.Duration(ticketMin) * time.Minute, ViewTTL: time.Duration(viewMin) * time.Minute}
+	a.Files = api.FileConfig{MaxBytes: fileMB << 20, QuotaBytes: quotaMB << 20, QuotaFiles: int(quotaFiles), Retention: time.Duration(days) * 24 * time.Hour, RunFiles: int(runFiles), TicketReads: int(ticketReads),
+		ViewReads: int(viewReads), ViewMaxBytes: viewMB << 20}
 	var internal *http.Server
 	if addr := env("IDP_WORKSPACE_INTERNAL_LISTEN", ""); addr != "" {
 		if a.AppTokens == nil {
 			return errors.New("IDP_WORKSPACE_INTERNAL_LISTEN needs app tokens (IDP_WORKSPACE_PUBLIC_URL): file tickets are signed with their key")
 		}
-		a.Files.Tickets = &files.Ticketer{Signer: a.AppTokens, TTL: time.Duration(ticketMin) * time.Minute}
-		d.Tickets, d.DeliverFiles, d.DeliverBytes = a.Files.Tickets, int(runFiles), fileMB<<20
+		lifetimes.Signer = a.AppTokens
+		a.Files.Tickets = lifetimes
+		d.Tickets, d.DeliverFiles, d.DeliverBytes, d.FileView = a.Files.Tickets, int(runFiles), fileMB<<20, fileView
 		internal = &http.Server{Addr: addr, Handler: a.InternalHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 120 * time.Second}
 	}
 	if eraseWorker != nil {
-		eraseWorker.Eraser.TicketKeep = time.Duration(ticketMin)*time.Minute + time.Minute
+		eraseWorker.Eraser.TicketKeep = files.Keep(lifetimes)
 		go eraseWorker.Run(ctx)
 	}
 	go func() { // expired files go
@@ -389,7 +418,7 @@ func serve(log *slog.Logger) error {
 	if d.Host != nil { // ADR-0001 D11: results of host.run actions come back into the inbox
 		a.Runs = &runs.Follower{Store: store, Endpoint: d.Host.Endpoint, HTTP: d.Host.HTTP, Log: log}
 		if a.Files.Tickets != nil { // a run that has ended takes its file tickets with it (D27)
-			a.Runs.Tickets, a.Runs.TicketTTL = store, time.Duration(ticketMin)*time.Minute
+			a.Runs.Tickets, a.Runs.TicketTTL = store, lifetimes.Longest()
 		}
 	}
 	srv := &http.Server{Addr: env("IDP_WORKSPACE_LISTEN", "127.0.0.1:8560"), Handler: observability.HTTPMiddleware(tp, "idp-workspace/api", a.Handler()),

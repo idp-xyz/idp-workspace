@@ -80,6 +80,9 @@ type Dispatcher struct {
 	Tickets      *files.Ticketer
 	DeliverFiles int
 	DeliverBytes int64
+	// FileView: attachments that are png or jpeg also get a view ticket, for idp-host to show the image to a model that can
+	// see (D40; IDP_WORKSPACE_FILE_VIEW=on). Off, the options are what they were before.
+	FileView bool
 }
 
 // Request is one action to forward.
@@ -223,6 +226,13 @@ func (d *Dispatcher) fileOptions(r Request, runID string) (map[string]any, *Fail
 		// 1.8.0) still takes such files, and refuses the request for any file classified higher instead of ignoring the level.
 		if f.Sensitivity != "" && f.Sensitivity != "internal" {
 			att["sensitivity"] = f.Sensitivity
+		}
+		if d.FileView && (f.MediaType == "image/png" || f.MediaType == "image/jpeg") {
+			v, err := d.Tickets.View(p.Tenant, caller, p.Subject, f.ID, runID, f.Sensitivity)
+			if err != nil {
+				return nil, failure("INTERNAL", 0, "file ticket: %v", err)
+			}
+			att["viewTicket"] = v
 		}
 		highest = files.HigherSensitivity(highest, f.Sensitivity)
 		atts = append(atts, att)
