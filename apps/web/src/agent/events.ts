@@ -20,6 +20,8 @@ export interface HostMessage {
   /** idp.telos.host 1.16.0: "activity" marks the message an activity-delivery run left (content is the activity's JSON text): it is not the agent's words and is not shown (D31 will render activities); the shell never sends it back */
   kind?: string;
   activityType?: string;
+  /** idp-host's note on a message: host.unopenable on an assistant message says the run wrote idp.host/attachments.unopenable (D226, D234); host.run is that run */
+  host?: { run?: string; unopenable?: boolean };
 }
 export interface HostRun {
   runId: string; threadId?: string; status: string; failureCode?: string; failureMessage?: string;
@@ -50,7 +52,7 @@ export type Block =
   | { kind: 'text'; id: string; text: string; done: boolean }
   | { kind: 'tool'; call: ToolStep }
   | { kind: 'context'; packageId?: string; items?: number; tokens?: number; skipped?: string; stale?: string }
-  | { kind: 'notice'; level: 'info' | 'warn'; text: string }
+  | { kind: 'notice'; level: 'info' | 'warn'; text: string; id?: string }
   | { kind: 'file'; ref: string; name: string; size: number; mediaType: string };
 
 export type RunStatus = 'queued' | 'running' | 'awaiting' | 'done' | 'failed' | 'canceled';
@@ -65,6 +67,10 @@ export interface AssistantTurn {
   error?: { code: string; message: string };
   /** what the answer cites (D34): from the run.sources event or the run's representation; absent when the run has none */
   evidence?: RunEvidence;
+  /** the names of the files the member attached to this run, in the order they were sent (position N is "attachment:N"); only known to the page that sent the run */
+  attachments?: string[];
+  /** the run's assistant message says the run had unopenable attachments: its events hold the notice (read again when the conversation is reopened) */
+  unopenable?: boolean;
   lastEventId: string;
 }
 export interface UserTurn { kind: 'user'; id: string; text: string; files?: string[] }
@@ -197,6 +203,8 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'warn', text: `输出被护栏拦下：${str(v.rule)}${v.detail ? ' · ' + str(v.detail) : ''}` }] };
     case 'idp.host/subagent.started':
       return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'info', text: `委派给子智能体 ${str(v.agent ?? v.agentId ?? v.childRunId)}` }] };
+    case 'idp.host/attachments.unopenable': // D226: once per run; references only, never names
+      return unopenableNotice(t, v.refs);
     case 'idp.host/file.delivered': // D23: a file the run delivered to the member
       if (!str(v.ref) || t.blocks.some((b) => b.kind === 'file' && b.ref === str(v.ref))) return t;
       return { ...t, blocks: [...t.blocks, { kind: 'file', ref: str(v.ref), name: str(v.name) || 'file', size: num(v.size), mediaType: str(v.mediaType) }] };
@@ -205,6 +213,26 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
     default:
       return t;
   }
+}
+
+export const UNOPENABLE_EVENT = 'idp.host/attachments.unopenable';
+const ATTACHMENT_REF = /^attachment:([1-9][0-9]?)$/;
+
+/** a file name as one line of plain text: control characters and line breaks become spaces, and a long one is cut */
+const oneLine = (s: string): string => { const t = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim(); return t.length > 120 ? t.slice(0, 120) + '…' : t; };
+
+/** the notice for the attachments the assistant could not open. Only the reference numbers of the event are read (attachment:N, N 1..99, at most 10 of them);
+ * each is the file at position N of what this run was sent, or "附件 N" when the page does not know it. Names are the member's own text and are never markup:
+ * the block holds a string that React renders as text. Without a valid reference there is no notice. */
+export function unopenableNotice(turn: AssistantTurn, refs: unknown): AssistantTurn {
+  if (turn.blocks.some((b) => b.kind === 'notice' && b.id === UNOPENABLE_EVENT)) return turn;
+  const ns = Array.isArray(refs)
+    ? [...new Set(refs.flatMap((r) => { const m = typeof r === 'string' ? ATTACHMENT_REF.exec(r) : null; return m ? [Number(m[1])] : []; }))].sort((a, b) => a - b).slice(0, 10)
+    : [];
+  if (!ns.length) return turn;
+  const names = ns.map((n) => { const name = oneLine(turn.attachments?.[n - 1] ?? ''); return name || `附件 ${n}`; });
+  const text = `这个助手打不开下面这些附件：${names.join('、')}。可以换一个能处理文件的助手再试。`;
+  return { ...turn, unopenable: true, blocks: [{ kind: 'notice', level: 'info', text, id: UNOPENABLE_EVENT }, ...turn.blocks] };
 }
 
 const MAX_LIST = 100;
@@ -287,6 +315,7 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       if (m.content) next = withText(next, m.id, (b) => ({ ...b, text: m.content ?? '', done: true }), true);
       for (const c of m.toolCalls ?? []) next = withTool(next, c.id, c.function.name, (s) => ({ ...s, args: c.function.arguments ?? '', argsDone: true }));
       if (m.error) next = { ...next, blocks: [...next.blocks, { kind: 'notice', level: 'warn', text: m.error }] };
+      if (m.host?.unopenable === true) next = { ...next, unopenable: true };
     } else if (m.role === 'tool') {
       next = withTool(next, m.toolCallId ?? '', m.name ?? '', (s) => ({ ...s, result: m.content ?? '', argsDone: true, state: s.state === 'running' ? 'done' : s.state }));
     }

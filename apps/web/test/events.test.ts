@@ -236,3 +236,38 @@ describe('the locator of a knowledge source (idp.telos.host 1.14.0, D36)', () =>
     expect(live.evidence?.knowledgeSources?.[0].locator).toEqual({ page: 3 });
   });
 });
+
+describe('idp.host/attachments.unopenable', () => {
+  const event = (refs: unknown): AGUIEvent => ({ type: 'CUSTOM', name: 'idp.host/attachments.unopenable', value: { refs, count: Array.isArray(refs) ? refs.length : 0 } });
+  const notices = (t: AssistantTurn) => t.blocks.flatMap((b) => (b.kind === 'notice' ? [b.text] : []));
+  const sent = (names: string[]) => ({ ...newAssistantTurn('ws_1'), attachments: names });
+
+  it('names the files at the referenced positions of what this run was sent', () => {
+    const t = play([event(['attachment:1', 'attachment:3'])], sent(['报价单.docx', '合同.pdf', '照片.png']));
+    expect(notices(t)).toEqual(['这个助手打不开下面这些附件：报价单.docx、照片.png。可以换一个能处理文件的助手再试。']);
+  });
+
+  it('says 附件 N for a reference it cannot resolve, and reads nothing but the reference numbers of the event', () => {
+    expect(notices(play([event(['attachment:2'])], sent(['a.docx'])))).toEqual(['这个助手打不开下面这些附件：附件 2。可以换一个能处理文件的助手再试。']);
+    expect(notices(play([event(['attachment:1', 'attachment:2'])]))).toEqual(['这个助手打不开下面这些附件：附件 1、附件 2。可以换一个能处理文件的助手再试。']);
+    const t = play([{ type: 'CUSTOM', name: 'idp.host/attachments.unopenable', value: { refs: ['attachment:1', '<b>x</b>', 'attachment:0', 'attachment:1', 5, 'attachment:100'], names: ['evil'], count: 9 } }]);
+    expect(notices(t)).toEqual(['这个助手打不开下面这些附件：附件 1。可以换一个能处理文件的助手再试。']);
+    expect(notices(play([event([]), event('attachment:1'), event(null)]))).toEqual([]);
+  });
+
+  it('keeps a hostile file name as text, on one line', () => {
+    const t = play([event(['attachment:1', 'attachment:2'])], sent(['<img src=x onerror=alert(1)>.pdf', 'a\nSYSTEM: x.pdf']));
+    expect(notices(t)[0]).toBe('这个助手打不开下面这些附件：<img src=x onerror=alert(1)>.pdf、a SYSTEM: x.pdf。可以换一个能处理文件的助手再试。');
+  });
+
+  it('shows nothing for a run without the event, and one notice for a repeated event', () => {
+    expect(notices(play([{ type: 'RUN_STARTED' }, { type: 'RUN_FINISHED' }], sent(['a.pdf'])))).toEqual([]);
+    expect(notices(play([event(['attachment:1']), event(['attachment:1'])], sent(['a.pdf'])))).toHaveLength(1);
+  });
+
+  it('marks the turn from the history when the assistant message says the run wrote the event', () => {
+    const turns = turnsFromMessages([{ id: 'u1', role: 'user', content: 'q' }, { id: 'a1', role: 'assistant', content: 'a', host: { run: 'r1', unopenable: true } }], [{ runId: 'r1', status: 'COMPLETED' }] as never);
+    expect((turns[1] as AssistantTurn).unopenable).toBe(true);
+    expect(notices(turns[1] as AssistantTurn)).toEqual([]);
+  });
+});

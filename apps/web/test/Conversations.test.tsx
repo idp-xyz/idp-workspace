@@ -229,6 +229,52 @@ describe('files in a conversation (D23)', () => {
       input: { type: 'object', required: ['message'], properties: { message: { type: 'string' }, files: { type: 'array', items: { type: 'string', format: 'idp-file' } } } } },
   ] } };
 
+  const unopenable = { type: 'CUSTOM', name: 'idp.host/attachments.unopenable', value: { refs: ['attachment:1', 'attachment:2'], count: 2 } };
+
+  it('shows a calm notice with the names of the files the run could not open, as text', async () => {
+    const hostile = '<img src=x onerror=alert(1)>.pdf';
+    const { api, calls } = fakeApi({ scripts: [{ events: [{ type: 'RUN_STARTED' }, unopenable, { type: 'RUN_FINISHED' }], last: '3' }] });
+    let n = 0;
+    Object.assign(api, {
+      uploadFile: async (_w: string, _b: Blob, name: string) => ({ id: `f-${++n}`, workspace: 'us-ops', name, mediaType: 'x', size: 1, sha256: 'a', source: 'upload', sensitivity: 'internal', createdAt: '', expiresAt: '' }),
+      files: async () => [],
+    });
+    render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
+    const picker = await screen.findByLabelText('选择文件');
+    fireEvent.change(picker, { target: { files: [new File(['x'], hostile), new File(['y'], '合同.docx')] } });
+    expect(await screen.findByLabelText('移除 合同.docx')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('消息'), { target: { value: '看看' } });
+    fireEvent.click(screen.getByLabelText('发送'));
+    await waitFor(() => expect(calls.invoke.length).toBe(1));
+    const text = `这个助手打不开下面这些附件：${hostile}、合同.docx。可以换一个能处理文件的助手再试。`;
+    const note = await screen.findByText(text);
+    expect(note.className).toContain('notice');
+    expect(note.querySelector('img')).toBeNull();
+  });
+
+  it('brings the notice back from the run\'s stored events when the conversation is reopened', async () => {
+    const { api, calls } = fakeApi({ conversations: [{ threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' }],
+      scripts: [{ events: [{ type: 'RUN_STARTED' }, unopenable, { type: 'RUN_FINISHED' }], last: '3' }] });
+    Object.assign(api, {
+      threadMessages: async () => [{ id: 'u1', role: 'user', content: 'q' }, { id: 'a1', role: 'assistant', content: '我打不开。', host: { run: 'ws_old', unopenable: true } }],
+      files: async () => [],
+    });
+    render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
+    fireEvent.click(await screen.findByText('q'));
+    expect(await screen.findByText('这个助手打不开下面这些附件：附件 1、附件 2。可以换一个能处理文件的助手再试。')).toBeTruthy();
+    expect(calls.runEvents).toEqual([['ws_old', '']]);
+  });
+
+  it('reads no events of a reopened run whose message does not say it had unopenable attachments', async () => {
+    const { api, calls } = fakeApi({ conversations: [{ threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' }] });
+    Object.assign(api, { files: async () => [] });
+    render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
+    fireEvent.click(await screen.findByText('Where is order 1001?'));
+    expect(await screen.findByText('Order 1001 waits for customs.')).toBeTruthy();
+    expect(calls.runEvents).toEqual([]);
+    expect(screen.queryByText(/打不开下面这些附件/)).toBeNull();
+  });
+
   it('finds the field that takes files', () => {
     expect(fileField(office.manifest.actions[0].input)).toEqual({ field: 'files', multi: true });
     expect(fileField({ type: 'object', properties: { doc: { type: 'string', format: 'idp-file' } } })).toEqual({ field: 'doc', multi: false });
