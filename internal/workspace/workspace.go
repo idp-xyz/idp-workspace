@@ -422,6 +422,8 @@ type RunFileView struct {
 	Position  int    `json:"position"`
 	Name      string `json:"name"`
 	MediaType string `json:"mediaType"`
+	// Withheld is only written when true: idp-host held the file back from the run, and its attachment:N numbers count the files it kept
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // Conversation is what the workspace itself knows of a member's conversation with an agent (D22): the

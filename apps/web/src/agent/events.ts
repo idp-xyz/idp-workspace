@@ -20,13 +20,15 @@ export interface HostMessage {
   /** idp.telos.host 1.16.0: "activity" marks the message an activity-delivery run left (content is the activity's JSON text): it is not the agent's words and is not shown (D31 will render activities); the shell never sends it back */
   kind?: string;
   activityType?: string;
-  /** idp-host's note on a message: host.unopenable on an assistant message says the run wrote idp.host/attachments.unopenable (D226, D234); host.run is that run */
-  host?: { run?: string; unopenable?: boolean };
 }
 export interface HostRun {
   runId: string; threadId?: string; status: string; failureCode?: string; failureMessage?: string;
   contextPackageId?: string; createdAt?: string; finishedAt?: string; cancelRequested?: boolean;
   sources?: unknown; knowledgeSources?: unknown; unverifiedCitations?: unknown; unlistedCitations?: unknown;
+  /** what the Workspace sent with the run (D41), in the order sent; absent for a run that had no files. idp-host does not keep the names where the page can read them */
+  attachments?: unknown;
+  /** the positions (as sent) of the attachments the assistant could not open (D41) */
+  unopenable?: unknown;
 }
 export interface HostToolCall {
   runId: string; toolCallId: string; tool: string; arguments?: string; state: string;
@@ -67,12 +69,12 @@ export interface AssistantTurn {
   error?: { code: string; message: string };
   /** what the answer cites (D34): from the run.sources event or the run's representation; absent when the run has none */
   evidence?: RunEvidence;
-  /** the names of the files the member attached to this run, in the order they were sent (position N is "attachment:N"); only known to the page that sent the run */
-  attachments?: string[];
-  /** the run's assistant message says the run had unopenable attachments: its events hold the notice (read again when the conversation is reopened) */
-  unopenable?: boolean;
+  /** the files the member attached to this run, in the order sent (index + 1 is the position): from this page's own send, or from the run's record (D41) */
+  attachments?: SentFile[];
   lastEventId: string;
 }
+/** a file sent with a run: its name; its id when this page sent it; withheld when idp-host held it back (its attachment:N numbers count the files it kept) */
+export interface SentFile { name: string; id?: string; withheld?: boolean }
 export interface UserTurn { kind: 'user'; id: string; text: string; files?: string[] }
 export type Turn = UserTurn | AssistantTurn;
 
@@ -203,8 +205,14 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'warn', text: `输出被护栏拦下：${str(v.rule)}${v.detail ? ' · ' + str(v.detail) : ''}` }] };
     case 'idp.host/subagent.started':
       return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'info', text: `委派给子智能体 ${str(v.agent ?? v.agentId ?? v.childRunId)}` }] };
+    case 'idp.host/attachment.withheld': // D43 of idp-host: the file (by the id this page sent) is not among the run's attachments, which idp-host numbers without it
+      return typeof v.ref === 'string' && t.attachments?.some((a) => a.id === v.ref)
+        ? { ...t, attachments: t.attachments.map((a) => (a.id === v.ref ? { ...a, withheld: true } : a)) } : t;
     case 'idp.host/attachments.unopenable': // D226: once per run; references only, never names
-      return unopenableNotice(t, v.refs);
+    {
+      const ns = hostRefs(v.refs);
+      return unopenableNotice(t, ns.flatMap((n) => { const p = sentPosition(t.attachments, n); return p === null ? [] : [p]; }), ns.filter((n) => sentPosition(t.attachments, n) === null));
+    }
     case 'idp.host/file.delivered': // D23: a file the run delivered to the member
       if (!str(v.ref) || t.blocks.some((b) => b.kind === 'file' && b.ref === str(v.ref))) return t;
       return { ...t, blocks: [...t.blocks, { kind: 'file', ref: str(v.ref), name: str(v.name) || 'file', size: num(v.size), mediaType: str(v.mediaType) }] };
@@ -221,19 +229,52 @@ const ATTACHMENT_REF = /^attachment:([1-9][0-9]?)$/;
 /** a file name as one line of plain text: control characters and line breaks become spaces, and a long one is cut */
 const oneLine = (s: string): string => { const t = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim(); return t.length > 120 ? t.slice(0, 120) + '…' : t; };
 
-/** the notice for the attachments the assistant could not open. Only the reference numbers of the event are read (attachment:N, N 1..99, at most 10 of them);
- * each is the file at position N of what this run was sent, or "附件 N" when the page does not know it. Names are the member's own text and are never markup:
- * the block holds a string that React renders as text. Without a valid reference there is no notice. */
-export function unopenableNotice(turn: AssistantTurn, refs: unknown): AssistantTurn {
-  if (turn.blocks.some((b) => b.kind === 'notice' && b.id === UNOPENABLE_EVENT)) return turn;
-  const ns = Array.isArray(refs)
-    ? [...new Set(refs.flatMap((r) => { const m = typeof r === 'string' ? ATTACHMENT_REF.exec(r) : null; return m ? [Number(m[1])] : []; }))].sort((a, b) => a - b).slice(0, 10)
-    : [];
-  if (!ns.length) return turn;
-  const names = ns.map((n) => { const name = oneLine(turn.attachments?.[n - 1] ?? ''); return name || `附件 ${n}`; });
-  const text = `这个助手打不开下面这些附件：${names.join('、')}。可以换一个能处理文件的助手再试。`;
-  return { ...turn, unopenable: true, blocks: [{ kind: 'notice', level: 'info', text, id: UNOPENABLE_EVENT }, ...turn.blocks] };
+/** the numbers of the event's attachment:N refs, as idp-host numbers them: only strings of that form, once each, ascending, at most 10; nothing else of the event is read */
+export function hostRefs(refs: unknown): number[] {
+  if (!Array.isArray(refs)) return [];
+  return [...new Set(refs.flatMap((r) => { const m = typeof r === 'string' ? ATTACHMENT_REF.exec(r) : null; return m ? [Number(m[1])] : []; }))].sort((a, b) => a - b).slice(0, 10);
 }
+
+/** idp-host's attachment:N is the Nth file it kept (it leaves out the ones it withheld); the position of that file as the page sent it, or null when there is none.
+ * Without a record of the files (a run this page knows nothing of) N is taken as it is. */
+export function sentPosition(files: SentFile[] | undefined, n: number): number | null {
+  if (!files || files.length === 0) return n;
+  const kept: number[] = [];
+  files.forEach((f, i) => { if (!f.withheld) kept.push(i + 1); });
+  return kept[n - 1] ?? null;
+}
+
+/** the notice for the attachments the assistant could not open, from their positions as sent (1-based). Each is the file at that position of what this run was sent,
+ * or "附件 N" when the page does not know it. Names are the member's own text and are never markup: the block holds a string that React renders as text.
+ * unknown are numbers that name no file the page knows. Without any there is no notice, and a second call adds none. */
+export function unopenableNotice(turn: AssistantTurn, positions: number[], unknown: number[] = []): AssistantTurn {
+  if (turn.blocks.some((b) => b.kind === 'notice' && b.id === UNOPENABLE_EVENT)) return turn;
+  const ok = (ns: number[]) => [...new Set(ns.filter((n) => Number.isInteger(n) && n >= 1 && n <= 99))].sort((a, b) => a - b).slice(0, 10);
+  const ns = ok(positions);
+  const names = ns.map((n) => { const name = oneLine(turn.attachments?.[n - 1]?.name ?? ''); return name || `附件 ${n}`; });
+  // a number idp-host used that is none of the kept files (a record that does not match) is only a number
+  for (const n of ok(unknown)) if (names.length < 10) names.push(`附件 ${n}`);
+  if (!names.length) return turn;
+  const text = `这个助手打不开下面这些附件：${names.join('、')}。可以换一个能处理文件的助手再试。`;
+  return { ...turn, blocks: [{ kind: 'notice', level: 'info', text, id: UNOPENABLE_EVENT }, ...turn.blocks] };
+}
+
+/** the files of a run's record (D41), by position: a position the record does not have is left with an empty name; only what has the shape is kept */
+export function attachmentsOf(run: HostRun | undefined): SentFile[] | undefined {
+  if (!run || !Array.isArray(run.attachments)) return undefined;
+  const out: SentFile[] = [];
+  for (const a of run.attachments as unknown[]) {
+    if (typeof a !== 'object' || a === null) continue;
+    const { position, name, withheld } = a as { position?: unknown; name?: unknown; withheld?: unknown };
+    if (typeof position !== 'number' || !Number.isInteger(position) || position < 1 || position > 10) continue;
+    out[position - 1] = { name: typeof name === 'string' ? name : '', ...(withheld === true ? { withheld: true } : {}) };
+  }
+  for (let i = 0; i < out.length; i++) out[i] ??= { name: '' };
+  return out.length ? out : undefined;
+}
+
+/** the positions (as sent) the run's record lists as unopenable */
+export const unopenableOf = (run: HostRun | undefined): number[] => (run && Array.isArray(run.unopenable) ? (run.unopenable as unknown[]).filter((n): n is number => typeof n === 'number') : []);
 
 const MAX_LIST = 100;
 const isN = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 999999;
@@ -300,7 +341,8 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       if (current === null && out.length > 0) { // a run without an answer (it failed, or still runs): its turn is empty
         out.push(turnOf(runFor(users - 1), newAssistantTurn(runFor(users - 1)?.runId ?? '', 'done')));
       }
-      out.push({ kind: 'user', id: m.id, text: m.content ?? '' });
+      const sent = attachmentsOf(runFor(users));
+      out.push({ kind: 'user', id: m.id, text: m.content ?? '', ...(sent ? { files: sent.map((f) => f.name || '附件') } : {}) });
       users++;
       current = null;
       continue;
@@ -315,7 +357,6 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       if (m.content) next = withText(next, m.id, (b) => ({ ...b, text: m.content ?? '', done: true }), true);
       for (const c of m.toolCalls ?? []) next = withTool(next, c.id, c.function.name, (s) => ({ ...s, args: c.function.arguments ?? '', argsDone: true }));
       if (m.error) next = { ...next, blocks: [...next.blocks, { kind: 'notice', level: 'warn', text: m.error }] };
-      if (m.host?.unopenable === true) next = { ...next, unopenable: true };
     } else if (m.role === 'tool') {
       next = withTool(next, m.toolCallId ?? '', m.name ?? '', (s) => ({ ...s, result: m.content ?? '', argsDone: true, state: s.state === 'running' ? 'done' : s.state }));
     }
@@ -333,5 +374,7 @@ function turnOf(run: HostRun | undefined, turn: AssistantTurn): AssistantTurn {
   const status = runStatusOf(run.status);
   const error = run.failureCode || run.failureMessage ? { code: run.failureCode ?? '', message: run.failureMessage ?? '' } : turn.error;
   const evidence = readEvidence({ sources: run.sources, knowledgeSources: run.knowledgeSources, unverified: run.unverifiedCitations, unlisted: run.unlistedCitations }) ?? turn.evidence;
-  return { ...turn, runId: run.runId || turn.runId, status, error, evidence };
+  const attachments = attachmentsOf(run);
+  const t: AssistantTurn = { ...turn, runId: run.runId || turn.runId, status, error, evidence, ...(attachments ? { attachments } : {}) };
+  return unopenableNotice(t, unopenableOf(run)); // D41: from the run's record, which survives a reload
 }

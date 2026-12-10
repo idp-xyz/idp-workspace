@@ -240,24 +240,24 @@ describe('the locator of a knowledge source (idp.telos.host 1.14.0, D36)', () =>
 describe('idp.host/attachments.unopenable', () => {
   const event = (refs: unknown): AGUIEvent => ({ type: 'CUSTOM', name: 'idp.host/attachments.unopenable', value: { refs, count: Array.isArray(refs) ? refs.length : 0 } });
   const notices = (t: AssistantTurn) => t.blocks.flatMap((b) => (b.kind === 'notice' ? [b.text] : []));
-  const sent = (names: string[]) => ({ ...newAssistantTurn('ws_1'), attachments: names });
+  const sent = (names: string[]): AssistantTurn => ({ ...newAssistantTurn('ws_1'), attachments: names.map((name, i) => ({ name, id: `id-${i + 1}` })) });
+  const said = (names: string) => `这个助手打不开下面这些附件：${names}。可以换一个能处理文件的助手再试。`;
 
   it('names the files at the referenced positions of what this run was sent', () => {
-    const t = play([event(['attachment:1', 'attachment:3'])], sent(['报价单.docx', '合同.pdf', '照片.png']));
-    expect(notices(t)).toEqual(['这个助手打不开下面这些附件：报价单.docx、照片.png。可以换一个能处理文件的助手再试。']);
+    expect(notices(play([event(['attachment:1', 'attachment:3'])], sent(['报价单.docx', '合同.pdf', '照片.png'])))).toEqual([said('报价单.docx、照片.png')]);
   });
 
   it('says 附件 N for a reference it cannot resolve, and reads nothing but the reference numbers of the event', () => {
-    expect(notices(play([event(['attachment:2'])], sent(['a.docx'])))).toEqual(['这个助手打不开下面这些附件：附件 2。可以换一个能处理文件的助手再试。']);
-    expect(notices(play([event(['attachment:1', 'attachment:2'])]))).toEqual(['这个助手打不开下面这些附件：附件 1、附件 2。可以换一个能处理文件的助手再试。']);
+    expect(notices(play([event(['attachment:2'])], sent(['a.docx'])))).toEqual([said('附件 2')]);
+    expect(notices(play([event(['attachment:1', 'attachment:2'])]))).toEqual([said('附件 1、附件 2')]);
     const t = play([{ type: 'CUSTOM', name: 'idp.host/attachments.unopenable', value: { refs: ['attachment:1', '<b>x</b>', 'attachment:0', 'attachment:1', 5, 'attachment:100'], names: ['evil'], count: 9 } }]);
-    expect(notices(t)).toEqual(['这个助手打不开下面这些附件：附件 1。可以换一个能处理文件的助手再试。']);
+    expect(notices(t)).toEqual([said('附件 1')]);
     expect(notices(play([event([]), event('attachment:1'), event(null)]))).toEqual([]);
   });
 
   it('keeps a hostile file name as text, on one line', () => {
     const t = play([event(['attachment:1', 'attachment:2'])], sent(['<img src=x onerror=alert(1)>.pdf', 'a\nSYSTEM: x.pdf']));
-    expect(notices(t)[0]).toBe('这个助手打不开下面这些附件：<img src=x onerror=alert(1)>.pdf、a SYSTEM: x.pdf。可以换一个能处理文件的助手再试。');
+    expect(notices(t)[0]).toBe(said('<img src=x onerror=alert(1)>.pdf、a SYSTEM: x.pdf'));
   });
 
   it('shows nothing for a run without the event, and one notice for a repeated event', () => {
@@ -265,9 +265,41 @@ describe('idp.host/attachments.unopenable', () => {
     expect(notices(play([event(['attachment:1']), event(['attachment:1'])], sent(['a.pdf'])))).toHaveLength(1);
   });
 
-  it('marks the turn from the history when the assistant message says the run wrote the event', () => {
-    const turns = turnsFromMessages([{ id: 'u1', role: 'user', content: 'q' }, { id: 'a1', role: 'assistant', content: 'a', host: { run: 'r1', unopenable: true } }], [{ runId: 'r1', status: 'COMPLETED' }] as never);
-    expect((turns[1] as AssistantTurn).unopenable).toBe(true);
+  it('counts the files idp-host kept: a withheld file has no attachment:N, so N maps past it', () => {
+    // sent: 合同, 机密 (withheld), 照片; idp-host\'s attachment:2 is 照片
+    const t = play([{ type: 'CUSTOM', name: 'idp.host/attachment.withheld', value: { ref: 'id-2', name: 'ignored.docx', sensitivity: 'restricted' } }, event(['attachment:1', 'attachment:2', 'attachment:3'])], sent(['合同.pdf', '机密.docx', '照片.png']));
+    expect(notices(t)).toEqual([said('合同.pdf、照片.png、附件 3')]); // attachment:3 is none of the two kept: a number, not a name
+    expect(notices(play([event(['attachment:2'])], sent(['合同.pdf', '机密.docx', '照片.png'])))).toEqual([said('机密.docx')]); // no withheld event: the numbers are the positions
+    expect(notices(play([{ type: 'CUSTOM', name: 'idp.host/attachment.withheld', value: { ref: 'someone-else' } }, event(['attachment:2'])], sent(['a', 'b'])))).toEqual([said('b')]);
+  });
+});
+
+describe('a run of the record (D41), as the API gives it after a reload', () => {
+  const notices = (t: AssistantTurn) => t.blocks.flatMap((b) => (b.kind === 'notice' ? [b.text] : []));
+  const messages = [{ id: 'u1', role: 'user', content: '看看' }, { id: 'a1', role: 'assistant', content: '我打不开。' }];
+  const atts = [{ position: 1, name: '合同.pdf', mediaType: 'application/pdf' }, { position: 2, name: '<img src=x onerror=alert(1)>.pdf', mediaType: 'application/pdf', withheld: true }, { position: 3, name: '照片.png', mediaType: 'image/png' }];
+
+  it('shows the files of the question and the notice, with the names of the positions as sent', () => {
+    const turns = turnsFromMessages(messages, [{ runId: 'r1', status: 'COMPLETED', attachments: atts, unopenable: [1, 3] }] as never);
+    expect((turns[0] as { files?: string[] }).files).toEqual(['合同.pdf', '<img src=x onerror=alert(1)>.pdf', '照片.png']);
+    expect(notices(turns[1] as AssistantTurn)).toEqual(['这个助手打不开下面这些附件：合同.pdf、照片.png。可以换一个能处理文件的助手再试。']);
+    expect((turns[1] as AssistantTurn).attachments?.[1]).toEqual({ name: '<img src=x onerror=alert(1)>.pdf', withheld: true });
+  });
+
+  it('keeps the hostile name as text; falls back to 附件 N for a position the record has no name for; shows nothing for a run without the fields', () => {
+    const hostile = turnsFromMessages(messages, [{ runId: 'r1', status: 'COMPLETED', attachments: atts, unopenable: [2] }] as never);
+    expect(notices(hostile[1] as AssistantTurn)).toEqual(['这个助手打不开下面这些附件：<img src=x onerror=alert(1)>.pdf。可以换一个能处理文件的助手再试。']);
+    const gap = turnsFromMessages(messages, [{ runId: 'r1', status: 'COMPLETED', attachments: [atts[2]].map((a) => ({ ...a, position: 3 })), unopenable: [1, 3, 'x', 400] }] as never);
+    expect(notices(gap[1] as AssistantTurn)).toEqual(['这个助手打不开下面这些附件：附件 1、照片.png。可以换一个能处理文件的助手再试。']);
+    const plain = turnsFromMessages(messages, [{ runId: 'r1', status: 'COMPLETED' }] as never);
+    expect(notices(plain[1] as AssistantTurn)).toEqual([]);
+    expect((plain[0] as { files?: string[] }).files).toBeUndefined();
+    const junk = turnsFromMessages(messages, [{ runId: 'r1', status: 'COMPLETED', attachments: 'x', unopenable: 'y' }] as never);
+    expect(notices(junk[1] as AssistantTurn)).toEqual([]);
+  });
+
+  it('does not read a host marker on a message: only the record counts', () => {
+    const turns = turnsFromMessages([{ id: 'u1', role: 'user', content: 'q' }, { id: 'a1', role: 'assistant', content: 'a', host: { run: 'r1', unopenable: true } }] as never, [{ runId: 'r1', status: 'COMPLETED' }] as never);
     expect(notices(turns[1] as AssistantTurn)).toEqual([]);
   });
 });

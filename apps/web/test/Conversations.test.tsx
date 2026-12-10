@@ -247,31 +247,35 @@ describe('files in a conversation (D23)', () => {
     fireEvent.click(screen.getByLabelText('发送'));
     await waitFor(() => expect(calls.invoke.length).toBe(1));
     const text = `这个助手打不开下面这些附件：${hostile}、合同.docx。可以换一个能处理文件的助手再试。`;
-    const note = await screen.findByText(text);
+    const note = await screen.findByText(text); // text, not markup: the name is in the string
     expect(note.className).toContain('notice');
     expect(note.querySelector('img')).toBeNull();
   });
 
-  it('brings the notice back from the run\'s stored events when the conversation is reopened', async () => {
+  it('brings the files and the notice of a past question back after a reload, from the run\'s record', async () => {
+    const hostile = '<img src=x onerror=alert(1)>.pdf';
     const { api, calls } = fakeApi({ conversations: [{ threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' }],
-      scripts: [{ events: [{ type: 'RUN_STARTED' }, unopenable, { type: 'RUN_FINISHED' }], last: '3' }] });
-    Object.assign(api, {
-      threadMessages: async () => [{ id: 'u1', role: 'user', content: 'q' }, { id: 'a1', role: 'assistant', content: '我打不开。', host: { run: 'ws_old', unopenable: true } }],
-      files: async () => [],
-    });
-    render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
-    fireEvent.click(await screen.findByText('q'));
-    expect(await screen.findByText('这个助手打不开下面这些附件：附件 1、附件 2。可以换一个能处理文件的助手再试。')).toBeTruthy();
-    expect(calls.runEvents).toEqual([['ws_old', '']]);
+      oldRun: { attachments: [{ position: 1, name: hostile, mediaType: 'application/pdf' }, { position: 2, name: '合同.docx', mediaType: 'x' }], unopenable: [1, 2] } });
+    Object.assign(api, { files: async () => [] });
+    const { container } = render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
+    fireEvent.click(await screen.findByText('Where is order 1001?'));
+    const text = `这个助手打不开下面这些附件：${hostile}、合同.docx。可以换一个能处理文件的助手再试。`;
+    const note = await screen.findByText(text);
+    expect(note.querySelector('img')).toBeNull();
+    expect(container.querySelector('img')).toBeNull();
+    // the question shows its files again
+    expect(screen.getAllByText(`📎 ${hostile}`)).toHaveLength(1);
+    expect(screen.getByText('📎 合同.docx')).toBeTruthy();
+    expect(calls.runEvents).toEqual([]); // nothing but the record is read
   });
 
-  it('reads no events of a reopened run whose message does not say it had unopenable attachments', async () => {
-    const { api, calls } = fakeApi({ conversations: [{ threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' }] });
+  it('shows no notice for a past run that had no unopenable attachments', async () => {
+    const { api } = fakeApi({ conversations: [{ threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' }],
+      oldRun: { attachments: [{ position: 1, name: 'a.docx', mediaType: 'x' }], unopenable: [] } });
     Object.assign(api, { files: async () => [] });
     render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
     fireEvent.click(await screen.findByText('Where is order 1001?'));
-    expect(await screen.findByText('Order 1001 waits for customs.')).toBeTruthy();
-    expect(calls.runEvents).toEqual([]);
+    expect(await screen.findByText('📎 a.docx')).toBeTruthy();
     expect(screen.queryByText(/打不开下面这些附件/)).toBeNull();
   });
 

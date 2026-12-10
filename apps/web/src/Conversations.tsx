@@ -7,7 +7,7 @@ import { forgetThread, launchable } from './Launcher.tsx';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
-import { UNOPENABLE_EVENT, unopenableNotice, applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, turnsFromMessages, withRunFiles } from './agent/events.ts';
+import { attachmentsOf, applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, turnsFromMessages, withRunFiles } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, ConversationDeletion, InstalledApp, MemberFile, Workspace } from './types.ts';
 
@@ -262,7 +262,6 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     stopFollowing();
     if (!threadId) { setTurns([]); return; }
     let on = true;
-    const ctrl = new AbortController();
     setLoading(true);
     setTurns([]);
     (async () => {
@@ -276,7 +275,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           // what the run did so far comes from its events, not from the messages it has not written yet
           const lastUser = ts.map((t) => t.kind).lastIndexOf('user');
           ts = ts.slice(0, lastUser + 1);
-          const start = newAssistantTurn(lastRun.runId, 'running');
+          const start = { ...newAssistantTurn(lastRun.runId, 'running'), attachments: attachmentsOf(lastRun) }; // its events are read again from the start, with the notice in them
           ts.push(start);
           setTurns(ts);
           setLoading(false);
@@ -284,17 +283,6 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           return;
         }
         setTurns(ts);
-        // D226: the notice of a run whose attachments the assistant could not open comes from the run's stored events; only the runs
-        // whose assistant message says so are read
-        for (const t of ts) {
-          if (t.kind !== 'assistant' || !t.unopenable || !t.runId || t.blocks.some((b) => b.kind === 'notice' && b.id === UNOPENABLE_EVENT)) continue;
-          const runId = t.runId;
-          api.runEvents(ws.name, runId, '', (ev) => {
-            if (ev.type !== 'CUSTOM' || ev.name !== UNOPENABLE_EVENT) return;
-            const v = (ev.value ?? {}) as { refs?: unknown };
-            if (on) setTurns((cur) => cur.map((x) => (x.kind === 'assistant' && x.runId === runId ? unopenableNotice(x, v.refs) : x)));
-          }, ctrl.signal).catch(() => { /* the notice is a courtesy: the conversation is shown without it */ });
-        }
         // D23: the files the runs delivered, from the member's files
         const delivered = await api.files(ws.name).catch(() => [] as MemberFile[]);
         if (on && delivered.length) setTurns((cur) => withRunFiles(cur, delivered));
@@ -307,7 +295,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
         if (on) setLoading(false);
       }
     })();
-    return () => { on = false; ctrl.abort(); };
+    return () => { on = false; };
   }, [api, ws, threadId, followRun, stopFollowing, notify, gone]);
   useEffect(() => () => stopFollowing(), [stopFollowing]);
 
@@ -322,7 +310,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     const input: Record<string, unknown> = { message: question };
     if (agent.files && files.length) input[agent.files.field] = agent.files.multi ? files.map((f) => f.id) : files[0].id;
     const index = turnsRef.current.length + 1;
-    const pending = { ...newAssistantTurn('', 'queued'), ...(files.length ? { attachments: (agent.files?.multi ? files : files.slice(0, 1)).map((f) => f.name) } : {}) };
+    const pending = { ...newAssistantTurn('', 'queued'), ...(files.length ? { attachments: (agent.files?.multi ? files : files.slice(0, 1)).map((f) => ({ name: f.name, id: f.id })) } : {}) };
     setTurns((ts) => [...ts, { kind: 'user', id: `local-${Date.now()}`, text: question, files: files.map((f) => f.name) }, pending]);
     try {
       const inv = await api.invoke(ws.name, { app: agent.app.manifest.name, action: agent.contract.name, input, ...(threadId ? { threadId } : {}) });

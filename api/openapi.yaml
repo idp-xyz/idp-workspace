@@ -309,7 +309,7 @@ paths:
     get: {summary: 'The conversation''s messages, as idp-host keeps them. ws-member', responses: {'200': {description: '{messages}'}, '404': {$ref: '#/components/responses/Error'}}}
   /v1/workspaces/{ws}/threads/{thread}/runs:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/thread'}]
-    get: {summary: 'The conversation''s runs, as idp-host keeps them. ws-member', responses: {'200': {description: '{runs}. D41, additive: a run this workspace sent files with also has attachments [{position, name, mediaType}] (1-based, in the order sent, withheld files included) and unopenable [position] (the attachments the assistant could not open, from idp-host''s idp.host/attachments.unopenable, as positions as sent); a run without files has neither field. Only the caller''s own rows are read.'}, '404': {$ref: '#/components/responses/Error'}}}
+    get: {summary: 'The conversation''s runs, as idp-host keeps them. ws-member', responses: {'200': {description: '{runs}. D41, additive: a run this workspace sent files with also has attachments [{position, name, mediaType, withheld?: true}] (1-based, in the order sent, withheld files included) and unopenable [position] (the attachments the assistant could not open, from idp-host''s idp.host/attachments.unopenable, as positions as sent); a run without files has neither field. Only the caller''s own rows are read.'}, '404': {$ref: '#/components/responses/Error'}}}
 
   /v1/workspaces/{ws}/apps/{app}/token:
     parameters: [{$ref: '#/components/parameters/ws'}, {name: app, in: path, required: true, schema: {type: string}}]

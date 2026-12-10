@@ -181,7 +181,7 @@ func (a *API) threadRuns(r *http.Request, p authorization.Principal) (int, any, 
 	return status, a.withRunFiles(r, p, out), nil
 }
 
-// withRunFiles adds to each run idp-host lists what this Workspace sent with it (D41): attachments [{position, name, mediaType}], in the order
+// withRunFiles adds to each run idp-host lists what this Workspace sent with it (D41): attachments [{position, name, mediaType, withheld?}], in the order
 // sent, and unopenable [position], the ones the assistant could not open. Only runs that were sent files get the two fields; the rest of the
 // answer passes through as it is. The rows are read for the caller's own subject, so a run that is not theirs gets nothing. A failure to read
 // them leaves the answer without the fields (the conversation still opens); the log names the run count, never a file name.
@@ -212,7 +212,7 @@ func (a *API) withRunFiles(r *http.Request, p authorization.Principal, answer js
 		}
 		atts, open := make([]workspace.RunFileView, 0, len(list)), []int{}
 		for _, f := range list {
-			atts = append(atts, workspace.RunFileView{Position: f.Position, Name: f.Name, MediaType: f.MediaType})
+			atts = append(atts, workspace.RunFileView{Position: f.Position, Name: f.Name, MediaType: f.MediaType, Withheld: f.Withheld})
 			if f.Unopenable {
 				open = append(open, f.Position)
 			}

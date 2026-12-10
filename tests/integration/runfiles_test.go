@@ -120,7 +120,8 @@ func TestRunFilesAreRecordedMarkedServedToTheOwnerAndDeletedWithTheConversation(
 			for i, a := range atts {
 				m := a.(map[string]any)
 				wantName := []string{n1, n2, n3}[i]
-				if int(m["position"].(float64)) != i+1 || m["name"] != wantName || m["mediaType"] != "text/plain" || len(m) != 3 {
+				_, held := m["withheld"]
+				if int(m["position"].(float64)) != i+1 || m["name"] != wantName || m["mediaType"] != "text/plain" || held != (i == 1) || len(m) != 3+map[bool]int{true: 1}[held] || (held && m["withheld"] != true) {
 					t.Errorf("attachment %d: %v", i+1, m)
 				}
 			}

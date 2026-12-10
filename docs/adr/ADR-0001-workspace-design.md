@@ -1054,7 +1054,7 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D41-3 | **跟随者记两样东西**：`idp.host/attachment.withheld` 的 `ref`（必须是 uuid），和 `idp.host/attachments.unopenable` 的 `refs`——只收 `^attachment:([1-9][0-9]?)$`，去重，至多 10 个，事件里别的字段（名字、`count`）一概不读。每次读完一段事件流就记一次（等待确认的运行可能等很久），写法是整体重算，可重复 | 事件是主机发的，字段逐个检查再留 |
 | D41-4 | **编号怎么变回位置**：`MarkRunFiles` 取该运行的行，去掉 `withheld` 的，剩下的按发出顺序排，host 的 `attachment:N` 就是其中第 N 个；`unopenable` 记的是**发出时的位置**。所以有文件被扣下时映射仍然对，不需要显示"附件 N"来躲 | 选 (a) 的变种：不是猜，是用主机自己告诉的被扣下清单还原 |
 | D41-5 | **跟随者在调用记录之前就已启动**（`follow` 在 `RecordInvocation` 之前），所以第一次记标记时行可能还没有：`MarkRunFiles` 报 `found=false` 就隔 `MarkRetry`（缺省 1 秒）再试，共 5 次；仍没有只记一行日志（只有运行号和个数） | 不改启动顺序，不动收件箱事项的写法 |
-| D41-6 | **API（加法）**：`GET /v1/workspaces/{ws}/threads/{thread}/runs` 对带过文件的运行多给 `attachments: [{position, name, mediaType}]`（按发出顺序，含被扣下的）和 `unopenable: [position]`；没带过文件的运行两个字段都没有。读行时按调用者的 `subject` 过滤，别人的运行拿不到；名字是成员的数据，日志里没有 | 与运行本身同样按所有者；页面重载后用它画文件条和提示 |
+| D41-6 | **API（加法）**：`GET /v1/workspaces/{ws}/threads/{thread}/runs` 对带过文件的运行多给 `attachments: [{position, name, mediaType, withheld?}]`（按发出顺序，含被扣下的；被扣下的带 `withheld: true`，没有就不写，页面据此把一个仍在跑的运行事件里 host 的 N 还原成位置）和 `unopenable: [position]`；没带过文件的运行两个字段都没有。读行时按调用者的 `subject` 过滤，别人的运行拿不到；名字是成员的数据，日志里没有 | 与运行本身同样按所有者；页面重载后用它画文件条和提示 |
 | D41-7 | **删除与擦除**：删会话时 `Clean` 删这些运行的 `run_files`；擦除主体时 `files` 域按 `subject` 和按该主体的运行删（计入该域的数目）；验证读所有表的文本列，所以文件名里的敏感词会被扫到 | H6 |
 | D41-8 | **契约**：不改 `idp.telos.workspace` 的模式。线程的运行是 idp-host 的对象，Workspace 原样转发，只在 `api/openapi.yaml` 里把两个新字段写进该路径的说明（加法）；若以后要给它一个模式对象，下一个版本是 1.8.0 | 没有可以更新的对象定义 |
 
