@@ -279,6 +279,28 @@ describe('files in a conversation (D23)', () => {
     expect(screen.queryByText(/打不开下面这些附件/)).toBeNull();
   });
 
+  it('numbers the files right when a conversation is opened while its run goes on and one file was withheld', async () => {
+    const conv = { threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' };
+    // sent: a, b (withheld by idp-host), c; idp-host's attachment:2 is c
+    const { api } = fakeApi({ conversations: [conv], oldRun: { status: 'RUNNING', attachments: [{ position: 1, name: 'a.pdf', mediaType: 'x' }, { position: 2, name: 'b.pdf', mediaType: 'x', withheld: true }, { position: 3, name: 'c.pdf', mediaType: 'x' }], unopenable: [] },
+      scripts: [{ events: [{ type: 'RUN_STARTED' }, { type: 'CUSTOM', name: 'idp.host/attachment.withheld', value: { ref: 'f-2' } },
+        { type: 'CUSTOM', name: 'idp.host/attachments.unopenable', value: { refs: ['attachment:2'], count: 1 } }, { type: 'RUN_FINISHED' }], last: '4' }] });
+    Object.assign(api, { files: async () => [] });
+    render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
+    fireEvent.click(await screen.findByText('Where is order 1001?'));
+    expect(await screen.findByText('这个助手打不开下面这些附件：c.pdf。可以换一个能处理文件的助手再试。')).toBeTruthy();
+    expect(screen.queryByText(/b\.pdf。/)).toBeNull();
+  });
+
+  it('says 附件 N after a reload for a number that was none of the files', async () => {
+    const conv = { threadId: 'thr_old', app: 'office', action: 'office.run', agent: 'office-assistant', runs: 1, firstAt: '2026-11-07T01:00:00Z', lastAt: '2026-11-07T01:00:00Z', lastRunId: 'ws_old' };
+    const { api } = fakeApi({ conversations: [conv], oldRun: { attachments: [{ position: 1, name: 'a.pdf', mediaType: 'x' }], unopenable: [1, 2] } });
+    Object.assign(api, { files: async () => [] });
+    render(<Conversations api={api} ws={ws} apps={[office]} notify={vi.fn()} confirm={async () => true} />);
+    fireEvent.click(await screen.findByText('Where is order 1001?'));
+    expect(await screen.findByText('这个助手打不开下面这些附件：a.pdf、附件 2。可以换一个能处理文件的助手再试。')).toBeTruthy();
+  });
+
   it('finds the field that takes files', () => {
     expect(fileField(office.manifest.actions[0].input)).toEqual({ field: 'files', multi: true });
     expect(fileField({ type: 'object', properties: { doc: { type: 'string', format: 'idp-file' } } })).toEqual({ field: 'doc', multi: false });

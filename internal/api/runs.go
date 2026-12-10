@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,14 +179,18 @@ func (a *API) threadRuns(r *http.Request, p authorization.Principal) (int, any, 
 	if err != nil {
 		return status, out, err
 	}
-	return status, a.withRunFiles(r, p, out), nil
+	m, err := a.member(r, p)
+	if err != nil {
+		return 0, nil, err
+	}
+	return status, a.withRunFiles(r, p, m.Workspace.ID, out), nil
 }
 
 // withRunFiles adds to each run idp-host lists what this Workspace sent with it (D41): attachments [{position, name, mediaType, withheld?}], in the order
 // sent, and unopenable [position], the ones the assistant could not open. Only runs that were sent files get the two fields; the rest of the
 // answer passes through as it is. The rows are read for the caller's own subject, so a run that is not theirs gets nothing. A failure to read
 // them leaves the answer without the fields (the conversation still opens); the log names the run count, never a file name.
-func (a *API) withRunFiles(r *http.Request, p authorization.Principal, answer json.RawMessage) json.RawMessage {
+func (a *API) withRunFiles(r *http.Request, p authorization.Principal, workspaceID string, answer json.RawMessage) json.RawMessage {
 	var doc map[string]json.RawMessage
 	var runs []map[string]json.RawMessage
 	if json.Unmarshal(answer, &doc) != nil || json.Unmarshal(doc["runs"], &runs) != nil || len(runs) == 0 {
@@ -198,7 +203,7 @@ func (a *API) withRunFiles(r *http.Request, p authorization.Principal, answer js
 			ids = append(ids, id)
 		}
 	}
-	files, err := a.Store.RunFilesOf(r.Context(), p.Tenant, p.Subject, ids)
+	files, err := a.Store.RunFilesOf(r.Context(), p.Tenant, workspaceID, p.Subject, ids)
 	if err != nil {
 		a.Log.Warn("the runs' files were not read", "runs", len(ids), "error", err)
 		return answer
@@ -216,7 +221,9 @@ func (a *API) withRunFiles(r *http.Request, p authorization.Principal, answer js
 			if f.Unopenable {
 				open = append(open, f.Position)
 			}
+			open = append(open, f.Extra...)
 		}
+		slices.Sort(open)
 		run["attachments"], _ = json.Marshal(atts)
 		run["unopenable"], _ = json.Marshal(open)
 	}

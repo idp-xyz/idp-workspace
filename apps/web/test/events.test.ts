@@ -268,7 +268,7 @@ describe('idp.host/attachments.unopenable', () => {
   it('counts the files idp-host kept: a withheld file has no attachment:N, so N maps past it', () => {
     // sent: 合同, 机密 (withheld), 照片; idp-host\'s attachment:2 is 照片
     const t = play([{ type: 'CUSTOM', name: 'idp.host/attachment.withheld', value: { ref: 'id-2', name: 'ignored.docx', sensitivity: 'restricted' } }, event(['attachment:1', 'attachment:2', 'attachment:3'])], sent(['合同.pdf', '机密.docx', '照片.png']));
-    expect(notices(t)).toEqual([said('合同.pdf、照片.png、附件 3')]); // attachment:3 is none of the two kept: a number, not a name
+    expect(notices(t)).toEqual([said('合同.pdf、照片.png、附件 4')]); // attachment:3 is none of the two kept: the position past the three sent, as the Workspace stores it
     expect(notices(play([event(['attachment:2'])], sent(['合同.pdf', '机密.docx', '照片.png'])))).toEqual([said('机密.docx')]); // no withheld event: the numbers are the positions
     expect(notices(play([{ type: 'CUSTOM', name: 'idp.host/attachment.withheld', value: { ref: 'someone-else' } }, event(['attachment:2'])], sent(['a', 'b'])))).toEqual([said('b')]);
   });

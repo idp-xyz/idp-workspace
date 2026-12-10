@@ -199,6 +199,27 @@ func insertRunFiles(ctx context.Context, tx pgx.Tx, tenant string, v workspace.I
 	if json.Unmarshal(v.Result, &res) != nil || res.ID == "" {
 		return nil
 	}
+	// H6: nothing is written for a run of a conversation that is being deleted or was; the locks and the check are the ones PutItem uses,
+	// so the deletion job either sees these rows (and deletes them) or this sees its tombstone
+	var thread struct {
+		ID string `json:"threadId"`
+	}
+	_ = json.Unmarshal(v.Result, &thread)
+	if thread.ID != "" {
+		if err := lockThread(ctx, tx, tenant, thread.ID); err != nil {
+			return err
+		}
+	}
+	if err := lockRun(ctx, tx, tenant, res.ID); err != nil {
+		return err
+	}
+	var gone bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_tombstones WHERE run = $1) OR ($2 <> '' AND EXISTS (SELECT 1 FROM thread_deletions WHERE thread_id = $2))`, res.ID, thread.ID).Scan(&gone); err != nil {
+		return err
+	}
+	if gone {
+		return nil
+	}
 	for _, f := range v.Files {
 		if _, err := tx.Exec(ctx, `INSERT INTO run_files (tenant_id, workspace_id, run, position, subject, file_id, name, media_type) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (tenant_id, run, position) DO NOTHING`, tenant, v.WorkspaceID, res.ID, f.Position, v.Subject, f.FileID, f.Name, f.MediaType); err != nil {
@@ -239,7 +260,7 @@ func (s *Store) MarkRunFiles(ctx context.Context, tenant, run string, withheld [
 			return nil
 		}
 		found = true
-		var kept, held, open []int
+		kept, held, open, extra := []int{}, []int{}, []int{}, []int{}
 		for _, r := range all {
 			if slices.Contains(withheld, r.file) {
 				held = append(held, r.pos)
@@ -248,24 +269,38 @@ func (s *Store) MarkRunFiles(ctx context.Context, tenant, run string, withheld [
 			}
 		}
 		for _, n := range hostUnopenable {
-			if n >= 1 && n <= len(kept) && !slices.Contains(open, kept[n-1]) {
-				open = append(open, kept[n-1])
+			switch {
+			case n < 1:
+			case n <= len(kept):
+				if !slices.Contains(open, kept[n-1]) {
+					open = append(open, kept[n-1])
+				}
+			default: // none of the files idp-host kept: a position past the end of the run's files, as the live page counts it
+				if p := len(all) + n - len(kept); p <= 99 && !slices.Contains(extra, p) {
+					extra = append(extra, p)
+				}
 			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE run_files SET withheld = position = ANY($2::int[]), unopenable = position = ANY($3::int[]) WHERE run = $1`, run, held, open)
+		slices.Sort(extra)
+		if len(extra) > 10 {
+			extra = extra[:10]
+		}
+		// slices are never nil here: a NULL array would make the marks NULL and the update fail
+		_, err = tx.Exec(ctx, `UPDATE run_files SET withheld = position = ANY($2::int[]), unopenable = position = ANY($3::int[]),
+			unopenable_extra = CASE WHEN position = $5 THEN $4::int[]::smallint[] ELSE '{}' END WHERE run = $1`, run, held, open, extra, all[0].pos)
 		return err
 	})
 	return found, err
 }
 
-// RunFilesOf are the files of the subject's runs, by run, in the order sent (D41). Only the subject's own rows are read.
-func (s *Store) RunFilesOf(ctx context.Context, tenant, subject string, runs []string) (map[string][]workspace.RunFile, error) {
+// RunFilesOf are the files of the subject's runs of the workspace, by run, in the order sent (D41). Only the subject's own rows of that workspace are read.
+func (s *Store) RunFilesOf(ctx context.Context, tenant, workspaceID, subject string, runs []string) (map[string][]workspace.RunFile, error) {
 	out := map[string][]workspace.RunFile{}
 	if len(runs) == 0 {
 		return out, nil
 	}
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT run, position, name, media_type, withheld, unopenable FROM run_files WHERE subject = $1 AND run = ANY($2) ORDER BY run, position`, subject, runs)
+		rows, err := tx.Query(ctx, `SELECT run, position, name, media_type, withheld, unopenable, unopenable_extra FROM run_files WHERE workspace_id = $3 AND subject = $1 AND run = ANY($2) ORDER BY run, position`, subject, runs, workspaceID)
 		if err != nil {
 			return err
 		}
@@ -273,8 +308,12 @@ func (s *Store) RunFilesOf(ctx context.Context, tenant, subject string, runs []s
 		for rows.Next() {
 			var run string
 			var f workspace.RunFile
-			if err := rows.Scan(&run, &f.Position, &f.Name, &f.MediaType, &f.Withheld, &f.Unopenable); err != nil {
+			var extra []int16
+			if err := rows.Scan(&run, &f.Position, &f.Name, &f.MediaType, &f.Withheld, &f.Unopenable, &extra); err != nil {
 				return err
+			}
+			for _, n := range extra {
+				f.Extra = append(f.Extra, int(n))
 			}
 			out[run] = append(out[run], f)
 		}

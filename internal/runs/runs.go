@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"idp-workspace/adapters/store/postgres"
@@ -107,18 +108,15 @@ func (f *Follower) Follow(r Run) {
 	}
 	var out outcome
 	var err error
-	var withheld []string
-	var unopenable []int
+	// D41: what the events say of the run's files is kept as soon as it is read, by a goroutine of its own: the rows may not be there yet, and
+	// nothing the inbox shows waits for them
+	mk := f.newMarker(r)
+	defer mk.stop()
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		last := out.last
-		out, err = f.read(ctx, r, last, out.text, out.files)
+		out, err = f.readWith(ctx, r, last, out.text, out.files, mk.add)
 		cancel()
-		// D41: what this pass learned of the run's files is kept now, not at the end: a run that waits for a decision may wait for long
-		withheld, unopenable = mergeStrings(withheld, out.withheld), mergeInts(unopenable, out.unopenable)
-		if len(out.withheld) > 0 || len(out.unopenable) > 0 {
-			f.markFiles(r, withheld, unopenable)
-		}
 		if err != nil || out.waiting == nil {
 			break
 		}
@@ -190,34 +188,110 @@ func mergeInts(a, b []int) []int {
 	return a
 }
 
-// markFiles keeps the run's withheld files and unopenable positions. The rows of the run's files are written by the request that started the
-// run, a moment after it started this follower, so a missing row is tried again a few times. Names are the member's: only counts are logged.
-func (f *Follower) markFiles(r Run, withheld []string, unopenable []int) {
+// marker keeps the run's withheld files and unopenable positions, in the background. The rows of the run's files are written by the request that
+// started the run, a moment after it started the follower, so a missing row is tried again a few times (MarkRetry apart, five tries). Whatever is
+// added meanwhile is written too. Names are the member's: only counts are logged.
+type marker struct {
+	f          *Follower
+	r          Run
+	mu         sync.Mutex
+	withheld   []string
+	unopenable []int
+	version    int
+	wake       chan struct{}
+	quit       chan struct{}
+	done       chan struct{}
+}
+
+func (f *Follower) newMarker(r Run) *marker {
+	m := &marker{f: f, r: r, wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{})}
 	if f.Files == nil {
+		close(m.done)
+		return m
+	}
+	go m.loop()
+	return m
+}
+
+// add takes what one pass read; it returns at once.
+func (m *marker) add(w []string, u []int) {
+	if m.f.Files == nil || (len(w) == 0 && len(u) == 0) {
 		return
 	}
-	delay := f.MarkRetry
+	m.mu.Lock()
+	m.withheld, m.unopenable = mergeStrings(m.withheld, w), mergeInts(m.unopenable, u)
+	m.version++
+	m.mu.Unlock()
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// stop writes what is left and ends the goroutine; the follower calls it last, after the final inbox item.
+func (m *marker) stop() {
+	select {
+	case <-m.done:
+		return
+	default:
+	}
+	close(m.quit)
+	<-m.done
+}
+
+func (m *marker) loop() {
+	defer close(m.done)
+	written := 0
+	for {
+		select {
+		case <-m.wake:
+		case <-m.quit:
+			select { // what was added just before the end is still written
+			case <-m.wake:
+			default:
+				return
+			}
+		}
+		for {
+			m.mu.Lock()
+			w, u, v := slices.Clone(m.withheld), slices.Clone(m.unopenable), m.version
+			m.mu.Unlock()
+			if v == written {
+				break
+			}
+			if !m.write(w, u) {
+				return
+			}
+			written = v
+		}
+	}
+}
+
+// write tries until the run's rows exist; false when it gave up or the store failed.
+func (m *marker) write(withheld []string, unopenable []int) bool {
+	delay := m.f.MarkRetry
 	if delay <= 0 {
 		delay = time.Second
 	}
 	for try := 0; try < 5; try++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		found, err := f.Files.MarkRunFiles(ctx, r.Tenant, r.RunID, withheld, unopenable)
+		found, err := m.f.Files.MarkRunFiles(ctx, m.r.Tenant, m.r.RunID, withheld, unopenable)
 		cancel()
 		if err != nil {
-			if f.Log != nil && !deleted(err) {
-				f.Log.Warn("the run's files were not marked", "run", r.RunID, "error", err)
+			if m.f.Log != nil && !deleted(err) {
+				m.f.Log.Warn("the run's files were not marked", "run", m.r.RunID, "error", err)
 			}
-			return
+			return false
 		}
 		if found {
-			return
+			return true
 		}
 		time.Sleep(delay)
 	}
-	if f.Log != nil {
-		f.Log.Warn("the run has no file rows to mark", "run", r.RunID, "withheld", len(withheld), "unopenable", len(unopenable))
+	if m.f.Log != nil {
+		m.f.Log.Warn("the run has no file rows to mark", "run", m.r.RunID, "withheld", len(withheld), "unopenable", len(unopenable))
 	}
+	return false
 }
 
 // deleted reports whether the item was refused because its run (or conversation) was deleted: that is no failure to log (H6).
@@ -413,6 +487,11 @@ func (f *Follower) runDeadline(r Run) time.Time {
 // read streams GET /v1/runs/{id}/events after event id after (0: from the start) and collects the
 // last assistant message, starting from text, the last one read before.
 func (f *Follower) read(ctx context.Context, r Run, after int64, text string, files []string) (outcome, error) {
+	return f.readWith(ctx, r, after, text, files, nil)
+}
+
+// readWith is read that tells note, as soon as it has read one, which files were withheld and which positions are unopenable so far in this pass.
+func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int)) (outcome, error) {
 	u := strings.TrimRight(f.Endpoint, "/") + "/v1/runs/" + url.PathEscape(r.RunID) + "/events"
 	if after > 0 {
 		u += "?after=" + strconv.FormatInt(after, 10)
@@ -497,9 +576,15 @@ func (f *Follower) read(ctx context.Context, r Run, after int64, text string, fi
 				}
 				if json.Unmarshal(ev.Value, &v) == nil && fileID.MatchString(v.Ref) && !slices.Contains(out.withheld, v.Ref) {
 					out.withheld = append(out.withheld, v.Ref)
+					if note != nil {
+						note([]string{v.Ref}, nil)
+					}
 				}
 			case "idp.host/attachments.unopenable":
 				out.unopenable = mergeInts(out.unopenable, unopenablePositions(ev.Value))
+				if note != nil {
+					note(nil, unopenablePositions(ev.Value))
+				}
 			case "idp.host/run.sources":
 				// D29: the host's list is read again here, field by field, before anything is kept; the last
 				// event wins (the host sends one), and one with nothing valid in it leaves no sources

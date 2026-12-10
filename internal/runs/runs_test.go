@@ -736,7 +736,7 @@ func TestTheFollowerRecordsThemOnTheRunAndWaitsForTheRunsRowsToExist(t *testing.
 		`{"type":"CUSTOM","name":"idp.host/attachments.unopenable","value":{"refs":["attachment:2"]}}`, `{"type":"RUN_FINISHED"}`}
 	m := &markedRuns{missing: 2}
 	(&Follower{Store: &items{}, Endpoint: host(t, events...).URL, Files: m, MarkRetry: time.Millisecond}).Follow(Run{Tenant: "t1", Workspace: "w1", Subject: "bob", Token: "tok", RunID: "run_1", Title: "Office"})
-	if m.calls != 3 || !reflect.DeepEqual(m.withheld, []string{id1}) || !reflect.DeepEqual(m.unopenabl, []int{2}) {
+	if m.calls < 3 || !reflect.DeepEqual(m.withheld, []string{id1}) || !reflect.DeepEqual(m.unopenabl, []int{2}) {
 		t.Fatalf("%d calls, %v %v", m.calls, m.withheld, m.unopenabl)
 	}
 	// a run that had neither event writes nothing
@@ -745,4 +745,50 @@ func TestTheFollowerRecordsThemOnTheRunAndWaitsForTheRunsRowsToExist(t *testing.
 	if m.calls != 0 {
 		t.Fatalf("%d calls", m.calls)
 	}
+}
+
+// A file idp-host withheld is marked as soon as the event is read, not when the pass ends: a page that is opened while the run goes on must not
+// number the files wrongly (D41-2).
+func TestAWithheldFileIsMarkedAsSoonAsItsEventIsRead(t *testing.T) {
+	id1 := "0c9d4e7a-51b2-4f6e-8a3d-2e6b9c1f7d05"
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "id: 1\ndata: {\"type\":\"RUN_STARTED\"}\n\nid: 2\ndata: {\"type\":\"CUSTOM\",\"name\":\"idp.host/attachment.withheld\",\"value\":{\"ref\":%q}}\n\n", id1)
+		w.(http.Flusher).Flush()
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprint(w, "id: 3\ndata: {\"type\":\"RUN_FINISHED\"}\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	m := &markedRuns{}
+	done := make(chan struct{})
+	go func() {
+		(&Follower{Store: &items{}, Endpoint: srv.URL, Files: m, MarkRetry: time.Millisecond}).Follow(Run{Tenant: "t1", Workspace: "w1", Token: "tok", RunID: "run_1", Title: "Office"})
+		close(done)
+	}()
+	waitFor(t, "the mark while the run goes on", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return reflect.DeepEqual(m.withheld, []string{id1}) })
+	close(gate)
+	waitFor(t, "the follower to end", ended(done))
+}
+
+// The inbox does not wait for the marks: an item is written while the rows of the run are still not there.
+func TestTheInboxItemIsNotDelayedByTheMarks(t *testing.T) {
+	m := &markedRuns{missing: 1000}
+	events := []string{`{"type":"RUN_STARTED"}`, `{"type":"CUSTOM","name":"idp.host/attachments.unopenable","value":{"refs":["attachment:1"]}}`, `{"type":"RUN_FINISHED"}`}
+	it := &items{}
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		(&Follower{Store: it, Endpoint: host(t, events...).URL, Files: m, MarkRetry: 200 * time.Millisecond}).Follow(Run{Tenant: "t1", Workspace: "w1", Token: "tok", RunID: "run_1", Title: "Office"})
+		close(done)
+	}()
+	waitFor(t, "the finished item", func() bool { return len(it.all()) > 0 && strings.Contains(it.all()[len(it.all())-1].Title, "finished") })
+	if time.Since(start) > 400*time.Millisecond {
+		t.Fatalf("the item waited for the marks: %v", time.Since(start))
+	}
+	waitFor(t, "the follower to end", ended(done))
 }

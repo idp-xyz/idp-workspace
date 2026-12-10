@@ -1051,15 +1051,18 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 |---|---|---|
 | D41-1 | **表 `run_files`（迁移 0010）**：每个附件一行，主键 `(tenant_id, run, position)`；`position` 是发出时在 `idp.host/attachments` 里的位置（1 起，与 `fileOptions` 同序），另有 `subject`、`file_id`、`name`、`media_type`、`withheld`、`unopenable`。不存内容和票据，`file_id` 不设外键（文件会过期，这条记录跟着会话走）。行级安全同邻表；应用角色只能 SELECT、INSERT，和更新 `withheld`、`unopenable` 两列；只有擦除员角色能 DELETE | 位置按发出的顺序记，Workspace 不必知道 idp-host 扣下了什么 |
 | D41-2 | **写在记录调用的同一个事务里**：`RecordInvocation` 在新插入一条成功的 `host.run` 调用时，按 `Invocation.Files` 写这些行（重放的请求不写，失败的派发没有运行，不写） | 运行号取自调用的结果；与调用同生同灭 |
-| D41-3 | **跟随者记两样东西**：`idp.host/attachment.withheld` 的 `ref`（必须是 uuid），和 `idp.host/attachments.unopenable` 的 `refs`——只收 `^attachment:([1-9][0-9]?)$`，去重，至多 10 个，事件里别的字段（名字、`count`）一概不读。每次读完一段事件流就记一次（等待确认的运行可能等很久），写法是整体重算，可重复 | 事件是主机发的，字段逐个检查再留 |
+| D41-3 | **跟随者记两样东西**：`idp.host/attachment.withheld` 的 `ref`（必须是 uuid），和 `idp.host/attachments.unopenable` 的 `refs`——只收 `^attachment:([1-9][0-9]?)$`，去重，至多 10 个，事件里别的字段（名字、`count`）一概不读。**读到事件就记**（不等一段事件流读完）：host 在创建运行时就写 withheld 事件，早于任何模型步骤，页面在运行中途重开时，记录里已经有哪个文件被扣下，才能把事件里的 N 对到正确的文件。写法是整体重算，可重复；两个空列表也要能写（空数组不能当 NULL 传，否则 `position = ANY(NULL)` 让 NOT NULL 的列更新失败，最常见的情形——只有一张表要标——就一行也标不上） | 事件是主机发的，字段逐个检查再留 |
 | D41-4 | **编号怎么变回位置**：`MarkRunFiles` 取该运行的行，去掉 `withheld` 的，剩下的按发出顺序排，host 的 `attachment:N` 就是其中第 N 个；`unopenable` 记的是**发出时的位置**。所以有文件被扣下时映射仍然对，不需要显示"附件 N"来躲 | 选 (a) 的变种：不是猜，是用主机自己告诉的被扣下清单还原 |
-| D41-5 | **跟随者在调用记录之前就已启动**（`follow` 在 `RecordInvocation` 之前），所以第一次记标记时行可能还没有：`MarkRunFiles` 报 `found=false` 就隔 `MarkRetry`（缺省 1 秒）再试，共 5 次；仍没有只记一行日志（只有运行号和个数） | 不改启动顺序，不动收件箱事项的写法 |
+| D41-5 | **标记在后台写，不拖慢收件箱。** 跟随者在调用记录之前就已启动（`follow` 在 `RecordInvocation` 之前），第一次记标记时行可能还没有。每个跟随者有一个写标记的 goroutine（`marker`）：读到什么就交给它，它在 `MarkRunFiles` 报 `found=false` 时隔 `MarkRetry`（缺省 1 秒）再试，共 5 次，期间新读到的也一并写；跟随者的收件箱事项（"等待确认"、"完成"）不等它，只在跟随者最后一步等它收尾。仍没有行只记一行日志（运行号和个数） | 不改启动顺序，不动收件箱事项的写法 |
 | D41-6 | **API（加法）**：`GET /v1/workspaces/{ws}/threads/{thread}/runs` 对带过文件的运行多给 `attachments: [{position, name, mediaType, withheld?}]`（按发出顺序，含被扣下的；被扣下的带 `withheld: true`，没有就不写，页面据此把一个仍在跑的运行事件里 host 的 N 还原成位置）和 `unopenable: [position]`；没带过文件的运行两个字段都没有。读行时按调用者的 `subject` 过滤，别人的运行拿不到；名字是成员的数据，日志里没有 | 与运行本身同样按所有者；页面重载后用它画文件条和提示 |
-| D41-7 | **删除与擦除**：删会话时 `Clean` 删这些运行的 `run_files`；擦除主体时 `files` 域按 `subject` 和按该主体的运行删（计入该域的数目）；验证读所有表的文本列，所以文件名里的敏感词会被扫到 | H6 |
+| D41-7 | **删除与擦除**：删会话时 `Clean` 删这些运行的 `run_files`；擦除主体时 `files` 域按 `subject` 和按该主体的运行删（计入该域的数目）。擦除的验证（`verifySubject`）读所有表的文本列，找**等于主体标识的文本**，所以 `run_files.subject` 会被它扫到（行不删就验证失败）；文件名里的字不属于它的匹配，那一项由集成测试里用带口令的文件名扫全库来盖 | H6 |
 | D41-8 | **契约**：不改 `idp.telos.workspace` 的模式。线程的运行是 idp-host 的对象，Workspace 原样转发，只在 `api/openapi.yaml` 里把两个新字段写进该路径的说明（加法）；若以后要给它一个模式对象，下一个版本是 1.8.0 | 没有可以更新的对象定义 |
+| D41-9 | **host 的 N 不是任何保留下来的文件时**（记录对不上）：存成运行文件列表**之后**的位置（`文件数 + (N − 留下的个数)`），放在运行第一行的 `unopenable_extra`（迁移 0011），API 把它并进 `unopenable`；页面实时的算法一样，所以重载前后都说"附件 N"（同一个 N） | 实时页面不丢，重载也不丢，两边一致 |
+| D41-10 | **正在删除的会话不写行**：`insertRunFiles` 与 `PutItem` 一样，先取会话锁与运行锁，再看 `run_tombstones` 与 `thread_deletions`，有就不写 | 删除作业要么看到这些行并删掉，要么这里看到墓碑 |
+| D41-11 | **读按主体和工作空间两个条件**：`RunFilesOf(tenant, workspace, subject, runs)`；这是在所有权检查之外的第二道 | |
 
 **写测试的顺序与红**：测试先于实现：`TestTheFollowerReadsWhichFilesWereWithheldAndWhichPositionsAreUnopenable`、`TestTheFollowerRecordsThemOnTheRunAndWaitsForTheRunsRowsToExist`（`outcome.withheld` 还不存在，编译不过）；集成（一个 PostgreSQL 容器，唯一名字，用完删掉）：`TestRunFilesAreRecordedMarkedServedToTheOwnerAndDeletedWithTheConversation`（含 host 扣下第 2 个文件、host 的 `attachment:2` 是发出的第 3 个）、`TestRunFilesAreWrittenOnceAndOnlyForARunThatStarted`，并把 `TestH6SubjectErasureLeavesNothingInAnyTable` 的主体换成带一个文件名里有口令的附件的会话。
 
-**移除行**：删会话时不删 `run_files`（`TestRunFilesAreRecorded…` 红："the deleted conversation's file rows left: 3"）；擦除时不删（`TestH6SubjectErasureLeavesNothingInAnyTable` 红）。
+**移除行**：删会话时不删 `run_files`（`TestRunFilesAreRecorded…` 红）；擦除时不删（`TestH6SubjectErasureLeavesNothingInAnyTable` 红）；标记时把空列表当 NULL（`TestMarkRunFilesStoresEveryCombination…`、`TestTheFollowerMarksAnUnopenableOnlyRun` 红，主测试也红）；`RunFilesOf` 去掉 `subject` 条件或 `workspace_id` 条件（主测试里按 carol 和另一个工作空间的查询红）；去掉对正在删除的会话的检查（`TestRunFilesAreNotWrittenForADeletedConversation…` 红）；标记等到一段事件流读完才写（`TestAWithheldFileIsMarkedAsSoonAsItsEventIsRead` 红，卡住）。
 
 **没有做的**：跟随者丢了（进程在运行中重启）就不会再读那段事件流，标记留空，页面不显示提示（文件条仍在）。

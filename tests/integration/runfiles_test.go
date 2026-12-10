@@ -1,11 +1,15 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
 	"testing"
+
+	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/workspace"
 )
 
 const hostileName = "<img src=x onerror=alert(1)>.txt"
@@ -146,9 +150,16 @@ func TestRunFilesAreRecordedMarkedServedToTheOwnerAndDeletedWithTheConversation(
 			t.Errorf("%s read bob's runs: %d %v", who, st, out)
 		}
 	}
-	// and the rows never leave to another subject, even for a run id that is bob's: the lookup is by subject too
-	if st, out := h.call("GET", "/v1/workspaces/us-ops/threads/"+thread+"/runs", "carol", nil); st == 200 && strings.Contains(fmt.Sprint(out), "合同") {
-		t.Errorf("leak: %v", out)
+	// the lookup is by subject and workspace too, not only by the ownership check in front of it
+	ctx := context.Background()
+	if got, err := h.store.RunFilesOf(ctx, h.tenantA, h.workspaceID(), "carol", []string{run}); err != nil || len(got) != 0 {
+		t.Errorf("carol's lookup of bob's run: %v %v", got, err)
+	}
+	if got, err := h.store.RunFilesOf(ctx, h.tenantA, "00000000-0000-4000-8000-000000000000", "bob", []string{run}); err != nil || len(got) != 0 {
+		t.Errorf("another workspace's lookup: %v %v", got, err)
+	}
+	if got, err := h.store.RunFilesOf(ctx, h.tenantA, h.workspaceID(), "bob", []string{run}); err != nil || len(got[run]) != 3 {
+		t.Errorf("bob's lookup: %v %v", got, err)
 	}
 
 	// another conversation of bob's, with files: it stays when the first is deleted
@@ -186,5 +197,118 @@ func TestRunFilesAreWrittenOnceAndOnlyForARunThatStarted(t *testing.T) {
 	h.env.must(422, "POST", "/v1/workspaces/us-ops/actions/invoke", "carol", body)
 	if n := h.count(`SELECT count(*) FROM run_files`); n != 1 {
 		t.Errorf("rows after a refusal: %d", n)
+	}
+}
+
+func (h *h6) marks(run string) string {
+	h.t.Helper()
+	return h.sql(`SELECT coalesce(string_agg(position || ':' || withheld || ':' || unopenable, ' ' ORDER BY position), '') FROM run_files WHERE run = $1`, run)[0]
+}
+
+// The store keeps the marks in every combination, including the common ones where one of the two lists is empty (a NULL array would make the update fail).
+func TestMarkRunFilesStoresEveryCombinationAndAPositionPastTheEnd(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.installOffice()
+	ctx := context.Background()
+	f1, _ := h.upload("bob", "a.txt")
+	f2, _ := h.upload("bob", "b.txt")
+	f3, _ := h.upload("bob", "c.txt")
+	ask := func(ids ...string) string {
+		th, run := h.askWith("bob", "", "x", ids...)
+		_ = th
+		eventually(t, "the rows", func() bool { return h.count(`SELECT count(*) FROM run_files WHERE run = $1`, run) == len(ids) })
+		return run
+	}
+	unopenableOnly, withheldOnly, neither, both, beyond := ask(f1), ask(f1), ask(f1, f2), ask(f1, f2, f3), ask(f1, f2, f3)
+	mark := func(run string, withheld []string, unopenable []int) {
+		found, err := h.store.MarkRunFiles(ctx, h.tenantA, run, withheld, unopenable)
+		if err != nil || !found {
+			t.Fatalf("%s: found %v, %v", run, found, err)
+		}
+	}
+	mark(unopenableOnly, nil, []int{1})
+	mark(withheldOnly, []string{f1}, nil)
+	mark(neither, nil, nil)
+	mark(both, []string{f2}, []int{2}) // idp-host's attachment:2 is the third file as sent
+	mark(beyond, []string{f2}, []int{1, 2, 3})
+	for run, want := range map[string]string{
+		unopenableOnly: "1:false:true", withheldOnly: "1:true:false", neither: "1:false:false 2:false:false",
+		both: "1:false:false 2:true:false 3:false:true", beyond: "1:false:true 2:true:false 3:false:true",
+	} {
+		if got := h.marks(run); got != want {
+			t.Errorf("marks of %s: %q, want %q", run, got, want)
+		}
+	}
+	// the host's attachment:3 is none of the two files it kept: it is stored as a position past the end of the three files sent
+	got, err := h.store.RunFilesOf(ctx, h.tenantA, h.workspaceID(), "bob", []string{beyond})
+	if err != nil || len(got[beyond]) != 3 || fmt.Sprint(got[beyond][0].Extra) != "[4]" || len(got[beyond][1].Extra) != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// the page that is opened again sees the same position the live page names
+	th := h.sql(`SELECT result->>'threadId' FROM action_invocations WHERE result->>'id' = $1`, beyond)[0]
+	runs := h.runsOf("bob", th)
+	if fmt.Sprint(runs[0]["unopenable"]) != "[1 3 4]" {
+		t.Errorf("unopenable: %v", runs[0]["unopenable"])
+	}
+	// a run without rows is not found, and it is no error
+	if found, err := h.store.MarkRunFiles(ctx, h.tenantA, "ws_nothing", []string{f1}, []int{1}); err != nil || found {
+		t.Errorf("a run without rows: %v %v", found, err)
+	}
+}
+
+// The follower, end to end, for a run of one file that idp-host could not open.
+func TestTheFollowerMarksAnUnopenableOnlyRun(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.installOffice()
+	f1, _ := h.upload("bob", "a.txt")
+	h.hostSays("attachment:1")
+	_, run := h.askWith("bob", "", "x", f1)
+	eventually(t, "the mark", func() bool { return h.marks(run) == "1:false:true" })
+}
+
+// Nothing is written for a run of a conversation that is being deleted (or was), and nothing for a run that did not start.
+func TestRunFilesAreNotWrittenForADeletedConversationOrAFailedDispatch(t *testing.T) {
+	h := newH6(t)
+	h.setup()
+	h.installOffice()
+	ctx := context.Background()
+	f1, _ := h.upload("bob", "a.txt")
+	record := func(run, thread string) {
+		v := workspace.Invocation{ID: postgres.NewUUID(), WorkspaceID: h.workspaceID(), Subject: "bob", App: "office", AppVersion: "1.0.0", Action: "office.run", InputDigest: "sha256:x",
+			Target: workspace.Target{Kind: workspace.TargetHostRun, Agent: "office-assistant"}, Status: workspace.InvocationSucceeded,
+			Result: json.RawMessage(fmt.Sprintf(`{"system":"host","kind":"run","id":%q,"threadId":%q}`, run, thread)),
+			Files:  []workspace.RunFile{{Position: 1, FileID: f1, Name: "a.txt", MediaType: "text/plain"}}}
+		if _, _, err := h.store.RecordInvocation(ctx, h.tenantA, v, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.exec(`INSERT INTO thread_deletions (id, tenant_id, workspace_id, subject, thread_id) VALUES (gen_random_uuid(), $1::uuid, $2::uuid, 'bob', 'thr_going')`, h.tenantA, h.workspaceID())
+	h.exec(`INSERT INTO run_tombstones (tenant_id, run, kind, ref) VALUES ($1::uuid, 'ws_tomb', 'deletion', gen_random_uuid())`, h.tenantA)
+	record("ws_in_going", "thr_going")
+	record("ws_tomb", "thr_other")
+	record("ws_fine", "thr_other")
+	for run, want := range map[string]int{"ws_in_going": 0, "ws_tomb": 0, "ws_fine": 1} {
+		if n := h.count(`SELECT count(*) FROM run_files WHERE run = $1`, run); n != want {
+			t.Errorf("%s: %d rows, want %d", run, n, want)
+		}
+	}
+	// idp-host refuses the run: the invocation is recorded as failed, with no files
+	before := h.count(`SELECT count(*) FROM run_files`)
+	for _, status := range []int{503, 409} {
+		h.host.mu.Lock()
+		h.host.postStatus = status
+		h.host.mu.Unlock()
+		st, out := h.call("POST", "/v1/workspaces/us-ops/actions/invoke", "bob", map[string]any{"app": "office", "action": "office.run", "input": map[string]any{"message": "x", "files": []string{f1}}})
+		if st == 201 {
+			t.Fatalf("the dispatch did not fail: %d %v", st, out)
+		}
+		if n := h.count(`SELECT count(*) FROM run_files`); n != before {
+			t.Errorf("host %d: rows %d -> %d", status, before, n)
+		}
+	}
+	if n := h.count(`SELECT count(*) FROM action_invocations WHERE status = 'failed' AND subject = 'bob'`); n < 2 {
+		t.Errorf("the failed invocations are recorded: %d", n)
 	}
 }

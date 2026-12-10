@@ -481,7 +481,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
             </div>
           )}
           {turns.map((t, i) => (t.kind === 'user'
-            ? <div key={`u${i}`} className="turn user"><div className="bubble">{t.text}{t.files && t.files.length > 0 && <div className="attached">{t.files.map((n) => <span key={n} className="file-chip">📎 {n}</span>)}</div>}</div></div>
+            ? <div key={`u${i}`} className="turn user"><div className="bubble">{t.text}{t.files && t.files.length > 0 && <div className="attached">{t.files.map((n, k) => <span key={k} className="file-chip">📎 {n}</span>)}</div>}</div></div>
             : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onDownload={download} />))}
           {!loading && current && !shownAgent && <p className="error" role="alert">这个对话的智能体（{current.app} / {current.action}）已不在本工作空间提供，无法在这里继续；请开一个新对话。</p>}
         </div>

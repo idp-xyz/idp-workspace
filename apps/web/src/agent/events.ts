@@ -209,10 +209,7 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return typeof v.ref === 'string' && t.attachments?.some((a) => a.id === v.ref)
         ? { ...t, attachments: t.attachments.map((a) => (a.id === v.ref ? { ...a, withheld: true } : a)) } : t;
     case 'idp.host/attachments.unopenable': // D226: once per run; references only, never names
-    {
-      const ns = hostRefs(v.refs);
-      return unopenableNotice(t, ns.flatMap((n) => { const p = sentPosition(t.attachments, n); return p === null ? [] : [p]; }), ns.filter((n) => sentPosition(t.attachments, n) === null));
-    }
+      return unopenableNotice(t, hostRefs(v.refs).map((n) => sentPosition(t.attachments, n)));
     case 'idp.host/file.delivered': // D23: a file the run delivered to the member
       if (!str(v.ref) || t.blocks.some((b) => b.kind === 'file' && b.ref === str(v.ref))) return t;
       return { ...t, blocks: [...t.blocks, { kind: 'file', ref: str(v.ref), name: str(v.name) || 'file', size: num(v.size), mediaType: str(v.mediaType) }] };
@@ -235,25 +232,24 @@ export function hostRefs(refs: unknown): number[] {
   return [...new Set(refs.flatMap((r) => { const m = typeof r === 'string' ? ATTACHMENT_REF.exec(r) : null; return m ? [Number(m[1])] : []; }))].sort((a, b) => a - b).slice(0, 10);
 }
 
-/** idp-host's attachment:N is the Nth file it kept (it leaves out the ones it withheld); the position of that file as the page sent it, or null when there is none.
- * Without a record of the files (a run this page knows nothing of) N is taken as it is. */
-export function sentPosition(files: SentFile[] | undefined, n: number): number | null {
+/** idp-host's attachment:N is the Nth file it kept (it leaves out the ones it withheld); the position of that file as the page sent it. An N that is none of the
+ * kept files is a position past the end of the files sent (the Workspace stores it the same way, so a reload says the same). Without a record of the files
+ * (a run this page knows nothing of) N is taken as it is. */
+export function sentPosition(files: SentFile[] | undefined, n: number): number {
   if (!files || files.length === 0) return n;
   const kept: number[] = [];
   files.forEach((f, i) => { if (!f.withheld) kept.push(i + 1); });
-  return kept[n - 1] ?? null;
+  return kept[n - 1] ?? files.length + (n - kept.length);
 }
 
 /** the notice for the attachments the assistant could not open, from their positions as sent (1-based). Each is the file at that position of what this run was sent,
  * or "附件 N" when the page does not know it. Names are the member's own text and are never markup: the block holds a string that React renders as text.
- * unknown are numbers that name no file the page knows. Without any there is no notice, and a second call adds none. */
-export function unopenableNotice(turn: AssistantTurn, positions: number[], unknown: number[] = []): AssistantTurn {
+ * Without any there is no notice, and a second call adds none. */
+export function unopenableNotice(turn: AssistantTurn, positions: number[]): AssistantTurn {
   if (turn.blocks.some((b) => b.kind === 'notice' && b.id === UNOPENABLE_EVENT)) return turn;
   const ok = (ns: number[]) => [...new Set(ns.filter((n) => Number.isInteger(n) && n >= 1 && n <= 99))].sort((a, b) => a - b).slice(0, 10);
   const ns = ok(positions);
   const names = ns.map((n) => { const name = oneLine(turn.attachments?.[n - 1]?.name ?? ''); return name || `附件 ${n}`; });
-  // a number idp-host used that is none of the kept files (a record that does not match) is only a number
-  for (const n of ok(unknown)) if (names.length < 10) names.push(`附件 ${n}`);
   if (!names.length) return turn;
   const text = `这个助手打不开下面这些附件：${names.join('、')}。可以换一个能处理文件的助手再试。`;
   return { ...turn, blocks: [{ kind: 'notice', level: 'info', text, id: UNOPENABLE_EVENT }, ...turn.blocks] };

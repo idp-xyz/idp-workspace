@@ -119,6 +119,7 @@ type h6Host struct {
 	hold        chan struct{}            // when set, event streams wait for it to close
 	streamsDone int
 	nextThread  int
+	postStatus  int // when set, a run is refused with this status
 	// extra, when set, gives the AG-UI events (SSE data lines, each ending in a blank line) a run's stream holds before its answer
 	extra    func(run string, files []string) string
 	attached map[string][]string // the refs of the attachments each run was created with
@@ -151,6 +152,12 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		h.mu.Lock()
+		if h.postStatus != 0 {
+			st := h.postStatus
+			h.mu.Unlock()
+			w.WriteHeader(st)
+			return
+		}
 		thread := body.ThreadID
 		if thread == "" {
 			h.nextThread++

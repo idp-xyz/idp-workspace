@@ -415,6 +415,8 @@ type RunFile struct {
 	MediaType  string
 	Withheld   bool // idp-host held the file back (D43 of idp-host)
 	Unopenable bool // the assistant could not open it
+	// Extra (on the run's first file only): positions past the end of the run's files, for the attachment numbers of idp-host that are none of the files it kept
+	Extra []int
 }
 
 // RunFileView is what the API says of a file of a past run: position, name and type, never an id or content.
