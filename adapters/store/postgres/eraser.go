@@ -453,6 +453,7 @@ const tombstoneInvocation = `{"erased":true}`
 //   - the runs are tombstoned once more (a run recorded since step 1 is caught, then its items are deleted);
 //   - every inbox item that names those runs, whoever produced it and whoever it is assigned to, and its marks are deleted;
 //   - the member's work contexts that name the thread (or one of those items) are deleted;
+//   - the rows of what was sent with the runs (run_files, D41) are deleted;
 //   - the files the runs delivered to the member are deleted (their objects follow after the commit) with the tickets' uses; the runs are
 //     marked as ended;
 //   - the invocations' results become a tombstone; the rows stay.
@@ -502,6 +503,10 @@ func (e *Eraser) Clean(ctx context.Context, d *Deletion) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM file_ticket_uses WHERE run = ANY($1)`, runs); err != nil {
+			return err
+		}
+		// D41: what was sent with the runs (names and types of the member's files)
+		if _, err := tx.Exec(ctx, `DELETE FROM run_files WHERE run = ANY($1)`, runs); err != nil {
 			return err
 		}
 		if err := e.endRuns(ctx, tx, d.Tenant, runs); err != nil {

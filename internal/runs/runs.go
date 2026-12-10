@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,9 +38,20 @@ type Tickets interface {
 	EndRun(ctx context.Context, tenant, run string, keep time.Duration) error
 }
 
+// RunFiles is the part of the store that keeps what the follower learned of the files a run was given (D41): the files idp-host held back
+// (their ids), and the host's positions of the attachments the assistant could not open. It reports whether the run's file rows exist.
+type RunFiles interface {
+	MarkRunFiles(ctx context.Context, tenant, run string, withheld []string, unopenable []int) (found bool, err error)
+}
+
 // Follower follows runs on idp-host.
 type Follower struct {
 	Store Items
+	// Files, if set, is told which files of the run idp-host withheld and which attachments it could not open (D41).
+	Files RunFiles
+	// MarkRetry is how long to wait between the tries to find the run's file rows, which the request that started the run writes just after it
+	// started the follower; default one second, five tries.
+	MarkRetry time.Duration
 	// Tickets, if set, is told when a run has ended, so that its file tickets stop working then and not an hour later
 	// (D27). TicketTTL is how long the tickets would have lived, which is how long the end has to be remembered.
 	Tickets   Tickets
@@ -95,11 +107,18 @@ func (f *Follower) Follow(r Run) {
 	}
 	var out outcome
 	var err error
+	var withheld []string
+	var unopenable []int
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		last := out.last
 		out, err = f.read(ctx, r, last, out.text, out.files)
 		cancel()
+		// D41: what this pass learned of the run's files is kept now, not at the end: a run that waits for a decision may wait for long
+		withheld, unopenable = mergeStrings(withheld, out.withheld), mergeInts(unopenable, out.unopenable)
+		if len(out.withheld) > 0 || len(out.unopenable) > 0 {
+			f.markFiles(r, withheld, unopenable)
+		}
 		if err != nil || out.waiting == nil {
 			break
 		}
@@ -150,6 +169,55 @@ func (f *Follower) Follow(r Run) {
 		src = out.sources
 	}
 	f.put(r, title, summary, nil, src)
+}
+
+func mergeStrings(a, b []string) []string {
+	for _, x := range b {
+		if !slices.Contains(a, x) {
+			a = append(a, x)
+		}
+	}
+	return a
+}
+
+func mergeInts(a, b []int) []int {
+	for _, x := range b {
+		if !slices.Contains(a, x) {
+			a = append(a, x)
+		}
+	}
+	slices.Sort(a)
+	return a
+}
+
+// markFiles keeps the run's withheld files and unopenable positions. The rows of the run's files are written by the request that started the
+// run, a moment after it started this follower, so a missing row is tried again a few times. Names are the member's: only counts are logged.
+func (f *Follower) markFiles(r Run, withheld []string, unopenable []int) {
+	if f.Files == nil {
+		return
+	}
+	delay := f.MarkRetry
+	if delay <= 0 {
+		delay = time.Second
+	}
+	for try := 0; try < 5; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		found, err := f.Files.MarkRunFiles(ctx, r.Tenant, r.RunID, withheld, unopenable)
+		cancel()
+		if err != nil {
+			if f.Log != nil && !deleted(err) {
+				f.Log.Warn("the run's files were not marked", "run", r.RunID, "error", err)
+			}
+			return
+		}
+		if found {
+			return
+		}
+		time.Sleep(delay)
+	}
+	if f.Log != nil {
+		f.Log.Warn("the run has no file rows to mark", "run", r.RunID, "withheld", len(withheld), "unopenable", len(unopenable))
+	}
 }
 
 // deleted reports whether the item was refused because its run (or conversation) was deleted: that is no failure to log (H6).
@@ -242,6 +310,40 @@ type outcome struct {
 	sources *sourceSet  // what the run read (idp.host/run.sources, D29): nil when the stream had none worth keeping
 	waiting []interrupt // non-nil: the run stopped for a decision (RUN_FINISHED with an interrupt outcome)
 	last    int64       // the id of the last event read
+	// D41, of this pass: the ids of the files idp-host withheld (idp.host/attachment.withheld) and the positions of the attachments it says the
+	// assistant could not open (idp.host/attachments.unopenable, refs attachment:N, N in 1..99, at most 10). Nothing else of those events is read.
+	withheld   []string
+	unopenable []int
+}
+
+var (
+	fileID        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	attachmentRef = regexp.MustCompile(`^attachment:([1-9][0-9]?)$`)
+)
+
+// unopenablePositions reads the refs of the event: only the strings of the form attachment:N, once each, ascending, at most ten.
+func unopenablePositions(value json.RawMessage) []int {
+	var v struct {
+		Refs []any `json:"refs"`
+	}
+	if json.Unmarshal(value, &v) != nil {
+		return nil
+	}
+	var out []int
+	for _, r := range v.Refs {
+		s, _ := r.(string)
+		if m := attachmentRef.FindStringSubmatch(s); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	slices.Sort(out)
+	if len(out) > 10 {
+		out = out[:10]
+	}
+	return out
 }
 
 // interrupt is what the follower reads of one entry of an interrupt outcome (idp-host ADR-0001 D7:
@@ -389,6 +491,15 @@ func (f *Follower) read(ctx context.Context, r Run, after int64, text string, fi
 				if json.Unmarshal(ev.Value, &v) == nil && v.Name != "" {
 					out.files = append(out.files, v.Name)
 				}
+			case "idp.host/attachment.withheld":
+				var v struct {
+					Ref string `json:"ref"`
+				}
+				if json.Unmarshal(ev.Value, &v) == nil && fileID.MatchString(v.Ref) && !slices.Contains(out.withheld, v.Ref) {
+					out.withheld = append(out.withheld, v.Ref)
+				}
+			case "idp.host/attachments.unopenable":
+				out.unopenable = mergeInts(out.unopenable, unopenablePositions(ev.Value))
 			case "idp.host/run.sources":
 				// D29: the host's list is read again here, field by field, before anything is kept; the last
 				// event wins (the host sends one), and one with nothing valid in it leaves no sources

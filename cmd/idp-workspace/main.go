@@ -416,7 +416,7 @@ func serve(log *slog.Logger) error {
 		}
 	}()
 	if d.Host != nil { // ADR-0001 D11: results of host.run actions come back into the inbox
-		a.Runs = &runs.Follower{Store: store, Endpoint: d.Host.Endpoint, HTTP: d.Host.HTTP, Log: log}
+		a.Runs = &runs.Follower{Store: store, Files: store, Endpoint: d.Host.Endpoint, HTTP: d.Host.HTTP, Log: log}
 		if a.Files.Tickets != nil { // a run that has ended takes its file tickets with it (D27)
 			a.Runs.Tickets, a.Runs.TicketTTL = store, lifetimes.Longest()
 		}

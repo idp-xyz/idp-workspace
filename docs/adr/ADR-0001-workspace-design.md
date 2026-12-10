@@ -1040,3 +1040,26 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | 开关 | 关着也签 | TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn |
 
 **没有测试的地方**：`cmd/idp-workspace/main.go` 把 `files.Keep` 与 `Longest()` 接到清理器与跟随者上，这条接线没有自己的测试（main 包没有测试）；`Keep` 与 `Longest` 本身有测试。`TestAViewTicketAboveItsSignedSensitivityIsRefused` 里"签发之后文件的级别被调高"一段，在表结构不让改时会跳过。**设计里有一处与实现不同**：设计 2.4 写缺省使用次数 8，第 14.5 第 7 条已改为 64，照后者。
+
+## 35. D41：Workspace 自己记下每次运行带了哪些文件，和助手打不开哪些（2026-12-10 决策人委托维护方决定；配合 idp-host D226–D235 的 `idp.host/attachments.unopenable`）
+
+起因：idp-host 在运行里写自定义事件 `idp.host/attachments.unopenable {refs: ["attachment:N"…], count}`，只给编号，不给名字；`GET /v1/threads/{id}/messages` 经 `agui.WithoutHost` 去掉每条消息的 `host`，所以页面重开会话时既读不到"这次运行有打不开的附件"这个标记，也不知道过去各问带的是哪些文件（用户气泡重载后没有文件条）。文件是 Workspace 的，发出去的清单也只有 Workspace 知道，所以由它自己记。
+
+**事实（已核对 idp-host）**：`attachment:N` 是运行**留下**的附件列表里的第 N 个（`unopenableEvent` 里 `for i, a := range in.Attachments`，`"attachment:"+(i+1)`）；D43 扣下的文件不在这个列表里，所以 N 在有文件被扣下时**不等于** Workspace 发出的顺序。idp-host 对每个被扣下的文件写 `idp.host/attachment.withheld {ref, name, …}`，`ref` 就是 Workspace 给的文件 id。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D41-1 | **表 `run_files`（迁移 0010）**：每个附件一行，主键 `(tenant_id, run, position)`；`position` 是发出时在 `idp.host/attachments` 里的位置（1 起，与 `fileOptions` 同序），另有 `subject`、`file_id`、`name`、`media_type`、`withheld`、`unopenable`。不存内容和票据，`file_id` 不设外键（文件会过期，这条记录跟着会话走）。行级安全同邻表；应用角色只能 SELECT、INSERT，和更新 `withheld`、`unopenable` 两列；只有擦除员角色能 DELETE | 位置按发出的顺序记，Workspace 不必知道 idp-host 扣下了什么 |
+| D41-2 | **写在记录调用的同一个事务里**：`RecordInvocation` 在新插入一条成功的 `host.run` 调用时，按 `Invocation.Files` 写这些行（重放的请求不写，失败的派发没有运行，不写） | 运行号取自调用的结果；与调用同生同灭 |
+| D41-3 | **跟随者记两样东西**：`idp.host/attachment.withheld` 的 `ref`（必须是 uuid），和 `idp.host/attachments.unopenable` 的 `refs`——只收 `^attachment:([1-9][0-9]?)$`，去重，至多 10 个，事件里别的字段（名字、`count`）一概不读。每次读完一段事件流就记一次（等待确认的运行可能等很久），写法是整体重算，可重复 | 事件是主机发的，字段逐个检查再留 |
+| D41-4 | **编号怎么变回位置**：`MarkRunFiles` 取该运行的行，去掉 `withheld` 的，剩下的按发出顺序排，host 的 `attachment:N` 就是其中第 N 个；`unopenable` 记的是**发出时的位置**。所以有文件被扣下时映射仍然对，不需要显示"附件 N"来躲 | 选 (a) 的变种：不是猜，是用主机自己告诉的被扣下清单还原 |
+| D41-5 | **跟随者在调用记录之前就已启动**（`follow` 在 `RecordInvocation` 之前），所以第一次记标记时行可能还没有：`MarkRunFiles` 报 `found=false` 就隔 `MarkRetry`（缺省 1 秒）再试，共 5 次；仍没有只记一行日志（只有运行号和个数） | 不改启动顺序，不动收件箱事项的写法 |
+| D41-6 | **API（加法）**：`GET /v1/workspaces/{ws}/threads/{thread}/runs` 对带过文件的运行多给 `attachments: [{position, name, mediaType}]`（按发出顺序，含被扣下的）和 `unopenable: [position]`；没带过文件的运行两个字段都没有。读行时按调用者的 `subject` 过滤，别人的运行拿不到；名字是成员的数据，日志里没有 | 与运行本身同样按所有者；页面重载后用它画文件条和提示 |
+| D41-7 | **删除与擦除**：删会话时 `Clean` 删这些运行的 `run_files`；擦除主体时 `files` 域按 `subject` 和按该主体的运行删（计入该域的数目）；验证读所有表的文本列，所以文件名里的敏感词会被扫到 | H6 |
+| D41-8 | **契约**：不改 `idp.telos.workspace` 的模式。线程的运行是 idp-host 的对象，Workspace 原样转发，只在 `api/openapi.yaml` 里把两个新字段写进该路径的说明（加法）；若以后要给它一个模式对象，下一个版本是 1.8.0 | 没有可以更新的对象定义 |
+
+**写测试的顺序与红**：测试先于实现：`TestTheFollowerReadsWhichFilesWereWithheldAndWhichPositionsAreUnopenable`、`TestTheFollowerRecordsThemOnTheRunAndWaitsForTheRunsRowsToExist`（`outcome.withheld` 还不存在，编译不过）；集成（一个 PostgreSQL 容器，唯一名字，用完删掉）：`TestRunFilesAreRecordedMarkedServedToTheOwnerAndDeletedWithTheConversation`（含 host 扣下第 2 个文件、host 的 `attachment:2` 是发出的第 3 个）、`TestRunFilesAreWrittenOnceAndOnlyForARunThatStarted`，并把 `TestH6SubjectErasureLeavesNothingInAnyTable` 的主体换成带一个文件名里有口令的附件的会话。
+
+**移除行**：删会话时不删 `run_files`（`TestRunFilesAreRecorded…` 红："the deleted conversation's file rows left: 3"）；擦除时不删（`TestH6SubjectErasureLeavesNothingInAnyTable` 红）。
+
+**没有做的**：跟随者丢了（进程在运行中重启）就不会再读那段事件流，标记留空，页面不显示提示（文件条仍在）。

@@ -402,6 +402,26 @@ type Invocation struct {
 	Result      json.RawMessage `json:"result,omitempty"`
 	Error       *Problem        `json:"error,omitempty"`
 	CreatedAt   time.Time       `json:"createdAt"`
+	// Files are what a host.run invocation sent with the run, in the order sent (D41). Not part of the object the API returns: the store
+	// writes them with the invocation, in the same transaction.
+	Files []RunFile `json:"-"`
+}
+
+// RunFile is one file the Workspace sent with a run (D41): Position is its place in the run's attachment list as sent, 1-based.
+type RunFile struct {
+	Position   int
+	FileID     string
+	Name       string
+	MediaType  string
+	Withheld   bool // idp-host held the file back (D43 of idp-host)
+	Unopenable bool // the assistant could not open it
+}
+
+// RunFileView is what the API says of a file of a past run: position, name and type, never an id or content.
+type RunFileView struct {
+	Position  int    `json:"position"`
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
 }
 
 // Conversation is what the workspace itself knows of a member's conversation with an agent (D22): the

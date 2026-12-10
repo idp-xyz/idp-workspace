@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -118,6 +119,9 @@ type h6Host struct {
 	hold        chan struct{}            // when set, event streams wait for it to close
 	streamsDone int
 	nextThread  int
+	// extra, when set, gives the AG-UI events (SSE data lines, each ending in a blank line) a run's stream holds before its answer
+	extra    func(run string, files []string) string
+	attached map[string][]string // the refs of the attachments each run was created with
 }
 
 type h6Del struct{ Thread, Auth string }
@@ -139,6 +143,11 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 			Messages []struct {
 				Content string `json:"content"`
 			} `json:"messages"`
+			Props struct {
+				Attachments []struct {
+					Ref string `json:"ref"`
+				} `json:"idp.host/attachments"`
+			} `json:"forwardedProps"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		h.mu.Lock()
@@ -153,6 +162,12 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.runThread[body.RunID] = thread
+		if h.attached == nil {
+			h.attached = map[string][]string{}
+		}
+		for _, a := range body.Props.Attachments {
+			h.attached[body.RunID] = append(h.attached[body.RunID], a.Ref)
+		}
 		if len(body.Messages) > 0 {
 			h.runMessage[body.RunID] = body.Messages[0].Content
 		}
@@ -187,8 +202,27 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "data: {\"type\":\"RUN_ERROR\",\"code\":\"ERASED\",\"message\":\"the conversation was deleted\"}\n\n")
 			return
 		}
+		h.mu.Lock()
+		extra, files := h.extra, h.attached[run]
+		h.mu.Unlock()
+		if extra != nil {
+			_, _ = io.WriteString(w, extra(run, files))
+		}
 		text, _ := json.Marshal("You said: " + msg)
 		_, _ = fmt.Fprintf(w, "data: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"m1\"}\n\ndata: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"m1\",\"delta\":%s}\n\ndata: {\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"m1\"}\n\ndata: {\"type\":\"RUN_FINISHED\"}\n\n", text)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/threads/") && strings.HasSuffix(path, "/runs"):
+		thread := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/threads/"), "/runs")
+		h.mu.Lock()
+		var runs []string
+		for run, th := range h.runThread {
+			if th == thread {
+				runs = append(runs, fmt.Sprintf(`{"runId":%q,"threadId":%q,"status":"COMPLETED","createdAt":"2026-12-10T08:00:00Z"}`, run, thread))
+			}
+		}
+		h.mu.Unlock()
+		sort.Strings(runs)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"runs":[%s]}`, strings.Join(runs, ","))
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/v1/threads/"):
 		d := h6Del{Thread: strings.TrimPrefix(path, "/v1/threads/"), Auth: r.Header.Get("Authorization")}
 		h.mu.Lock()
@@ -276,9 +310,10 @@ func newH6(t *testing.T) *h6 {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	d := &dispatch.Dispatcher{Host: &dispatch.Downstream{Endpoint: h.host.srv.URL, Auth: dispatch.AuthForward}, WebhookSecret: e.secret, EERTenant: "eer-acme",
 		EER: &dispatch.Downstream{Endpoint: e.eer.srv.URL, Auth: dispatch.AuthStatic, Token: func() (string, error) { return "t", nil }}}
+	d.Tickets = e.tickets
 	h.a = &api.API{Store: e.store, Auth: verifier, Dispatcher: d, Log: log, Metrics: observability.NewMetrics(), Version: "it", DevMode: true,
 		Files: api.FileConfig{MaxBytes: 1 << 20, QuotaBytes: 3 << 20, QuotaFiles: 6, Retention: time.Hour, RunFiles: 2},
-		Runs:  &runs.Follower{Store: e.store, Endpoint: h.host.srv.URL, Log: log, Tickets: e.store, TicketTTL: time.Hour}}
+		Runs:  &runs.Follower{Store: e.store, Endpoint: h.host.srv.URL, Log: log, Tickets: e.store, TicketTTL: time.Hour, Files: e.store, MarkRetry: 20 * time.Millisecond}}
 	srv := httptest.NewServer(h.a.Handler())
 	t.Cleanup(srv.Close)
 	e.api = srv

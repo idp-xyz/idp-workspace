@@ -336,6 +336,12 @@ var purgeDomains = []purgeDomain{
 		if err != nil {
 			return 0, err
 		}
+		// D41: what the subject's runs were sent with (names and types of their files) is theirs and goes with them
+		sent, err := tx.Exec(ctx, `DELETE FROM run_files WHERE subject = $1`, p.subject)
+		if err != nil {
+			return 0, err
+		}
+		n += int(sent.RowsAffected())
 		if err := e.deleteFiles(ctx, tx, p.tenant, p.id, `owner = $1`, p.subject); err != nil {
 			return 0, err
 		}
@@ -345,6 +351,9 @@ var purgeDomains = []purgeDomain{
 			return 0, err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM file_ticket_uses WHERE run = ANY($1)`, runs); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM run_files WHERE run = ANY($1)`, runs); err != nil {
 			return 0, err
 		}
 		return n, e.endRuns(ctx, tx, p.tenant, runs)

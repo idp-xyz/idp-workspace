@@ -182,6 +182,9 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		v.Status, v.Error = workspace.InvocationFailed, &workspace.Problem{Code: f.Code, Message: f.Message}
 	} else {
 		v.Status, v.Result = workspace.InvocationSucceeded, result
+		for i, f := range attached { // D41: what was sent with the run, in the order of idp.host/attachments (dispatch.fileOptions)
+			v.Files = append(v.Files, workspace.RunFile{Position: i + 1, FileID: f.ID, Name: f.Name, MediaType: f.MediaType})
+		}
 		if contract.Target.Kind == workspace.TargetHostRun && a.Runs != nil {
 			a.follow(r, p, m.Workspace.ID, contract.Title, result, wctx)
 		}

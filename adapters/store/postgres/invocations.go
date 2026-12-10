@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -83,6 +84,11 @@ func (s *Store) RecordInvocation(ctx context.Context, tenant string, v workspace
 			v.ID, tenant, v.WorkspaceID, v.Subject, v.App, v.AppVersion, v.Action, itemArg, v.InputDigest, target, v.Status, result, perr, keyArg, requestHash)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 1 {
+			if err := insertRunFiles(ctx, tx, tenant, v); err != nil {
+				return err
+			}
 		}
 		id := v.ID
 		if tag.RowsAffected() == 0 {
@@ -179,4 +185,100 @@ func (s *Store) Gone(ctx context.Context, tenant, subject, field, value string) 
 	var gone bool
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error { return tx.QueryRow(ctx, q, subject, value).Scan(&gone) })
 	return gone, err
+}
+
+// insertRunFiles writes the files a host.run invocation sent with its run (D41), in the invocation's own transaction. A replayed request
+// (no new invocation) writes nothing. An invocation that did not start a run has no files to write.
+func insertRunFiles(ctx context.Context, tx pgx.Tx, tenant string, v workspace.Invocation) error {
+	if len(v.Files) == 0 || v.Status != workspace.InvocationSucceeded || v.Target.Kind != workspace.TargetHostRun {
+		return nil
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(v.Result, &res) != nil || res.ID == "" {
+		return nil
+	}
+	for _, f := range v.Files {
+		if _, err := tx.Exec(ctx, `INSERT INTO run_files (tenant_id, workspace_id, run, position, subject, file_id, name, media_type) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (tenant_id, run, position) DO NOTHING`, tenant, v.WorkspaceID, res.ID, f.Position, v.Subject, f.FileID, f.Name, f.MediaType); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MarkRunFiles records what the follower learned from idp-host's events about the files of a run (D41): withheld holds the ids of the files
+// idp-host held back, hostUnopenable the positions of its attachment:N refs. idp-host numbers its attachments over the files it kept, so a
+// position of the host is the Nth file that was not withheld; the rows keep positions as sent. Both marks are set from scratch, so the
+// call can be repeated. found is false when the run has no rows (yet).
+func (s *Store) MarkRunFiles(ctx context.Context, tenant, run string, withheld []string, hostUnopenable []int) (found bool, err error) {
+	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT position, file_id::text FROM run_files WHERE run = $1 ORDER BY position`, run)
+		if err != nil {
+			return err
+		}
+		type row struct {
+			pos  int
+			file string
+		}
+		var all []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.pos, &r.file); err != nil {
+				rows.Close()
+				return err
+			}
+			all = append(all, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(all) == 0 {
+			return nil
+		}
+		found = true
+		var kept, held, open []int
+		for _, r := range all {
+			if slices.Contains(withheld, r.file) {
+				held = append(held, r.pos)
+			} else {
+				kept = append(kept, r.pos)
+			}
+		}
+		for _, n := range hostUnopenable {
+			if n >= 1 && n <= len(kept) && !slices.Contains(open, kept[n-1]) {
+				open = append(open, kept[n-1])
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE run_files SET withheld = position = ANY($2::int[]), unopenable = position = ANY($3::int[]) WHERE run = $1`, run, held, open)
+		return err
+	})
+	return found, err
+}
+
+// RunFilesOf are the files of the subject's runs, by run, in the order sent (D41). Only the subject's own rows are read.
+func (s *Store) RunFilesOf(ctx context.Context, tenant, subject string, runs []string) (map[string][]workspace.RunFile, error) {
+	out := map[string][]workspace.RunFile{}
+	if len(runs) == 0 {
+		return out, nil
+	}
+	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT run, position, name, media_type, withheld, unopenable FROM run_files WHERE subject = $1 AND run = ANY($2) ORDER BY run, position`, subject, runs)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var run string
+			var f workspace.RunFile
+			if err := rows.Scan(&run, &f.Position, &f.Name, &f.MediaType, &f.Withheld, &f.Unopenable); err != nil {
+				return err
+			}
+			out[run] = append(out[run], f)
+		}
+		return rows.Err()
+	})
+	return out, err
 }

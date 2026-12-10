@@ -679,3 +679,70 @@ func TestReadIgnoresAnActivitySnapshot(t *testing.T) {
 		t.Fatalf("%+v %v", out, err)
 	}
 }
+
+// markedRuns is a fake of the part of the store that keeps what the follower learned of a run's files.
+type markedRuns struct {
+	mu        sync.Mutex
+	missing   int // the first n calls find no rows (the invocation is not recorded yet)
+	calls     int
+	withheld  []string
+	unopenabl []int
+}
+
+func (m *markedRuns) MarkRunFiles(_ context.Context, tenant, run string, withheld []string, unopenable []int) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	if m.calls <= m.missing {
+		return false, nil
+	}
+	m.withheld, m.unopenabl = withheld, unopenable
+	return true, nil
+}
+
+func TestTheFollowerReadsWhichFilesWereWithheldAndWhichPositionsAreUnopenable(t *testing.T) {
+	id1, id2 := "0c9d4e7a-51b2-4f6e-8a3d-2e6b9c1f7d05", "e17b3c58-2a40-4d9f-b6c1-7a05d8f2c394"
+	srv := host(t, `{"type":"RUN_STARTED"}`,
+		`{"type":"CUSTOM","name":"idp.host/attachment.withheld","value":{"ref":"`+id1+`","name":"机密.docx","sensitivity":"restricted","ceiling":"internal"}}`,
+		`{"type":"CUSTOM","name":"idp.host/attachment.withheld","value":{"ref":"not-an-id","name":"x"}}`,
+		`{"type":"CUSTOM","name":"idp.host/attachment.withheld","value":{"ref":"`+id2+`"}}`,
+		`{"type":"CUSTOM","name":"idp.host/attachments.unopenable","value":{"refs":["attachment:3","attachment:1","<b>x</b>","attachment:0","attachment:1","attachment:100",7],"names":["evil.pdf"],"count":9}}`,
+		`{"type":"RUN_FINISHED"}`)
+	out, err := (&Follower{Endpoint: srv.URL}).read(context.Background(), Run{RunID: "run_1", Token: "tok"}, 0, "", nil)
+	if err != nil || !reflect.DeepEqual(out.withheld, []string{id1, id2}) || !reflect.DeepEqual(out.unopenable, []int{1, 3}) {
+		t.Fatalf("%+v %v", out, err)
+	}
+	// more than ten, and the ones outside 1..99, are dropped
+	var refs []string
+	for i := 1; i <= 15; i++ {
+		refs = append(refs, fmt.Sprintf(`"attachment:%d"`, i))
+	}
+	many := host(t, `{"type":"CUSTOM","name":"idp.host/attachments.unopenable","value":{"refs":[`+strings.Join(refs, ",")+`]}}`, `{"type":"RUN_FINISHED"}`)
+	out, err = (&Follower{Endpoint: many.URL}).read(context.Background(), Run{RunID: "run_1", Token: "tok"}, 0, "", nil)
+	if err != nil || len(out.unopenable) != 10 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	// without the events there is nothing
+	none := host(t, `{"type":"RUN_STARTED"}`, `{"type":"RUN_FINISHED"}`)
+	out, _ = (&Follower{Endpoint: none.URL}).read(context.Background(), Run{RunID: "run_1", Token: "tok"}, 0, "", nil)
+	if out.withheld != nil || out.unopenable != nil {
+		t.Fatalf("%+v", out)
+	}
+}
+
+func TestTheFollowerRecordsThemOnTheRunAndWaitsForTheRunsRowsToExist(t *testing.T) {
+	id1 := "0c9d4e7a-51b2-4f6e-8a3d-2e6b9c1f7d05"
+	events := []string{`{"type":"RUN_STARTED"}`, `{"type":"CUSTOM","name":"idp.host/attachment.withheld","value":{"ref":"` + id1 + `"}}`,
+		`{"type":"CUSTOM","name":"idp.host/attachments.unopenable","value":{"refs":["attachment:2"]}}`, `{"type":"RUN_FINISHED"}`}
+	m := &markedRuns{missing: 2}
+	(&Follower{Store: &items{}, Endpoint: host(t, events...).URL, Files: m, MarkRetry: time.Millisecond}).Follow(Run{Tenant: "t1", Workspace: "w1", Subject: "bob", Token: "tok", RunID: "run_1", Title: "Office"})
+	if m.calls != 3 || !reflect.DeepEqual(m.withheld, []string{id1}) || !reflect.DeepEqual(m.unopenabl, []int{2}) {
+		t.Fatalf("%d calls, %v %v", m.calls, m.withheld, m.unopenabl)
+	}
+	// a run that had neither event writes nothing
+	m = &markedRuns{}
+	(&Follower{Store: &items{}, Endpoint: host(t, `{"type":"RUN_STARTED"}`, `{"type":"RUN_FINISHED"}`).URL, Files: m, MarkRetry: time.Millisecond}).Follow(Run{Tenant: "t1", Workspace: "w1", Token: "tok", RunID: "run_1", Title: "Office"})
+	if m.calls != 0 {
+		t.Fatalf("%d calls", m.calls)
+	}
+}

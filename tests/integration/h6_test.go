@@ -548,7 +548,10 @@ func TestH6SubjectErasureLeavesNothingInAnyTable(t *testing.T) {
 	ctx := context.Background()
 	zed := h6Subject
 	// the subject's conversation, with the phrase in the question and so in the answer the run item carries
-	zt, _ := h.ask(zed, "", "my question: "+h6Secret)
+	// the question comes with a file whose name holds the phrase: what the workspace remembers of what it sent with the run (D41)
+	h.installOffice()
+	fz, _ := h.upload(zed, "zed-"+h6Secret+".txt")
+	zt, zrun := h.askWith(zed, "", "my question: "+h6Secret, fz)
 	h.ask("carol", "", "carol keeps this question")
 	eventually(t, "the run items", func() bool { return len(h.inboxFor(zed)) == 1 && len(h.inboxFor("carol")) == 1 })
 	// a webhook action whose answer comes back with the phrase, and one invocation that failed with a message that names it
@@ -573,6 +576,9 @@ func TestH6SubjectErasureLeavesNothingInAnyTable(t *testing.T) {
 	if n := h.count(`SELECT count(*) FROM audit_events WHERE action IN ('member.put', 'member.remove') AND detail->>'subject' = $1`, zed); n != 2 {
 		t.Fatalf("the audit before: %d", n)
 	}
+	if n := h.count(`SELECT count(*) FROM run_files WHERE run = $1 AND strpos(name, $2) > 0`, zrun, h6Secret); n != 1 {
+		t.Fatalf("the run's file row before the erasure: %d", n)
+	}
 	// the control: the scan does see them before
 	if hits := h.scan(zed, h6Secret); len(hits) < 8 {
 		t.Fatalf("the scan sees too little before the erasure: %v", hits)
@@ -585,6 +591,9 @@ func TestH6SubjectErasureLeavesNothingInAnyTable(t *testing.T) {
 
 	if hits := h.scan(zed, h6Secret); len(hits) != 0 {
 		t.Fatalf("what is left of the subject and the phrase: %v", hits)
+	}
+	if n := h.count(`SELECT count(*) FROM run_files WHERE run = $1`, zrun); n != 0 {
+		t.Fatalf("the erased subject's run still has file rows: %d", n)
 	}
 	// the record of the processing is kept and names neither
 	if n := h.count(`SELECT count(*) FROM erasures x WHERE strpos(x::text, $1) > 0 OR strpos(x::text, $2) > 0`, zed, h6Secret); n != 0 {

@@ -174,7 +174,58 @@ func (a *API) threadRuns(r *http.Request, p authorization.Principal) (int, any, 
 	if err != nil {
 		return 0, nil, err
 	}
-	return relayJSON(r.Context(), ds, p, http.MethodGet, "/v1/threads/"+url.PathEscape(thread)+"/runs", nil)
+	status, out, err := relayJSON(r.Context(), ds, p, http.MethodGet, "/v1/threads/"+url.PathEscape(thread)+"/runs", nil)
+	if err != nil {
+		return status, out, err
+	}
+	return status, a.withRunFiles(r, p, out), nil
+}
+
+// withRunFiles adds to each run idp-host lists what this Workspace sent with it (D41): attachments [{position, name, mediaType}], in the order
+// sent, and unopenable [position], the ones the assistant could not open. Only runs that were sent files get the two fields; the rest of the
+// answer passes through as it is. The rows are read for the caller's own subject, so a run that is not theirs gets nothing. A failure to read
+// them leaves the answer without the fields (the conversation still opens); the log names the run count, never a file name.
+func (a *API) withRunFiles(r *http.Request, p authorization.Principal, answer json.RawMessage) json.RawMessage {
+	var doc map[string]json.RawMessage
+	var runs []map[string]json.RawMessage
+	if json.Unmarshal(answer, &doc) != nil || json.Unmarshal(doc["runs"], &runs) != nil || len(runs) == 0 {
+		return answer
+	}
+	ids := make([]string, 0, len(runs))
+	for _, run := range runs {
+		var id string
+		if json.Unmarshal(run["runId"], &id) == nil && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	files, err := a.Store.RunFilesOf(r.Context(), p.Tenant, p.Subject, ids)
+	if err != nil {
+		a.Log.Warn("the runs' files were not read", "runs", len(ids), "error", err)
+		return answer
+	}
+	for _, run := range runs {
+		var id string
+		_ = json.Unmarshal(run["runId"], &id)
+		list := files[id]
+		if len(list) == 0 {
+			continue
+		}
+		atts, open := make([]workspace.RunFileView, 0, len(list)), []int{}
+		for _, f := range list {
+			atts = append(atts, workspace.RunFileView{Position: f.Position, Name: f.Name, MediaType: f.MediaType})
+			if f.Unopenable {
+				open = append(open, f.Position)
+			}
+		}
+		run["attachments"], _ = json.Marshal(atts)
+		run["unopenable"], _ = json.Marshal(open)
+	}
+	doc["runs"], _ = json.Marshal(runs)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return answer
+	}
+	return out
 }
 
 // runEvents relays the run's event log: as Server-Sent Events while the client accepts them (live, from
