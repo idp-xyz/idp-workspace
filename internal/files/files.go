@@ -279,10 +279,13 @@ func Check(name string, data []byte) error {
 }
 
 // displayControl is a character that changes how a name is displayed, or is not displayed at all: every format character (Unicode category
-// Cf), which covers the bidirectional controls (a name such as invoice<RLO>fdp.exe displays as invoiceexe.pdf), the zero-width and mark
+// Cf) and the other default-ignorable ones (variation selectors, the combining grapheme joiner, the Hangul fillers, the Khmer inherent vowels: D253 of
+// idp-host), which covers the bidirectional controls (a name such as invoice<RLO>fdp.exe displays as invoiceexe.pdf), the zero-width and mark
 // characters, the word joiner, the invisible operators, the interlinear marks, the soft hyphen, the Mongolian vowel separator, the language
 // tags and the byte order mark.
-func displayControl(r rune) bool { return unicode.Is(unicode.Cf, r) }
+func displayControl(r rune) bool {
+	return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || unicode.Is(unicode.Variation_Selector, r)
+}
 
 // SafeName keeps a file's name to one path element of printable characters (at most 200 bytes); "" when nothing is left.
 func SafeName(name string) string {

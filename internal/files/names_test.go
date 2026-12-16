@@ -4,6 +4,7 @@ import (
 	"path"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // The characters that make a name display as something else (bidi controls, zero-width and other format characters) are not kept, and a forced
@@ -61,5 +62,23 @@ func TestWithExtensionReplacesTheOldOne(t *testing.T) {
 	}
 	if got := WithExtension(strings.Repeat("a", 300)+".exe", ".pdf"); len(got) > 200 || !strings.HasSuffix(got, ".pdf") {
 		t.Errorf("%d %q", len(got), got[len(got)-10:])
+	}
+}
+
+// D253 (idp-host): the characters that are not shown are the Unicode properties (Cf, Other_Default_Ignorable_Code_Point, Variation_Selector), not Cf alone,
+// as in idp-host's check and idp-sandbox's cleaning: a name is delivered as the sandbox checked it.
+func TestSafeNameDropsEveryCharacterThatIsNotShown(t *testing.T) {
+	n := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !(unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) || unicode.Is(unicode.Variation_Selector, r)) {
+			continue
+		}
+		n++
+		if got := SafeName("a" + string(r) + "b"); got != "ab" {
+			t.Fatalf("U+%04X is kept: %q", r, got)
+		}
+	}
+	if n < 400 {
+		t.Errorf("only %d characters were looked at", n)
 	}
 }
