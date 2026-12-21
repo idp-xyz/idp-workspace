@@ -1066,3 +1066,13 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **移除行**：删会话时不删 `run_files`（`TestRunFilesAreRecorded…` 红）；擦除时不删（`TestH6SubjectErasureLeavesNothingInAnyTable` 红）；标记时把空列表当 NULL（`TestMarkRunFilesStoresEveryCombination…`、`TestTheFollowerMarksAnUnopenableOnlyRun` 红，主测试也红）；`RunFilesOf` 去掉 `subject` 条件或 `workspace_id` 条件（主测试里按 carol 和另一个工作空间的查询红）；去掉对正在删除的会话的检查（`TestRunFilesAreNotWrittenForADeletedConversation…` 红）；标记等到一段事件流读完才写（`TestAWithheldFileIsMarkedAsSoonAsItsEventIsRead` 红，卡住）。
 
 **没有做的**：跟随者丢了（进程在运行中重启）就不会再读那段事件流，标记留空，页面不显示提示（文件条仍在）。
+
+## 36. D42：文件名规则与不显示字符的共用测试向量（第 4 批，2026-12-21 决策人委托维护方决定；设计在平台仓库 `docs/adr/name-vectors-design.md`）
+
+**D42 Workspace 对着沙箱的向量测试 `SafeName`。** `internal/files/testdata/names.json` 是 idp-sandbox `internal/files/testdata/names.json` 的逐字节复制（idp-sandbox D69）；`internal/files/names_vectors_test.go`：`TestTheNotShownSetIsTheSharedOne`（用 `displayControl` 穷举）、`TestSafeNameFollowsTheSharedVectors`。Workspace 没有 ExportName，不测它。
+
+**方法。** 三个仓库各自对 0 到 0x10FFFF 的全部码位（不含代理区 D800–DFFF，Go 字符串放不进去）穷举自己的"不显示"判定，与沙箱生成的 `names.json` 里的 25 个闭区间比；`safeName` 70 条、`exportName` 45 条向量逐条比。向量文件由沙箱 `go test ./internal/files -run TestNameVectors -update` 生成，平时该测试断言沙箱的实现等于文件；HOST 与 Workspace 各存一份逐字节相同的复制，平台的 `GOLDEN_PAIRS`（`tools/platform.py check`）逐字节比较。
+
+**实际结果：没有不一致。** 三个实现的"不显示"判定本来就是同一个表达式（Unicode 的 Cf、Other_Default_Ignorable_Code_Point、Variation_Selector 三个属性之并），穷举结果相同；截断、修剪、`document`、`.` 与 `..` 的结果也相同。取并集的规则（设计 2.4）因此没有改任何一个码位，也没有改任何一条名字规则；改动前后的码位集合相同，没有普通名字因此被拒绝或改变（带 VS16 的 emoji、ZWJ 连接的 emoji 序列在 D253 起就已被去掉选择符与连接符，向量里用 `heart`、`family` 两条固定下来）。
+
+**移除行（已跑）：** SafeName 保留 `|` → `TestSafeNameFollowsTheSharedVectors` 红（`a:b*c?d"e<f>g|h.txt` 一条）；恢复后绿。
