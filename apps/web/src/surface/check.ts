@@ -60,10 +60,12 @@ function moneyOf(content: Obj): Money | null | undefined {
 const isRow = (r: unknown): boolean =>
   exact(r, 'id', 'route', 'revenueCents', 'costCents') && typeof r.id === 'string' && typeof r.route === 'string' && Number.isSafeInteger(r.revenueCents) && Number.isSafeInteger(r.costCents);
 
+/** the range of a target, as the catalog has it */
+export const TARGET_MAX = 50;
 const TYPES: Record<string, (v: unknown) => boolean> = {
   moneyBinding: (v) => Number.isSafeInteger(v),
   percentBinding: (v) => typeof v === 'number' && Number.isFinite(v),
-  targetBinding: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 50,
+  targetBinding: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= TARGET_MAX,
   rowsBinding: (v) => Array.isArray(v) && v.length <= MAX_ROWS && v.every(isRow),
 };
 const paths = catalog.paths as Record<string, string>;
@@ -106,3 +108,22 @@ export function checkSnapshot(event: unknown): Result {
     return null; // the validator's refusal, or a value that cannot be written as JSON
   }
 }
+
+export interface Range { min: number; max: number }
+/** What idp-host says of a surface, idp.host/surface.bound (D55): null when it cannot be refreshed, else what the member may set, by its path. An input is
+ * taken when it is an integer of a path that holds a target, within the catalog's range (a value outside would fail the check of its own answer); one this
+ * page has no control for is left out, and its component stays read-only. */
+export function boundOf(value: unknown): Map<string, Range> | null {
+  if (!isObject(value) || value.refresh !== true || !Array.isArray(value.inputs)) return null;
+  const out = new Map<string, Range>();
+  for (const i of value.inputs) {
+    if (!isObject(i) || i.kind !== 'int' || typeof i.path !== 'string' || !own(paths, i.path) || paths[i.path] !== 'targetBinding' || !Number.isSafeInteger(i.min) || !Number.isSafeInteger(i.max)) continue;
+    const min = Math.max(i.min as number, 0), max = Math.min(i.max as number, TARGET_MAX);
+    if (min <= max) out.set(i.path, { min, max });
+  }
+  return out;
+}
+
+/** Whether the shown data was fetched with a value the member set: some parameter has the origin "member". idp-host does not say which path a parameter
+ * belongs to, and this does not guess: every control of the surface then offers the way back. */
+export const setByMember = (value: unknown): boolean => isObject(value) && Array.isArray(value.sources) && value.sources.some((s) => isObject(s) && isObject(s.params) && Object.values(s.params).includes('member'));

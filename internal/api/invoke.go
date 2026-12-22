@@ -72,23 +72,9 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		return a.answer(prior, true)
 	}
 
-	inst, err := a.Store.GetInstallation(r.Context(), p.Tenant, m.Workspace.ID, in.App)
-	if err != nil {
-		return 0, nil, transport.Fail(http.StatusNotFound, "APP_NOT_INSTALLED", in.App+" is not installed in this workspace")
-	}
-	if inst.ReleaseStatus != "published" {
-		return 0, nil, transport.Fail(http.StatusConflict, "APP_REVOKED", in.App+" "+inst.Version+" is revoked")
-	}
-	rel, err := a.Store.GetRelease(r.Context(), p.Tenant, inst.App, inst.Version)
+	inst, contract, err := a.actionOpen(r, p, m, in.App, in.Action)
 	if err != nil {
 		return 0, nil, err
-	}
-	contract, ok := rel.Manifest.Action(in.Action)
-	if !ok {
-		return 0, nil, transport.Fail(http.StatusNotFound, "ACTION_NOT_FOUND", in.App+" "+inst.Version+" has no action "+in.Action)
-	}
-	if len(contract.Roles) > 0 && !overlaps(contract.Roles, m.Roles) {
-		return 0, nil, transport.Fail(http.StatusForbidden, "FORBIDDEN", "action "+in.Action+" needs one of the workspace roles "+strings.Join(contract.Roles, ", "))
 	}
 	input := in.Input
 	if len(bytes.TrimSpace(input)) == 0 || string(bytes.TrimSpace(input)) == "null" {
@@ -150,10 +136,8 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 			return 0, nil, transport.Fail(http.StatusGone, "GONE", "this conversation was deleted")
 		}
 	}
-	if erased, err := a.Store.SubjectErased(r.Context(), p.Tenant, p.Subject); err != nil {
+	if err := a.notErased(r, p); err != nil {
 		return 0, nil, err
-	} else if erased {
-		return 0, nil, transport.Fail(http.StatusConflict, "SUBJECT_ERASED", "an erasure of this subject was approved")
 	}
 	if in.ThreadID != "" { // this call's thread, without touching the stored work context
 		c := workspace.WorkContext{WorkspaceID: m.Workspace.ID, Subject: p.Subject}
@@ -197,6 +181,39 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		return 0, nil, err
 	}
 	return a.answer(out, replayed)
+}
+
+// actionOpen is what lets the member use an app's action now: the app is installed here, its installed release is still published, and it has the
+// action, whose roles the member holds. invoke asks it before it starts anything, and a surface's refresh before it pulls data (D53).
+func (a *API) actionOpen(r *http.Request, p authorization.Principal, m *postgres.Membership, app, action string) (*workspace.Installation, *workspace.ActionContract, error) {
+	inst, err := a.Store.GetInstallation(r.Context(), p.Tenant, m.Workspace.ID, app)
+	if err != nil {
+		return nil, nil, transport.Fail(http.StatusNotFound, "APP_NOT_INSTALLED", app+" is not installed in this workspace")
+	}
+	if inst.ReleaseStatus != "published" {
+		return nil, nil, transport.Fail(http.StatusConflict, "APP_REVOKED", app+" "+inst.Version+" is revoked")
+	}
+	rel, err := a.Store.GetRelease(r.Context(), p.Tenant, inst.App, inst.Version)
+	if err != nil {
+		return nil, nil, err
+	}
+	contract, ok := rel.Manifest.Action(action)
+	if !ok {
+		return nil, nil, transport.Fail(http.StatusNotFound, "ACTION_NOT_FOUND", app+" "+inst.Version+" has no action "+action)
+	}
+	if len(contract.Roles) > 0 && !overlaps(contract.Roles, m.Roles) {
+		return nil, nil, transport.Fail(http.StatusForbidden, "FORBIDDEN", "action "+action+" needs one of the workspace roles "+strings.Join(contract.Roles, ", "))
+	}
+	return inst, contract, nil
+}
+
+// notErased refuses a member whose erasure was approved: they start nothing and pull nothing more.
+func (a *API) notErased(r *http.Request, p authorization.Principal) error {
+	erased, err := a.Store.SubjectErased(r.Context(), p.Tenant, p.Subject)
+	if err == nil && erased {
+		return transport.Fail(http.StatusConflict, "SUBJECT_ERASED", "an erasure of this subject was approved")
+	}
+	return err
 }
 
 // answer is the response for an invocation: 201 when it succeeded, the mapped error status with the

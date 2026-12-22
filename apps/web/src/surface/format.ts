@@ -21,3 +21,10 @@ export function formatPercent(value: number): string {
   const s = value.toFixed(1);
   return `${s === '-0.0' ? '0.0' : s}%`;
 }
+
+const WHEN = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' } as const;
+/** a time as it is shown and as a machine reads it; null when it is none */
+export function timeOf(value: unknown): { iso: string; words: string } | null {
+  const t = typeof value === 'string' ? new Date(value) : null;
+  return t && !Number.isNaN(t.getTime()) ? { iso: t.toISOString(), words: t.toLocaleString('zh-CN', WHEN) } : null;
+}

@@ -553,6 +553,8 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /v1/workspaces/{ws}/runs/{run}/tool-calls", a.role(a.runToolCalls, member))
 	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/tool-calls/{call}/decide", a.role(a.runDecide, member))
 	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/cancel", a.role(a.runCancel, member))
+	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/surface/refresh", a.role(a.surfaceRefresh, member))
+	mux.Handle("GET /v1/workspaces/{ws}/runs/{run}/surface", a.role(a.surfaceGet, member))
 	mux.Handle("GET /v1/workspaces/{ws}/threads/{thread}/messages", a.role(a.threadMessages, member))
 	mux.Handle("GET /v1/workspaces/{ws}/threads/{thread}/runs", a.role(a.threadRuns, member))
 

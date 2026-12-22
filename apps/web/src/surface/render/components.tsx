@@ -3,12 +3,13 @@
 // is Workspace's fixed words, followed by the component's label only when the label can be shown. The column names are Workspace's.
 // How they look is in surface.css and needs no property (D50): a class is a literal written here, chosen by the code or by a checked number, and
 // geometry is numbers in SVG attributes.
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { formatMoney, formatPercent } from '../format.ts';
 import type { Money } from '../format.ts';
 import { hasNotShown, shownText } from '../notShown.ts';
-import type { Row } from '../check.ts';
+import { TARGET_MAX } from '../check.ts';
+import type { Range, Row } from '../check.ts';
 
 /** the most rows of a table and bars of a chart */
 export const SHOWN_ROWS = 50;
@@ -87,13 +88,11 @@ export const MarginMetric = ({ label, value }: { label: string; value: number })
   return <Metric_ what="比率" label={label} negative={value < 0 && s !== '0.0%'}>{s}</Metric_>;
 };
 
-/** the range of a target, as the catalog has it */
-const TARGET_MAX = 50;
 const percent = (part: number): string => `${Number((part * 100).toFixed(2))}%`;
 /** a mark every ten: a ruler to read from, not a slider to drag */
 const TICKS = [0, 1, 2, 3, 4, 5].map((k) => percent(k / 5));
-/** an input of the catalog is shown as what it holds: nothing here can change it yet */
-const Target = ({ label, value }: { label: string; value: number }) => {
+/** an input of the catalog that nothing here can change is shown as what it holds */
+const ReadOnlyTarget = ({ label, value }: { label: string; value: number }) => {
   const at = percent(Math.min(Math.max(value / TARGET_MAX, 0), 1));
   return (
     <Metric_ what="目标" label={label} below={(
@@ -107,13 +106,87 @@ const Target = ({ label, value }: { label: string; value: number }) => {
     )}><span className="sf-cur">目标：</span>{`${value}%`}</Metric_>
   );
 };
-export const MarginSlider = Target;
-export const DynamicForm = Target;
+
+/** a parameter the member may set (D55): its range, the value not applied, and what is known of the last try. Every number here is a checked one. */
+export interface TargetInput extends Range { pending?: number; busy: boolean; mine: boolean; refused: boolean; onSet(value: number | undefined): void; onApply(): void; back?: { mine: boolean; onBack(): void } }
+export interface TargetProps { label: string; value: number; input?: TargetInput }
+
+/** A button that asks for data. Out of use it is aria-disabled, not disabled: a disabled button would drop the keyboard's place while its own request runs. */
+export const Ask = ({ className, name, off, mine, onClick, children }: { className: string; name?: string; off: boolean; mine: boolean; onClick(): void; children: ReactNode }) => (
+  <button type="button" className={className} aria-label={name} aria-disabled={off} aria-busy={mine} onClick={() => { if (!off) onClick(); }}>
+    {mine && <svg className="sf-icon sf-spin" width={14} height={14} viewBox="0 0 14 14" aria-hidden="true"><path d="M12 7a5 5 0 1 1-5-5" /></svg>}{children}
+  </button>
+);
+
+/** what stands under a control: 应用, 还原 once a value of the member's is in the data, and beside them what there is to say */
+function Apply({ label, value, input, id, wrong }: { label: string; value: number; input: TargetInput; id: string; wrong?: string }) {
+  const { pending, refused, back } = input;
+  return (
+    <div className="sf-apply">
+      <Ask className="sf-do" name={named('应用', label)} off={input.busy || pending === undefined} mine={input.mine} onClick={input.onApply}>应用</Ask>
+      {back && <Ask className="sf-do sf-revert" name={named('还原', label)} off={input.busy} mine={back.mine} onClick={back.onBack}>还原</Ask>}
+      {refused ? <span id={id} className="sf-refused" role="alert">这个值不能用</span> : <span id={id} className={wrong ? 'sf-refused' : 'sf-hint'}>{wrong ?? (pending === undefined ? '' : `当前数据按 ${value}%`)}</span>}
+    </div>
+  );
+}
+
+export function MarginSlider({ label, value, input }: TargetProps) {
+  const note = useId();
+  if (!input) return <ReadOnlyTarget label={label} value={value} />;
+  const { min, max } = input, now = input.pending ?? value;
+  const x = (v: number): string => percent(Math.min(Math.max((v - min) / (max - min || 1), 0), 1));
+  const tens = Array.from({ length: Math.floor(max / 10) - Math.ceil(min / 10) + 1 }, (_, k) => (Math.ceil(min / 10) + k) * 10);
+  // the native range input lies, unpainted, over its picture: it takes the pointer and the keyboard, and the picture is the same in every browser
+  return (
+    <Metric_ what="目标" label={label} below={(
+      <>
+        <div className="sf-slider">
+          <svg className="sf-track" height={24} aria-hidden="true">
+            {tens.map((v) => <line key={v} className="sf-scale-line" x1={x(v)} x2={x(v)} y1={18} y2={22} />)}
+            <line className="sf-track-line" x1="0%" x2="100%" y1={12} y2={12} /><line className="sf-track-on" x1="0%" x2={x(now)} y1={12} y2={12} /><circle className="sf-scale-dot" cx={x(now)} cy={12} r={8} />
+          </svg>
+          <input type="range" className="sf-range" aria-label={named('调整目标', label)} min={min} max={max} step={1} value={now} aria-valuetext={`${now}%`} aria-invalid={input.refused || undefined} aria-describedby={note}
+            onChange={(e) => input.onSet(Number(e.target.value))} />
+        </div>
+        <div className="sf-ends" aria-hidden="true"><span>{`${min}%`}</span><span>{`${max}%`}</span></div>
+        <Apply label={label} value={value} input={input} id={note} />
+      </>
+    )}><span className="sf-cur">目标：</span>{`${now}%`}</Metric_>
+  );
+}
+
+export function DynamicForm({ label, value, input }: TargetProps) {
+  const note = useId();
+  const [draft, setDraft] = useState<string | null>(null); // what is typed while it is not a value: the value before it is withdrawn
+  if (!input) return <ReadOnlyTarget label={label} value={value} />;
+  const { min, max, pending } = input;
+  if (draft !== null && pending !== undefined) setDraft(null); // set since, by another control
+  const type = (typed: string) => {
+    const n = /^\d{1,3}$/.test(typed) ? Number(typed) : NaN, good = n >= min && n <= max;
+    setDraft(good ? null : typed);
+    input.onSet(good ? n : undefined);
+  };
+  const wrong = draft === null ? undefined : `请填 ${min} 到 ${max} 的整数`;
+  return (
+    <Metric_ what="目标" label={label} below={(
+      <>
+        <div className="sf-field">
+          <input type="number" className="sf-number" aria-label={named('填写目标', label)} min={min} max={max} step={1} value={draft ?? `${pending ?? value}`} aria-invalid={input.refused || wrong !== undefined || undefined} aria-describedby={note}
+            onChange={(e) => type(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && pending !== undefined && !input.busy) input.onApply(); }} />
+          <span aria-hidden="true">%</span><span className="sf-hint" aria-hidden="true">{`${min}–${max}`}</span>
+        </div>
+        <Apply label={label} value={value} input={input} id={note} wrong={wrong} />
+      </>
+    )}><span className="sf-cur">目标：</span>{`${pending ?? value}%`}</Metric_>
+  );
+}
 
 const Action = ({ children }: { children: ReactNode }) => (
   <div className="sf-action"><button type="button" className="sf-button" disabled>{children}</button><small className="sf-hint">操作将在后续版本提供</small></div>
 );
-export const PreviewButton = ({ label }: { label: string }) => <Action>{text(label)}</Action>;
+/** applies what the member set; with nothing set it is a refresh */
+export const PreviewButton = ({ label, run }: { label: string; run?: { busy: boolean; mine: boolean; onRun(): void } }) => (run
+  ? <div className="sf-action"><Ask className="sf-do" off={run.busy} mine={run.mine} onClick={run.onRun}>{text(label)}</Ask></div> : <Action>{text(label)}</Action>);
 
 /** both ways while the column is not sorted, else the way it is */
 const SortMark = ({ state }: { state: 'none' | 'ascending' | 'descending' }) => (

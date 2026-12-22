@@ -29,7 +29,7 @@ var update = flag.Bool("update", false, "regenerate api/contracts/examples.json 
 
 const (
 	contractDir = "../../api/contracts"
-	contractID  = "urn:idp:telos:workspace:1.7.0"
+	contractID  = "urn:idp:telos:workspace:1.8.0"
 )
 
 type noLoader struct{}
@@ -83,7 +83,7 @@ func (k *contract) schema(def string) *jsonschema.Schema {
 	return s
 }
 
-var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true, "ConversationDeletion": true, "Erasure": true}
+var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true, "ConversationDeletion": true, "Erasure": true, "SurfaceRefresh": true}
 
 func (k *contract) validate(def string, raw []byte) error {
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -243,7 +243,11 @@ func buildExamples(t *testing.T) []byte {
 	}
 	add("Erasure", workspace.Erasure{ID: "8a1b2c3d-0000-4000-8000-000000000007", Status: "awaiting_approval", Domains: pending, RequestedBy: "svc-eraser-1", ReasonSHA256: strings.Repeat("7e", 32), CreatedAt: at, UpdatedAt: at})
 	add("Erasure", workspace.Erasure{ID: "8a1b2c3d-0000-4000-8000-000000000008", Status: "verified", Domains: verified, RequestedBy: "svc-eraser-1", ApprovedBy: "svc-eraser-2", ReasonSHA256: strings.Repeat("7e", 32), Attempts: 1, CreatedAt: at, UpdatedAt: finished})
-	f := examplesFile{Description: "idp.telos.workspace 1.7.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
+	target := int64(41)
+	add("SurfaceRefresh", workspace.SurfaceRefresh{Set: map[string]*int64{}})
+	add("SurfaceRefresh", workspace.SurfaceRefresh{Set: map[string]*int64{"/targetPct": &target}})
+	add("SurfaceRefresh", workspace.SurfaceRefresh{Set: map[string]*int64{"/targetPct": nil}})
+	f := examplesFile{Description: "idp.telos.workspace 1.8.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +309,7 @@ func TestContractFieldsMatchGo(t *testing.T) {
 		"Installation": workspace.Installation{}, "Ref": workspace.Ref{}, "Assignees": workspace.Assignees{}, "ItemAction": workspace.ItemAction{},
 		"Resolution": workspace.Resolution{}, "Entity": workspace.Entity{}, "InboxItem": workspace.InboxItem{}, "WorkContext": workspace.WorkContext{},
 		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "KnowledgeSource": workspace.KnowledgeSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
-		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}, "ConversationDeletion": workspace.ConversationDeletion{}, "Erasure": workspace.Erasure{}, "ErasureDomain": workspace.ErasureDomain{}}
+		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}, "ConversationDeletion": workspace.ConversationDeletion{}, "Erasure": workspace.Erasure{}, "ErasureDomain": workspace.ErasureDomain{}, "SurfaceRefresh": workspace.SurfaceRefresh{}}
 	for def, zero := range closed {
 		d, ok := defs[def].(map[string]any)
 		if !ok {

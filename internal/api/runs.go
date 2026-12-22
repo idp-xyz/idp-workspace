@@ -40,25 +40,26 @@ func (a *API) hostTarget() (*dispatch.Downstream, error) {
 }
 
 // owned checks that the member started the run (field "id") or the conversation (field "threadId") from
-// this workspace; anything else is not found, as it is not the workspace's to show.
-func (a *API) owned(r *http.Request, p authorization.Principal, m *postgres.Membership, field, value string) error {
+// this workspace, and returns the invocation that started it; anything else is not found, as it is not the workspace's to show.
+func (a *API) owned(r *http.Request, p authorization.Principal, m *postgres.Membership, field, value string) (*workspace.Invocation, error) {
 	if !hostID.MatchString(value) {
-		return transport.Fail(http.StatusNotFound, "NOT_FOUND", "no such "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" in this workspace")
+		return nil, transport.Fail(http.StatusNotFound, "NOT_FOUND", "no such "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" in this workspace")
 	}
 	// H6: what the member deleted answers 410, not 404, so that a tab holding the old id can say so
 	if gone, err := a.Store.Gone(r.Context(), p.Tenant, p.Subject, field, value); err != nil {
-		return err
+		return nil, err
 	} else if gone {
-		return transport.Fail(http.StatusGone, "GONE", "this "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" was deleted")
+		return nil, transport.Fail(http.StatusGone, "GONE", "this "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" was deleted")
 	}
-	if _, err := a.Store.InvocationByResult(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, field, value); err != nil {
+	v, err := a.Store.InvocationByResult(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, field, value)
+	if err != nil {
 		var se *postgres.Error
 		if errors.As(err, &se) && se.Code == "NOT_FOUND" {
-			return transport.Fail(http.StatusNotFound, "NOT_FOUND", "no such "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" in this workspace")
+			return nil, transport.Fail(http.StatusNotFound, "NOT_FOUND", "no such "+map[string]string{"id": "run", "threadId": "conversation"}[field]+" in this workspace")
 		}
-		return err
+		return nil, err
 	}
-	return nil
+	return v, nil
 }
 
 // relayed prepares one relayed request: the membership, the ownership of what the path names, the
@@ -68,7 +69,7 @@ func (a *API) relayed(r *http.Request, p authorization.Principal, field, value s
 	if err != nil {
 		return nil, err
 	}
-	if err := a.owned(r, p, m, field, value); err != nil {
+	if _, err := a.owned(r, p, m, field, value); err != nil {
 		return nil, err
 	}
 	return a.hostTarget()
@@ -277,13 +278,21 @@ func (a *API) runEvents(w http.ResponseWriter, r *http.Request) {
 // (they describe the run: NOT_FOUND, CONFLICT, INVALID) but not its address. 401 from idp-host is not the
 // member's session: it is the workspace's credential that was refused.
 func relayJSON(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any) (int, json.RawMessage, error) {
+	return relayWithin(ctx, ds, p, method, path, body, relayTimeout(ds), hostProblem)
+}
+
+func relayTimeout(ds *dispatch.Downstream) time.Duration {
+	if ds.Timeout == 0 {
+		return 10 * time.Second
+	}
+	return ds.Timeout
+}
+
+// relayWithin is relayJSON with a time of its own and its own reading of a refusal.
+func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any, timeout time.Duration, problem func(int, []byte) error) (int, json.RawMessage, error) {
 	token, err := ds.Bearer(p)
 	if err != nil {
 		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error())
-	}
-	timeout := ds.Timeout
-	if timeout == 0 {
-		timeout = 10 * time.Second
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -311,7 +320,7 @@ func relayJSON(ctx context.Context, ds *dispatch.Downstream, p authorization.Pri
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return 0, nil, hostProblem(resp.StatusCode, answer)
+		return 0, nil, problem(resp.StatusCode, answer)
 	}
 	if len(bytes.TrimSpace(answer)) == 0 {
 		answer = []byte("null")

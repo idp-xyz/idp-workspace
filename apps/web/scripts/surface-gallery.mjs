@@ -71,6 +71,20 @@ const surface = (nodes, value = data, extra = { currency: 'CNY', minorDigits: 2 
 const pick = async (page) => { await page.locator('.surface tbody button').first().click(); };
 const toggle = async (page) => { for (const b of await page.getByRole('button', { name: /^切换成表格/ }).all()) await b.click(); };
 
+// a surface that can be refreshed (D53 to D57): what idp-host says beside it, and what the member does
+const INPUT = { path: '/targetPct', kind: 'int', min: 0, max: 50 };
+const bound = (...inputs) => ({ sources: [], ms: 5, inputs, refresh: true });
+const setBefore = { ...bound(INPUT), sources: [{ source: 'shipment_profit', params: { target: 'member' }, rows: 6 }] };
+const slider = node('s', 'MarginSlider', { label: '目标毛利率', value: bind('/targetPct') });
+const form = node('f', 'DynamicForm', { label: '调整目标', value: bind('/targetPct') });
+const preview = node('b', 'PreviewButton', { label: '预览目标', action: 'previewTarget' });
+const board = surface(column(...money, margin, slider, form, preview, table('t', '运单明细')));
+const set = (v) => async (page) => { await page.getByRole('slider').fill(String(v)); };
+const press = (name, then) => async (page) => { await page.locator('.surface').getByRole('button', { name }).first().click(); await then(page); };
+const alerted = (page) => page.locator('.surface [role="alert"]').waitFor();
+const both = (...acts) => async (page) => { for (const a of acts) await a(page); };
+const refused = (status, code) => ({ status, body: { error: { code, message: 'x' } } });
+
 export const CASES = {
   // each component alone (the containers hold the least that shows them)
   'c-column': { s: surface([node('root', 'Column', { children: ['a', 'b'] }), node('a', 'Text', { text: '第一段' }), node('b', 'Text', { text: '第二段' })]) },
@@ -110,6 +124,28 @@ export const CASES = {
     node('b', 'Card', { title: '亏损运单', children: ['t'] }), table('t', '运单表'), node('r', 'Row', { children: ['c1', 'c2'] }), node('c1', 'Card', { title: '收入', children: ['c'] }), chart, node('c2', 'Card', { title: '毛利', children: ['mc'] }), profit]) },
   'x-empty': { s: surface(column(table('a', '亏损运单', 'loss'), chart), { shipments: [] }) },
   'x-no-currency': { s: surface(column(...money, chart, table('t', '运单明细')), data, {}) },
+  // refreshing, and setting the target
+  'r-inputs': { s: board, bound: bound(INPUT) },
+  'r-pending': { s: board, bound: bound(INPUT), act: set(41) },
+  'r-field-wrong': { s: board, bound: bound(INPUT), act: async (page) => { await page.getByRole('spinbutton').fill('77'); } },
+  'r-narrow': { s: board, bound: bound({ ...INPUT, min: 15, max: 35 }), act: set(35) },
+  'r-pinned': { s: board, bound: bound() },
+  'r-none': { s: board },
+  'r-focus': { s: board, bound: bound(INPUT), act: async (page) => { await page.getByRole('slider').focus(); await page.keyboard.press('ArrowRight'); } },
+  'r-refreshing': { s: board, bound: bound(INPUT), refresh: null, act: press('刷新', (page) => page.locator('.surface [aria-busy="true"]').first().waitFor()) },
+  'r-applying': { s: board, bound: bound(INPUT), refresh: null, act: both(set(41), press(/^应用/, (page) => page.locator('.sf-apply [aria-busy="true"]').waitFor())) },
+  'r-failed': { s: board, bound: bound(INPUT), refresh: refused(502, 'surface.fetch_failed'), act: press('刷新', alerted) },
+  'r-barred': { s: board, bound: bound(INPUT), refresh: refused(409, 'APP_REVOKED'), act: press('刷新', alerted) },
+  'r-set': { s: surface(column(...money, margin, slider, form, preview), { ...data, targetPct: 41 }), bound: setBefore },
+  'r-set-pending': { s: surface(column(...money, margin, slider, form, preview), { ...data, targetPct: 41 }), bound: setBefore, act: set(30) },
+  'r-reverting': { s: surface(column(...money, slider, table('t', '运单明细')), { ...data, targetPct: 41 }), bound: setBefore, refresh: null, act: press(/^还原/, (page) => page.locator('.sf-apply [aria-busy="true"]').waitFor()) },
+  'r-closed': { s: board, bound: bound(INPUT), refresh: refused(409, 'surface.refresh_unavailable'), act: press('刷新', alerted) },
+  'r-often': { s: board, bound: bound(INPUT), refresh: refused(429, 'QUOTA_EXCEEDED'), act: press('刷新', alerted) },
+  'r-refused': { s: board, bound: bound(INPUT), refresh: refused(422, 'surface.set_invalid'), act: both(set(41), press(/^应用/, alerted)) },
+  'r-refreshed': { s: board, bound: bound(INPUT), refresh: { status: 200, body: { snapshot: surface(column(...money, margin, slider, form, preview, table('t', '运单明细')), { ...data, targetPct: 41, requiredRevenueCents: 70338983 }), bound: bound(INPUT), asOf: '2026-12-22T06:15:09Z' } },
+    act: both(set(41), press(/^应用/, (page) => page.locator('.surface-asof', { hasText: '14:15:09' }).waitFor())) },
+  'r-alone': { s: surface(column(slider)), bound: bound(INPUT) },
+  'r-dashboard': { s: surface(column(...money, slider, chart, grid, detail)), bound: bound(INPUT), act: both(pick, set(30)) },
   // states
   'z-loading': { s: surface(column(money[0])), hold: 'chunk' },
   'z-restoring': { s: surface(column(money[0])), hold: 'events' },
@@ -158,9 +194,11 @@ async function stub(page, c) {
     if (/\/runs\/ws_\d\/events$/.test(path)) {
       if (c.hold === 'events') return; // never answered
       if (c.gone) return json({ error: { code: 'NOT_FOUND', message: 'gone' } }, 404);
-      const events = [{ type: 'RUN_STARTED' }, c.s, { type: 'RUN_FINISHED', outcome: { type: 'success' }, timestamp: Date.parse(AT) }];
+      const events = [{ type: 'RUN_STARTED' }, c.s, ...(c.bound ? [{ type: 'CUSTOM', name: 'idp.host/surface.bound', value: c.bound }] : []), { type: 'RUN_FINISHED', outcome: { type: 'success' }, timestamp: Date.parse(AT) }];
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: events.map((e, i) => `id: ${i + 1}\ndata: ${JSON.stringify(e)}\n\n`).join('') });
     }
+    if (path.endsWith('/surface')) return route.fulfill({ status: 204 }); // never refreshed
+    if (path.endsWith('/surface/refresh')) return c.refresh ? json(c.refresh.body, c.refresh.status) : undefined; // null: never answered
     if (path.endsWith('/files')) return json({ files: [] });
     return json({ error: { code: 'NOT_FOUND', message: path } }, 404);
   });
@@ -178,7 +216,7 @@ try {
       for (const width of [1280, 390]) {
         const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce' });
         const page = await context.newPage();
-        page.on('console', (m) => { if (m.type() === 'error' && !c.hold && !c.gone) problems.push(`${name} ${theme} ${width}: ${m.text()}`); });
+        page.on('console', (m) => { if (m.type() === 'error' && !c.hold && !c.gone && !/\/surface\/refresh$/.test(m.location().url)) problems.push(`${name} ${theme} ${width}: ${m.text()}`); });
         await page.addInitScript((t) => { sessionStorage.setItem('idp-workspace.token', 'gallery'); localStorage.setItem('idp-workspace.theme', t); }, theme);
         await stub(page, c);
         await page.goto(base);
@@ -191,7 +229,7 @@ try {
           if (c.hold === 'chunk' || c.hold === 'events') await page.waitForTimeout(500);
           else await status.filter({ hasText: /\S/ }).waitFor({ state: 'attached', timeout: 15000 });
         }
-        if (/^[cx]-/.test(name) && (await page.locator('.surface [role="status"]').textContent()) !== '界面已显示') problems.push(`${name} ${theme} ${width}: the surface is not shown: the fixture is wrong, or the code`);
+        if (/^[cxr]-/.test(name) && (await page.locator('.surface [role="status"]').textContent()) !== '界面已显示') problems.push(`${name} ${theme} ${width}: the surface is not shown: the fixture is wrong, or the code`);
         await c.act?.(page);
         // the conversation scrolls inside itself: give the window the height of what is in it, so that one picture holds it all
         const need = await page.evaluate(() => { const l = document.querySelector('.turn.assistant').parentElement; return innerHeight + l.scrollHeight - l.clientHeight; });

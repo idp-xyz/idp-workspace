@@ -4,6 +4,9 @@ import type { AuditEvent, ConversationDeletion, KbBase, KbDocument, KbDuplicate,
 import type { AGUIEvent, HostMessage, HostRun, HostToolCall } from './agent/events.ts';
 import { sseParser } from './sse.ts';
 
+/** idp-host's answer about a surface; read strictly where it is used */
+export interface SurfaceView { snapshot: AGUIEvent; bound: unknown; asOf: string }
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -40,11 +43,11 @@ export class Api {
   signIn(token: string) { this.store.setItem(TOKEN, token.trim()); }
   signOut() { this.store.removeItem(TOKEN); }
 
-  async request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
     const res = await this.fetcher(path, {
       method,
       headers: { Authorization: `Bearer ${this.token ?? ''}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined, signal,
     });
     const text = await res.text();
     const json = text ? JSON.parse(text) : null; // 204 has no body
@@ -222,6 +225,12 @@ export class Api {
     return this.request<HostToolCall>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/tool-calls/${encodeURIComponent(toolCallId)}/decide`, { decision });
   }
   cancelRun(ws: string, runId: string) { return this.request<HostRun>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/cancel`); }
+  /** the last refresh of the run's surface that idp-host keeps; null (204) when there was none (D53) */
+  surface(ws: string, runId: string, signal: AbortSignal) { return this.request<SurfaceView | null>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/surface`, undefined, {}, signal); }
+  /** asks for new data; set holds only what the member set on a control (D54) */
+  refreshSurface(ws: string, runId: string, set: Record<string, number | null>, signal: AbortSignal) {
+    return this.request<SurfaceView>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/surface/refresh`, { set }, {}, signal);
+  }
   threadMessages(ws: string, threadId: string) {
     return this.request<{ messages: HostMessage[] }>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/threads/${encodeURIComponent(threadId)}/messages`).then((r) => r.messages);
   }

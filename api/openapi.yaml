@@ -304,6 +304,15 @@ paths:
   /v1/workspaces/{ws}/runs/{run}/cancel:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
     post: {summary: 'Ask idp-host to cancel the run. ws-member', responses: {'200': {description: 'the run'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
+  /v1/workspaces/{ws}/runs/{run}/surface:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
+    get: {summary: '1.8.0 (D53): the last refresh of the run''s surface that idp-host keeps, as it answers it; 204 when it keeps none (the surface was never refreshed: the run''s events hold it). Like the events, it asks only that the run is the caller''s own. ws-member', responses: {'200': {description: 'SurfaceView of idp.telos.host: {snapshot, bound, asOf}'}, '204': {description: 'never refreshed, or idp-host no longer has it'}, '404': {$ref: '#/components/responses/Error'}, '410': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}}
+  /v1/workspaces/{ws}/runs/{run}/surface/refresh:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
+    post:
+      summary: '1.8.0 (D53, D54): new data for the surface of a run the caller started, with no model involved; synchronous, up to 50 s. The app''s release must still be published, the caller''s roles must allow the action and the caller must not be erased (409 APP_REVOKED, 404 APP_NOT_INSTALLED or ACTION_NOT_FOUND, 403 FORBIDDEN, 409 SUBJECT_ERASED: idp-host is then not asked). idp-host''s refusals keep their status and code: surface.refresh_unavailable, surface.source_unusable, superseded (409), surface.set_invalid (422, also from here), QUOTA_EXCEEDED (429), DELEGATION_REFUSED (403), GONE (410), surface.fetch_failed (502). Leaves no invocation and no inbox item. ws-member'
+      requestBody: {required: true, description: 'SurfaceRefresh, at most 4 KiB, read strictly and written again before it is sent on', content: {application/json: {schema: {type: object, additionalProperties: false, required: [set], properties: {set: {type: object, maxProperties: 16, additionalProperties: {type: [integer, 'null'], description: 'null takes the caller''s earlier value back'}}}}}}}
+      responses: {'200': {description: 'SurfaceView of idp.telos.host: {snapshot, bound, asOf}'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '410': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}, '429': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
   /v1/workspaces/{ws}/threads/{thread}/messages:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/thread'}]
     get: {summary: 'The conversation''s messages, as idp-host keeps them. ws-member', responses: {'200': {description: '{messages}'}, '404': {$ref: '#/components/responses/Error'}}}

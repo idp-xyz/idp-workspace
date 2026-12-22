@@ -1,9 +1,9 @@
 # A copy of github.com/idp-xyz/idp-eii made by scripts/update-idp-eii.sh. Do not edit: change idp-eii and copy again.
-commit 4264de73775ad5295a03a621ea479ae5dc7c9362
+commit 4896d8bbeb0740c3a549948af1d0f01ce0eaa19c
 d44104ed1bec8496f3ec13dbaef23c253301a013a28c19b89cf8acf45adcc769  LICENSE
 697f5107a0f57c88178a19a0e9262cd93057740e70b201696cac2560641e9902  catalog/a2ui-catalog.v1.json
 72da1ef0842a24a29ed688062000911d08913f87fb6113099f901530895d8c4e  catalog/catalog.json
 64f8cee4cf1e76a7fd9e6f4e5ebaaab29b5c11403e0ab2a8c0f3b791a83a9f5d  catalog/currencies.json
 e9c8b8c205368b724696a341c2caa647dd6439b483d8d27e02565909af52993c  conformance/vectors.json
-d6dc3966107ccbcae4982702cdd756e814a93d7cf85af66ac772fd0419e73c7b  contract/golden.json
+75ee0bd6c502f7bd3f133c798ac7404a63cfe10b8fc329e354f26d44b6153150  contract/golden.json
 bc4a6bab0430af367684fcdb606182599fe6e6f976b16480d86b46c348581e4a  ts/runtime/runtime.ts

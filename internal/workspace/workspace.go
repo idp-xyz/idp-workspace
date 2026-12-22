@@ -509,3 +509,9 @@ type MemberFile struct {
 
 // FileSourceUpload: the member uploaded the file; a run's deliverable has the source run:<runId>.
 const FileSourceUpload = "upload"
+
+// SurfaceRefresh is the body of POST /v1/workspaces/{ws}/runs/{run}/surface/refresh (ADR-0001 D54): what the member set on the surface's controls, by the
+// path of the data model; null takes a value back; an empty set keeps what was set before. A value is an integer: nothing read from the data fits in it.
+type SurfaceRefresh struct {
+	Set map[string]*int64 `json:"set"`
+}

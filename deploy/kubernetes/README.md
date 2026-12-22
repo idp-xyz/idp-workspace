@@ -9,6 +9,8 @@ management and pointing `kustomization.yaml`'s image at the image `deploy/build.
   audiences `idp-host` / `eer-runtime` must exist at the IdP (see idp-telos-go `deploy/keycloak/realm.py`).
 - The NetworkPolicies assume namespaces `databases`, `ingress`, `observability`, `idp-host`, `idp-eer`;
   replace the ipBlock placeholders with your IdP and webhook addresses.
+- A proxy or ingress in front of the Workspace must allow 50 s for `POST /v1/workspaces/{ws}/runs/{run}/surface/refresh`
+  (a surface's data is fetched anew within the request, ADR-0001 D53).
 
 `go test ./tests/deploy` keeps the manifests consistent; the platform repository applies them to a kind
 cluster in its CI.

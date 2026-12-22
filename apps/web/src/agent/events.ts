@@ -59,8 +59,10 @@ export type Block =
   | SurfaceBlockOfTurn;
 
 /** a surface the run sent (activity type a2ui-surface), at most one in a turn; the event is kept as it came and read strictly where it is drawn (D45).
- * asOf is when the run ended: absent while it runs. restore is set in the history, until the run's events have been read again (D47). */
-export interface SurfaceBlockOfTurn { kind: 'surface'; runId: string; event?: AGUIEvent; asOf?: string; restore?: 'loading' | 'older' | 'unavailable' }
+ * asOf is when the run ended, or when its data was refreshed: absent while it runs. bound is what idp-host says beside it, of which inputs and refresh
+ * are read where it is drawn (D55). restore is set in the history, until the surface has been read again (D47). */
+export interface SurfaceBlockOfTurn { kind: 'surface'; runId: string; event?: AGUIEvent; bound?: unknown; asOf?: string; restore?: 'loading' | 'older' | 'unavailable' }
+export type SurfacePatch = Partial<Pick<SurfaceBlockOfTurn, 'event' | 'bound' | 'asOf' | 'restore'>>;
 
 const SURFACE = 'a2ui-surface';
 const isSurface = (b: Block): b is SurfaceBlockOfTurn => b.kind === 'surface';
@@ -71,7 +73,7 @@ function withSurface(t: AssistantTurn, block: SurfaceBlockOfTurn): AssistantTurn
 }
 
 /** writes what was read again of a run's surface to the block of that run, wherever it is; a run that is not on the page changes nothing */
-export function putSurface(turns: Turn[], runId: string, patch: Partial<Pick<SurfaceBlockOfTurn, 'event' | 'asOf' | 'restore'>>): Turn[] {
+export function putSurface(turns: Turn[], runId: string, patch: SurfacePatch): Turn[] {
   return turns.map((t) => (t.kind === 'assistant' && t.blocks.some((b) => isSurface(b) && b.runId === runId)
     ? { ...t, blocks: t.blocks.map((b) => (isSurface(b) && b.runId === runId ? { ...b, ...patch } : b)) } : t));
 }
@@ -217,6 +219,8 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return { ...t, blocks: [...t.blocks, { kind: 'context', stale: str(v.reason) || 'stale' }] };
     case 'idp.host/run.sources': // D34: once, before RUN_FINISHED
       return { ...t, evidence: readEvidence({ sources: v.sources, knowledgeSources: v.knowledgeSources, unverified: v.unverifiedCitations, unlisted: v.unlistedCitations }) ?? t.evidence };
+    case 'idp.host/surface.bound': // comes after the snapshot it is about
+      return { ...t, blocks: t.blocks.map((b) => (isSurface(b) ? { ...b, bound: v } : b)) };
     case 'idp.host/model.usage': {
       const input = num(v.inputTokens ?? v.promptTokens ?? v.input), output = num(v.outputTokens ?? v.completionTokens ?? v.output);
       const model = str(v.model);

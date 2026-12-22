@@ -7,9 +7,10 @@ import { forgetThread, launchable } from './Launcher.tsx';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
+import type { Surfaces } from './SurfaceBlock.tsx';
 import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
 import { attachmentsOf, applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, putSurface, turnsFromMessages, withRunFiles } from './agent/events.ts';
-import type { AssistantTurn, Block, RunStatus, ToolStep, Turn } from './agent/events.ts';
+import type { AssistantTurn, Block, RunStatus, SurfacePatch, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, ConversationDeletion, InstalledApp, MemberFile, Workspace } from './types.ts';
 
 // Conversations with the agents (ADR-0001 D22): a member talks to an agent an installed app offers
@@ -229,7 +230,8 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     resume.current = null;
   }, []);
 
-  // D47: the surfaces of the history are read again from their runs' events, each with its own abort, and written back by run id
+  // D47, D57: the surfaces of the history are read again - the last refresh idp-host keeps, else the run's events - each with its own abort, and written
+  // back by run id
   const restores = useRef(new Map<string, AbortController>());
   const stopRestores = useCallback(() => {
     for (const c of restores.current.values()) c.abort();
@@ -241,20 +243,36 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     restores.current.set(runId, ctrl);
     setTurns((ts) => putSurface(ts, runId, { restore: 'loading' }));
     (async () => {
-      let turn = newAssistantTurn(runId, 'running');
+      let patch: SurfacePatch = { restore: 'unavailable' };
       try {
-        await api.runEvents(ws.name, runId, '', (ev, id) => { turn = applyEvent(turn, ev, id); }, ctrl.signal);
-      } catch { /* told as not available below */ }
+        const { snapshot, bound, asOf } = (await api.surface(ws.name, runId, ctrl.signal)) ?? {};
+        if (!snapshot) throw new Error('never refreshed');
+        patch = { event: snapshot, bound, asOf, restore: undefined };
+      } catch {
+        let turn = newAssistantTurn(runId, 'running');
+        try {
+          if (!ctrl.signal.aborted) await api.runEvents(ws.name, runId, '', (ev, id) => { turn = applyEvent(turn, ev, id); }, ctrl.signal);
+        } catch { /* told as not available */ }
+        const read = turn.blocks.find((b) => b.kind === 'surface');
+        if (read?.kind === 'surface') patch = { event: read.event, bound: read.bound, restore: undefined };
+      }
       if (ctrl.signal.aborted) return;
       restores.current.delete(runId);
-      const read = turn.blocks.find((b) => b.kind === 'surface');
-      setTurns((ts) => putSurface(ts, runId, read?.kind === 'surface' ? { event: read.event, restore: undefined } : { restore: 'unavailable' }));
+      setTurns((ts) => putSurface(ts, runId, patch));
     })();
   }, [api, ws]);
   const restoreLatest = useCallback((ts: Turn[]) => {
     const older = ts.flatMap((t) => (t.kind === 'assistant' ? t.blocks.flatMap((b) => (b.kind === 'surface' && b.restore === 'older' ? [b.runId] : [])) : []));
     for (const runId of older.slice(-RESTORED_SURFACES)) restoreSurface(runId);
   }, [restoreSurface]);
+
+  // what a surface asks of the page; its answer comes back by run id, never through the turn's events (D55)
+  const surfaces = useMemo<Surfaces>(() => ({
+    show: restoreSurface,
+    refresh: (runId, set, signal) => api.refreshSurface(ws.name, runId, set, signal),
+    read: (runId, signal) => api.surface(ws.name, runId, signal),
+    put: (runId, patch) => setTurns((ts) => putSurface(ts, runId, patch)),
+  }), [api, ws, restoreSurface]);
 
   /** reads the run's events into the turn at index until the run ends; waits through a decision */
   const followRun = useCallback((runId: string, index: number, from: string, start: AssistantTurn) => {
@@ -515,7 +533,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           )}
           {turns.map((t, i) => (t.kind === 'user'
             ? <div key={`u${i}`} className="turn user"><div className="bubble">{t.text}{t.files && t.files.length > 0 && <div className="attached">{t.files.map((n, k) => <span key={k} className="file-chip">📎 {n}</span>)}</div>}</div></div>
-            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onDownload={download} onShowSurface={restoreSurface} />))}
+            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onDownload={download} surfaces={surfaces} />))}
           {!loading && current && !shownAgent && <p className="error" role="alert">这个对话的智能体（{current.app} / {current.action}）已不在本工作空间提供，无法在这里继续；请开一个新对话。</p>}
         </div>
         <Composer agent={shownAgent} disabled={busy || !shownAgent || uploading} draft={draft} setDraft={setDraft} onSend={(text) => send(shownAgent, text, attached)}
@@ -570,7 +588,7 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
   );
 }
 
-function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload, onShowSurface }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onDownload?(ref: string, name: string): void; onShowSurface?(runId: string): void }) {
+function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload, surfaces }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
   const knowledgeActions = useContext(KnowledgeContext);
   const pending = pendingConfirmations(turn);
   const ev = turn.evidence;
@@ -578,7 +596,7 @@ function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload, onShowSu
   return (
     <div className={`turn assistant status-${turn.status}`}>
       <div className="answer">
-        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={turn.status === 'running' && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} onShowSurface={onShowSurface} />)}
+        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={turn.status === 'running' && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} surfaces={surfaces} />)}
         {turn.status === 'done' && turn.blocks.length === 0 && !ev && <p className="muted">已完成（没有文字回答）</p>}
         {turn.status === 'queued' && <p className="muted thinking">正在排队…</p>}
         {turn.status === 'running' && turn.blocks.length === 0 && <p className="muted thinking">思考中…</p>}
@@ -615,7 +633,7 @@ function RunFooter({ turn, onCancel }: { turn: AssistantTurn; onCancel(): void }
   );
 }
 
-function BlockView({ block, streaming, cites, onDecide, onDownload, onShowSurface }: { block: Block; streaming: boolean; cites: CiteInfo | null; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onDownload?(ref: string, name: string): void; onShowSurface?(runId: string): void }) {
+function BlockView({ block, streaming, cites, onDecide, onDownload, surfaces }: { block: Block; streaming: boolean; cites: CiteInfo | null; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
   switch (block.kind) {
     case 'text':
       return <div className={`text ${!block.done && streaming ? 'streaming' : ''}`}><Markdown text={block.text} cites={cites} /></div>;
@@ -628,7 +646,7 @@ function BlockView({ block, streaming, cites, onDecide, onDownload, onShowSurfac
     case 'notice':
       return <div className={`notice ${block.level}`}>{block.text}</div>;
     case 'surface':
-      return <SurfaceBlock block={block} onShow={onShowSurface} />;
+      return <SurfaceBlock key={block.runId} block={block} surfaces={surfaces} />;
     case 'file':
       return (
         <div className="delivered-file">

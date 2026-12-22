@@ -10,6 +10,8 @@
   --sf-shade: color-mix(in srgb, var(--ink) 12%, transparent);
 }
 .sf-root { min-width: 0; animation: sf-appear 120ms ease-out; }
+/* new data in the place of old does not appear, it is there */
+.sf-still { animation: none; }
 @keyframes sf-appear { from { opacity: 0; } }
 .sf-root :is(p, h4, dl, dd) { margin: 0; }
 .sf-root svg { display: block; overflow: visible; }
@@ -53,6 +55,28 @@
 .sf-scale-on { stroke: var(--accent); stroke-width: 3; }
 .sf-scale-dot { fill: var(--accent); }
 
+/* a target the member may set: the native input lies unpainted over its picture (the round end of the line is the thumb: 16 across, as the input has it) */
+.sf-slider { display: grid; margin-top: 4px; }
+.sf-slider > * { grid-area: 1 / 1; }
+.sf-track { width: calc(100% - 16px); margin: 0 8px; }
+.sf-track-line { stroke: var(--sf-edge); stroke-width: 4; stroke-linecap: round; }
+.sf-track-on { stroke: var(--accent); stroke-width: 4; stroke-linecap: round; }
+.sf-range { appearance: none; box-sizing: border-box; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+.sf-range:focus-visible { outline-offset: 0; border-radius: 6px; }
+.sf-range::-webkit-slider-thumb { appearance: none; width: 16px; height: 24px; background: none; }
+.sf-range::-moz-range-thumb { width: 16px; height: 24px; border: 0; background: none; }
+.sf-range::-moz-range-track { background: none; }
+.sf-ends { display: flex; justify-content: space-between; font-size: 12px; line-height: 16px; color: var(--sf-quiet); font-variant-numeric: tabular-nums; }
+.sf-field { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.sf-field .sf-hint { margin-left: 6px; }
+.sf-number { box-sizing: border-box; width: 88px; height: 32px; border-color: var(--sf-edge); font-variant-numeric: tabular-nums; }
+.sf-number[aria-invalid] { border-color: var(--bad); }
+.sf-apply { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; }
+.sf-refused { font-size: 12px; line-height: 16px; color: var(--bad); }
+
+/* beside a control the plain metrics keep their own height; a row without one is as it was */
+.sf-metrics:has(.sf-apply) { align-items: start; }
+
 /* a table: lines across only, the head stays while the rows scroll */
 .sf-table { container-type: inline-size; display: grid; gap: 8px; min-width: 0; }
 .sf-scroll { overflow: auto; max-height: 460px; scroll-padding-top: 36px; border-radius: 6px 6px 0 0; }
@@ -93,6 +117,22 @@
 .sf-table .sf-sort:hover, .sf-table .sf-sort.sf-on { color: var(--ink); }
 .sf-action { display: grid; gap: 4px; justify-items: start; }
 .sf-button:disabled { opacity: 1; padding: 5px 16px; border-color: var(--sf-edge); background: var(--soft); color: var(--sf-quiet); cursor: not-allowed; }
+
+/* what asks for data; out of use it can still hold the keyboard (aria-disabled) */
+.sf-do { display: inline-flex; align-items: center; gap: 6px; padding: 5px 16px; font-size: 13px; line-height: 20px; }
+.sf-do[aria-disabled="true"] { border-color: var(--sf-edge); background: var(--soft); color: var(--sf-quiet); cursor: default; }
+/* the quiet one beside 应用 */
+.sf-do.sf-revert { padding: 5px 8px; border-color: transparent; background: none; color: var(--sf-quiet); }
+.sf-revert:hover:not([aria-disabled="true"]) { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.sf-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+.sf-foot svg { flex: none; }
+.sf-do.sf-refresh { padding: 3px 10px; border-color: var(--sf-edge); background: var(--card); color: var(--accent); font-size: 12px; }
+.sf-do.sf-refresh[aria-disabled="true"] { color: var(--sf-quiet); }
+.sf-refresh:hover:not([aria-disabled="true"]) { background: var(--soft); }
+.sf-foot :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sf-foot .surface-notice { flex: 1 0 100%; box-sizing: border-box; font-size: 13px; }
+.sf-spin { animation: sf-spin 900ms linear infinite; }
+@keyframes sf-spin { to { transform: rotate(360deg); } }
 
 /* a chart */
 .sf-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; align-content: start; }
@@ -138,4 +178,4 @@
   .sf-detail dt { flex: none; }
   .sf-detail dd { text-align: right; }
 }
-@media (prefers-reduced-motion: reduce) { .sf-root { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sf-root, .sf-spin { animation: none; } }

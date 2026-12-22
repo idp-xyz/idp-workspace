@@ -197,7 +197,7 @@ const CLASSES = new Set(['surface', 'surface-bare', 'surface-sr', 'surface-notic
   'sf-root', 'sf-column', 'sf-row', 'sf-metrics', 'sf-lone', 'sf-three', 'sf-four', 'sf-card', 'sf-title', 'sf-text', 'sf-metric', 'sf-label', 'sf-value', 'sf-cur', 'sf-note', 'sf-long', 'sf-neg', 'sf-hint',
   'sf-scale', 'sf-scale-line', 'sf-scale-on', 'sf-scale-dot', 'sf-action', 'sf-button', 'sf-table', 'sf-scroll', 'sf-id', 'sf-route', 'sf-num', 'sf-selected', 'sf-sort', 'sf-link', 'sf-empty', 'sf-prompt', 'sf-more',
   'sf-detail', 'sf-key', 'sf-wide', 'sf-fact', 'sf-chart', 'sf-chart-head', 'sf-toggle', 'sf-toggle-words', 'sf-seg', 'sf-on', 'sf-icon', 'sf-legend', 'sf-swatch', 'sf-swatch-revenue', 'sf-swatch-cost', 'sf-swatch-profit',
-  'sf-bars', 'sf-bar', 'sf-bar-name', 'sf-bar-value', 'sf-plot', 'sf-grid', 'sf-axis', 'sf-bar-revenue', 'sf-bar-cost', 'sf-bar-profit', 'sf-bar-loss']);
+  'sf-bars', 'sf-bar', 'sf-bar-name', 'sf-bar-value', 'sf-plot', 'sf-grid', 'sf-axis', 'sf-still', 'sf-slider', 'sf-track', 'sf-track-line', 'sf-track-on', 'sf-range', 'sf-ends', 'sf-field', 'sf-number', 'sf-apply', 'sf-do', 'sf-revert', 'sf-refused', 'sf-foot', 'sf-refresh', 'sf-spin', 'sf-bar-revenue', 'sf-bar-cost', 'sf-bar-profit', 'sf-bar-loss']);
 
 /** the elements and attributes of the block, in order, with their values; an accessible name is given back apart */
 function structure(root: Element) {
@@ -211,12 +211,13 @@ function structure(root: Element) {
       if (a.name === 'aria-label') names.push(a.value);
     }
     // React's own ids differ from one drawing to the next
-    marks.push(`${el.localName} ${[...el.attributes].filter((a) => !['aria-label', 'id', 'aria-labelledby'].includes(a.name)).map((a) => `${a.name}=${a.value}`).join(' ')}`);
+    marks.push(`${el.localName} ${[...el.attributes].filter((a) => !['aria-label', 'id', 'aria-labelledby', 'aria-describedby'].includes(a.name)).map((a) => `${a.name}=${a.value}`).join(' ')}`);
   }
   return { marks, names, text: root.textContent! };
 }
 
-/** draws all fifteen components with s in every string of the graph and the data, sorted, selected, as charts and then as tables */
+/** draws all fifteen components with s in every string of the graph and the data, sorted, selected, as charts and then as tables; then again with
+ * a target that can be set (D55): set and refused, with something in the field that is no number, being refreshed, and refreshed */
 async function drawn(s: string) {
   const row = { id: s, route: s, revenueCents: -1, costCents: 2 };
   const nodes = all.map((n) => ({ ...n, ...(typeof n.label === 'string' ? { label: s } : {}), ...(typeof n.title === 'string' ? { title: s } : {}), ...(typeof n.text === 'string' ? { text: s } : {}) }));
@@ -229,7 +230,25 @@ async function drawn(s: string) {
   for (const b of within(group()).getAllByRole('button', { name: /^切换成表格/ })) fireEvent.click(b);
   const tables = structure(group());
   cleanup();
-  return [charts, tables];
+  const answers = [Promise.reject(Object.assign(new Error(s), { status: 422, code: s })), Promise.reject(Object.assign(new Error(s), { status: 502, code: s })), new Promise<never>(() => {})];
+  answers.forEach((a) => a.catch(() => {}));
+  const surfaces = { show: () => {}, refresh: () => answers.shift()!, read: () => Promise.reject(new Error(s)), put: () => {} };
+  const b = { ...block(snapshot(content(nodes, { ...data, shipments: [row] })), { asOf: '2026-12-22T01:02:03Z' }), bound: { sources: [{ source: s, params: { [s]: s, target: 'member' }, rows: 1 }], ms: 1, inputs: [{ path: '/targetPct', kind: 'int', min: 0, max: 50, note: s }, { path: s, kind: s }], refresh: true } };
+  render(<SurfaceBlock block={b} surfaces={surfaces} />);
+  await shown();
+  const live = [structure(group())];
+  fireEvent.change(screen.getByRole('slider'), { target: { value: '41' } });
+  fireEvent.click(screen.getAllByRole('button', { name: /^应用/ })[0]);
+  await screen.findByRole('alert');
+  live.push(structure(group()));
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '99' } });
+  fireEvent.click(screen.getByRole('button', { name: /刷新/ }));
+  await screen.findByText(/^刷新失败/);
+  live.push(structure(group()));
+  fireEvent.click(screen.getByRole('button', { name: /刷新/ }));
+  live.push(structure(group()));
+  cleanup();
+  return [charts, tables, ...live];
 }
 
 describe('a new look breaks no rule: strings are text, never a class, a style or an attribute', () => {
@@ -244,7 +263,7 @@ describe('a new look breaks no rule: strings are text, never a class, a style or
         expect(o.marks).toEqual(plain[i].marks);
         expect(o.text).toBe(plain[i].text.replaceAll(WORD, bad));
         expect(o.names).toEqual(plain[i].names.map((n) => n.replace(WORD, bad)));
-        for (const n of o.names.filter((x) => x.includes(bad))) expect(n).toMatch(/^(金额|比率|目标|明细|复核|条形图|卡片|切换成表格|切换成图表)：/);
+        for (const n of o.names.filter((x) => x.includes(bad))) expect(n).toMatch(/^(金额|比率|目标|明细|复核|条形图|卡片|切换成表格|切换成图表|调整目标|填写目标|应用|还原)：/);
       });
     });
   }
