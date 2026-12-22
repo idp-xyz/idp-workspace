@@ -1,7 +1,7 @@
 // Contrast of the surface (ADR-0001 D50), computed from the stylesheets and the theme's variables, in both themes: every colour the surface
 // writes text in stands at 4.5:1 or more on every background the surface paints, every graphic and control boundary at 3:1 or more on the card.
 // A colour added to a rule of the surface is judged by this without being listed here. The text of an answer, its citation marks, its sources and
-// the notices (D58-D63) are judged the same way, on the colours an answer paints.
+// the notices (D58-D63) are judged the same way, on the colours an answer paints; so are the base components, the shell and its pages (D64, D65).
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -94,5 +94,39 @@ describe('contrast of an answer', () => {
       const low = (s: string, fg: string, bg: string) => { const r = ratio(colour(fg, vars), colour(bg, vars)); return r >= 4.5 ? [] : [`${s} ${fg} on ${bg}: ${r.toFixed(2)}`]; };
       expect([...words.flatMap(([s, fg]) => grounds.flatMap((bg) => low(s, fg, bg))), ...ofAnswer.filter(paired).flatMap((r) => low(r.selector, value(r, 'color')[0], value(r, 'background')[0]))]).toEqual([]);
     });
+  }
+});
+
+describe('contrast of the shell and its pages', () => {
+  const part = /the base components \(D64\)([\s\S]*)the end of the pages/.exec(main)?.[1] ?? '';
+  // the side panel stands with the conversation's rules. The conversation's own controls are left out: they keep what D50 to D63 gave them
+  const all = [...rules(`{}${part}`), ...rules(main).filter((r) => /\.chat-(side|list|item)|\.tool-(head|state\.running)|a\.button/.test(r.selector))].filter((r) => !/^:where\(\.(transcript, \.)?composer\)/.test(r.selector));
+  const top = (r: Rule) => /^(\.shell > )?header\b|^\.(brand|who)\b/.test(r.selector); // white on the dark bar
+  const vars = Object.fromEntries(rules(main).filter((r) => r.selector === 'body').flatMap((r) => r.decls).filter(([k]) => k.startsWith('--')));
+  const darkVars = Object.fromEntries(rules(main).filter((r) => r.selector === ':root[data-theme="dark"] body').flatMap((r) => r.decls));
+  const both = { light: { ...root(':root'), ...vars }, dark: { ...root(':root'), ...root(':root[data-theme="dark"]'), ...vars, ...darkVars } };
+  const words = all.filter((r) => !paired(r)).flatMap((r) => value(r, 'color').map((v) => ({ s: r.selector, fg: v, on: top(r) ? ['var(--navy)'] : ['var(--bg)', 'var(--card)', 'var(--soft)'] })))
+    // --muted is .muted's, which the pages and the side panel darken
+    .filter((w) => w.s !== '.muted');
+  const pairs = all.filter(paired).map((r) => ({ s: r.selector, fg: value(r, 'color')[0], on: [value(r, 'background')[0]] }));
+  /** the words of a segment stand on the ground of their group, the names of an open page's neighbours on the card */
+  const segments = value(rules(main).find((r) => r.selector === '.tabs') ?? { selector: '', decls: [] }, 'background').map((on) => ({ s: '.tabs button', fg: 'var(--quiet)', on: [on] }));
+  const lines = all.flatMap((r) => (/^(button\.secondary|input, select, textarea|\.shell > nav button\[aria-current\]|header select|button)$/.test(r.selector) ? edge(r, 'border') : []).concat(edge(r, 'outline').filter((v) => !v.includes('transparent'))).map((v) => ({ s: r.selector, fg: v, on: [top(r) ? 'var(--navy)' : 'var(--card)'] })));
+  it('there is something to judge: buttons, badges, segments, a table\'s head, the controls\' edges', () => {
+    for (const s of ['button', 'button.secondary', '.table th', '.tabs button[aria-selected="true"]', '.empty', '.toast.success', '.badge', 'header select']) expect(pairs.map((p) => p.s), s).toContain(s);
+    for (const s of ['button.ghost', '.chat-item-meta', '.meta', '.shell > nav button']) expect([...words, ...pairs].map((p) => p.s), s).toContain(s);
+    expect(pairs.map((p) => p.s)).toContain('.state.running');
+    expect(colour('var(--run)', both.light)).not.toEqual(colour('var(--accent)', both.light)); // the light accent reads as the neutral badge
+    expect(pairs.filter((p) => /\.state/.test(p.s)).length).toBeGreaterThan(3);
+    expect(lines.length).toBeGreaterThan(5);
+    expect(segments).toHaveLength(1);
+  });
+  it('nothing hides a colour: no other spelling of a background, no opacity', () => {
+    expect(all.filter((r) => r.decls.some(([k, v]) => ['background-color', 'background-image', 'filter'].includes(k) || (k === 'opacity' && v !== '1'))).map((r) => r.selector)).toEqual([]);
+  });
+  for (const [theme, v] of Object.entries(both)) {
+    const low = (list: { s: string; fg: string; on: string[] }[], min: number) => list.flatMap(({ s, fg, on }) => on.flatMap((bg) => { const r = ratio(colour(fg, v), colour(bg, v)); return r >= min ? [] : [`${s} ${fg} on ${bg}: ${r.toFixed(2)}`]; }));
+    it(`${theme}: text at 4.5:1 on every ground of a page, and on its own`, () => expect(low([...words, ...pairs, ...segments], 4.5)).toEqual([]));
+    it(`${theme}: the edges of controls, the line of the open page and the focus at 3:1`, () => expect(low(lines, 3)).toEqual([]));
   }
 });

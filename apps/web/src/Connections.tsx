@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Api } from './api.ts';
+import { CONNECTION_CLASS, lookup } from './classes.ts';
 import { STATUS_WORDS, connectionError, connectionPath, isAuthorizationUrl, reasonWords } from './connections.ts';
 import type { Connection, ConnectionAccount } from './types.ts';
 
@@ -12,8 +13,6 @@ export interface ConnectionsProps {
   /** where the browser goes to authorize (the page's address bar in the app; a stand-in in tests) */
   navigate?(url: string): void;
 }
-
-const STATUS_CLASS: Record<string, string> = { connected: 'ok', reauthorization_required: 'warn', not_connected: 'idle', not_required: 'idle' };
 
 // "Connected services" (ADR-0001 D30): the third-party services the member's agents can use as them. The member connects each
 // once, at the third party's own page; the tokens stay in idp-mcp-bridge and are never shown here. Titles and ids come from the
@@ -70,16 +69,16 @@ export function ConnectionsView({ api, confirm, notify, focus, navigate = (u) =>
   const ordered = focus ? [...items.filter((c) => c.id === focus), ...items.filter((c) => c.id !== focus)] : items;
   return (
     <div className="connections">
-      <p className="muted">你的智能体可以以你自己的身份使用这些第三方服务。每个服务只需要连接一次，在对方的页面上授权；令牌由连接桥保管，这里看不到，智能体也看不到。</p>
+      <p className="muted lead">你的智能体可以以你自己的身份使用这些第三方服务。每个服务只需要连接一次，在对方的页面上授权；令牌由连接桥保管，这里看不到，智能体也看不到。</p>
       {error && <p className="error" role="alert">{error}</p>}
       {focus && !items.some((c) => c.id === focus) && <p className="notice warn" role="status">没有找到你要连接的服务（{focus}）。它可能已被运维移除。</p>}
-      {ordered.length === 0 ? <p className="muted">还没有可连接的服务。运维在连接桥上配置之后，会出现在这里。</p> : (
+      {ordered.length === 0 ? <p className="empty">还没有可连接的服务。运维在连接桥上配置之后，会出现在这里。</p> : (
         <ul className="connection-list">
           {ordered.map((c) => (
             <li key={c.id} ref={c.id === focus ? focusRef : undefined} className={c.id === focus ? 'focus' : undefined} aria-current={c.id === focus ? 'true' : undefined}>
               <div className="head">
                 <strong className="title">{c.title}</strong>
-                <span className={`status ${STATUS_CLASS[c.status] ?? 'idle'}`}>{STATUS_WORDS[c.status]}</span>
+                <span className={`status ${lookup(CONNECTION_CLASS, c.status, 'idle')}`}>{lookup(STATUS_WORDS, c.status)}</span>
               </div>
               {c.status === 'reauthorization_required' && reasonWords(c.reason) && <p className="reason">{reasonWords(c.reason)}</p>}
               {c.status === 'connected' && c.scope && <p className="muted scope">已授予：{c.scope}</p>}
@@ -103,7 +102,7 @@ function Reviewer({ account, busy, onConnect, onDisconnect }: { account: Connect
     <div className="reviewer">
       <div className="head">
         <span className="label">评审账号（运维）</span>
-        <span className={`status ${STATUS_CLASS[account.status] ?? 'idle'}`}>{STATUS_WORDS[account.status]}</span>
+        <span className={`status ${lookup(CONNECTION_CLASS, account.status, 'idle')}`}>{lookup(STATUS_WORDS, account.status)}</span>
       </div>
       {account.status === 'reauthorization_required' && reasonWords(account.reason) && <p className="reason">{reasonWords(account.reason)}</p>}
       <p className="muted">只用于发现、评审和检测这个连接的工具变化，不用于任何成员的调用。</p>

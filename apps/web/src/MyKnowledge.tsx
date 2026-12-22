@@ -44,12 +44,12 @@ export function MyKnowledge({ api, confirm, notify, onOpen }: MyKnowledgeProps) 
   };
   return (
     <div className="kb-page">
-      <p className="muted">这是你自己的知识库：只有你能看到、能检索到这里的文档。可以上传单个文件、整个文件夹或 zip 压缩包。</p>
+      <p className="muted lead">这是你自己的知识库：只有你能看到、能检索到这里的文档。可以上传单个文件、整个文件夹或 zip 压缩包。</p>
       <KnowledgeUpload api={api} base={null} notify={notify} onDone={() => void load()} />
       <h3>我的文档</h3>
       {error && <p className="error" role="alert">{error}</p>}
       {docs === null && !error && <p className="muted">加载中…</p>}
-      {docs !== null && docs.length === 0 && <p className="muted">还没有文档。上传一个文件试试。</p>}
+      {docs !== null && docs.length === 0 && <p className="empty">还没有文档。上传一个文件试试。</p>}
       {docs !== null && docs.length > 0 && <DocTable docs={docs} busy={busy} onOpen={onOpen} onRevoke={revoke} onReprocess={reprocess} />}
     </div>
   );

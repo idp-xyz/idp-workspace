@@ -120,7 +120,7 @@ export function KnowledgeDocument({ api, documentId, where, locator, notify, onB
   const aliases = (doc.aliases ?? []).map((a) => clip(readableUri(a), 300)).filter(Boolean);
   return (
     <div className="kb-doc">
-      <div className="actions"><button className="secondary" onClick={onBack}>返回</button></div>
+      <button className="ghost" onClick={onBack}>返回</button>
       <h2>{text(doc.title, 300) || '（无标题）'}</h2>
       <div className="meta">
         <span>{clip(readableUri(doc.uri), 300)}</span>

@@ -488,7 +488,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     <div className={`chat ${sideOpen ? 'side-open' : ''}`}>
       <aside className="chat-side" aria-label="对话列表">
         <div className="chat-side-head">
-          <button type="button" className="primary-wide" onClick={newConversation}>＋ 新对话</button>
+          <button type="button" className="primary-wide" onClick={newConversation}><svg width={16} height={16} viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg><span className="surface-sr">＋ </span>新对话</button>
           <label className="field">
             <span>智能体</span>
             <select aria-label="智能体" value={shownAgent?.key ?? agent?.key ?? ''} onChange={(e) => { setAgentKey(e.target.value); newConversation(); }}>
@@ -515,7 +515,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
       </aside>
       <section className="chat-main">
         <div className="chat-head">
-          <button type="button" className="ghost side-toggle" onClick={() => setSideOpen((v) => !v)} aria-label="显示对话列表">☰</button>
+          <button type="button" className="ghost side-toggle" onClick={() => setSideOpen((v) => !v)} aria-label="显示对话列表"><svg width={18} height={18} viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" /></svg></button>
           <div className="chat-head-title">
             <strong>{shownAgent?.title ?? (current ? `${current.app} · ${current.action}` : '对话')}</strong>
             {shownAgent ? <span className="muted"> · 智能体 {shownAgent.agent}</span> : current && <span className="muted"> · 这个智能体已不可用</span>}
@@ -672,6 +672,9 @@ function pretty(args: string): string {
   try { return JSON.stringify(JSON.parse(args), null, 2); } catch { return args; }
 }
 
+/** a tool card's drawn mark; the state is said in words beside it */
+const Mark = ({ d }: { d: string }) => <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true"><path d={d} /></svg>;
+
 function ToolCard({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void }) {
   const [open, setOpen] = useState(call.state === 'pending');
   useEffect(() => { if (call.state === 'pending') setOpen(true); }, [call.state]);
@@ -680,10 +683,10 @@ function ToolCard({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
     <div className={`tool state-${call.state}`}>
       {call.connection !== undefined && <ConnectPrompt id={call.connection} />}
       <button type="button" className="tool-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <span className="tool-icon" aria-hidden="true">{call.state === 'running' ? '◌' : call.state === 'pending' ? '⏸' : call.state === 'done' || call.state === 'confirmed' ? '✓' : '×'}</span>
+        <span className="tool-icon" aria-hidden="true"><Mark d={call.state === 'running' ? 'M8 2.5a5.5 5.5 0 1 0 5.5 5.5' : call.state === 'pending' ? 'M5.5 3.5v9M10.5 3.5v9' : call.state === 'done' || call.state === 'confirmed' ? 'm3 8.5 3.5 3.5L13 4.5' : 'm4 4 8 8m0-8-8 8'} /></span>
         <span className="tool-name">{toolLabel(call.tool)}</span>
         <span className={`tool-state ${call.state}`}>{TOOL_STATE[call.state]}</span>
-        <span className="tool-caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
+        <span className="tool-caret" aria-hidden="true"><Mark d={open ? 'm4 6 4 4 4-4' : 'm6 4 4 4-4 4'} /></span>
       </button>
       {open && (
         <div className="tool-body">

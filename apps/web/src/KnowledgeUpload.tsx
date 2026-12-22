@@ -114,7 +114,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
       </fieldset>
       {problem && <p className="error" role="alert">{problem}</p>}
       <div className="actions">
-        <button className="secondary" disabled={busy} onClick={() => files.current?.click()}>上传文件</button>
+        <button disabled={busy} onClick={() => files.current?.click()}>上传文件</button>
         <button className="secondary" disabled={busy} onClick={() => folder.current?.click()}>上传文件夹</button>
         <button className="secondary" disabled={busy} onClick={() => zip.current?.click()}>上传 zip</button>
         <input ref={files} type="file" multiple hidden aria-label="选择文件" onChange={pick(sendFiles)} />
@@ -129,7 +129,7 @@ export function KnowledgeUpload({ api, base, notify, onDone, pollMs }: Knowledge
               <span className="path">{clip(r.path, 300)}</span>{' '}
               {r.status === 'duplicate' && r.duplicateOf
                 ? <span className="state warn">{duplicateText(r.duplicateOf)}</span>
-                : <span className={`state ${r.status === 'stored' ? 'done' : r.status === 'failed' ? 'failed' : ''}`}>{LABEL[r.status]}</span>}
+                : <span className={`state ${r.status === 'stored' ? 'done' : r.status === 'failed' ? 'failed' : r.status === 'uploading' ? 'running' : ''}`}>{LABEL[r.status]}</span>}
               {r.message && <span className="muted"> {clip(plainTitle(r.message), 300)}</span>}
             </li>
           ))}

@@ -23,7 +23,7 @@ export interface ReportListProps {
 export function ReportList({ reports, canResolve, onResolve, onOpen }: ReportListProps) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  if (reports.length === 0) return <p className="muted">没有报错。</p>;
+  if (reports.length === 0) return <p className="empty">没有报错。</p>;
   return (
     <ul className="reports">
       {reports.map((r) => {

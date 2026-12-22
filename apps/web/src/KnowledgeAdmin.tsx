@@ -61,7 +61,7 @@ export function KnowledgeAdmin({ api, bases: visible, confirm, notify, onOpen }:
     return () => clearInterval(t);
   }, [waiting, load]);
 
-  if (!base) return <p className="muted">你没有可管理的知识库。</p>;
+  if (!base) return <p className="empty">你没有可管理的知识库。</p>;
 
   const revoke = async (d: KbDocument) => {
     if (!(await confirm(revokeQuestion(d)))) return;
@@ -96,7 +96,7 @@ export function KnowledgeAdmin({ api, bases: visible, confirm, notify, onOpen }:
       <h3>文档</h3>
       {error && <p className="error" role="alert">{error}</p>}
       {docs === null && !error && <p className="muted">加载中…</p>}
-      {docs !== null && docs.length === 0 && <p className="muted">没有符合条件的文档。</p>}
+      {docs !== null && docs.length === 0 && <p className="empty">没有符合条件的文档。</p>}
       {docs !== null && docs.length > 0 && <DocTable docs={docs} busy={busy} onOpen={(id) => onOpen(id)} onRevoke={revoke} onReprocess={reprocess} />}
       <ReportsSection api={api} query={{ status: 'open', knowledgeBase: target }} title="待处理的报错" notify={notify} onOpen={onOpen} />
     </div>

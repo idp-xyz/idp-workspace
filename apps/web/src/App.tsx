@@ -16,6 +16,7 @@ import { KnowledgeDocument } from './KnowledgeDocument.tsx';
 import { MemoryView } from './Memory.tsx';
 import { MyKnowledge } from './MyKnowledge.tsx';
 import type { KnowledgeActions } from './Sources.tsx';
+import { LEVEL_CLASS, lookup } from './classes.ts';
 import { friendly } from './errors.ts';
 import { useTheme } from './theme.ts';
 import type { ShellUI } from './bridgeHandlers.ts';
@@ -171,28 +172,29 @@ export function App(props: { api?: Api }) {
           {workspaces.map((w) => <option key={w.workspaceId} value={w.name}>{w.displayName}</option>)}
         </select>
         {me && <span className="who">{me.subject}</span>}
-        <button className="ghost theme" aria-label={theme === 'dark' ? '切换到浅色' : '切换到深色'} title={theme === 'dark' ? '浅色' : '深色'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀' : '☾'}</button>
-        <button className="secondary" onClick={signOut}>退出</button>
+        <button className="ghost theme" aria-label={theme === 'dark' ? '切换到浅色' : '切换到深色'} title={theme === 'dark' ? '浅色' : '深色'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><ThemeIcon dark={theme === 'dark'} /></button>
+        <button className="ghost" onClick={signOut}>退出</button>
       </header>
       <nav>
-        <button className={view === 'inbox' ? 'active' : ''} onClick={() => setView('inbox')}>收件箱{open > 0 && <span className="badge">{open}</span>}</button>
-        {canChat && <button className={view === '@chat' ? 'active' : ''} onClick={() => { setOpenThread(null); setView('@chat'); }}>对话</button>}
-        {apps.some((a) => launchable(a).length > 0) && <button className={view === '@launch' ? 'active' : ''} onClick={() => setView('@launch')}>发起</button>}
-        {knowledgeOn && <button className={view === '@mykb' ? 'active' : ''} onClick={() => setView('@mykb')}>我的知识库</button>}
-        {knowledgeOn && managed.length > 0 && <button className={view === '@kbadmin' ? 'active' : ''} onClick={() => setView('@kbadmin')}>知识库管理</button>}
-        {memoryOn && <button className={view === '@memory' ? 'active' : ''} onClick={() => setView('@memory')}>记忆</button>}
-        {connectionsOn && <button className={view === '@connections' ? 'active' : ''} onClick={() => { setConnFocus(undefined); setView('@connections'); }}>已连接的服务</button>}
-        {me?.roles.includes('ws-admin') && <button className={view === '@admin' ? 'active' : ''} onClick={() => setView('@admin')}>管理</button>}
+        <button aria-current={view === 'inbox' ? 'page' : undefined} onClick={() => setView('inbox')}>收件箱{open > 0 && <span className="badge">{open}</span>}</button>
+        {canChat && <button aria-current={view === '@chat' ? 'page' : undefined} onClick={() => { setOpenThread(null); setView('@chat'); }}>对话</button>}
+        {apps.some((a) => launchable(a).length > 0) && <button aria-current={view === '@launch' ? 'page' : undefined} onClick={() => setView('@launch')}>发起</button>}
+        {knowledgeOn && <button aria-current={view === '@mykb' ? 'page' : undefined} onClick={() => setView('@mykb')}>我的知识库</button>}
+        {knowledgeOn && managed.length > 0 && <button aria-current={view === '@kbadmin' ? 'page' : undefined} onClick={() => setView('@kbadmin')}>知识库管理</button>}
+        {memoryOn && <button aria-current={view === '@memory' ? 'page' : undefined} onClick={() => setView('@memory')}>记忆</button>}
+        {connectionsOn && <button aria-current={view === '@connections' ? 'page' : undefined} onClick={() => { setConnFocus(undefined); setView('@connections'); }}>已连接的服务</button>}
+        {me?.roles.includes('ws-admin') && <button aria-current={view === '@admin' ? 'page' : undefined} onClick={() => setView('@admin')}>管理</button>}
         {apps.filter((a) => a.manifest.entry).map((a) => (
-          <button key={a.manifest.name} className={view === a.manifest.name ? 'active' : ''} onClick={() => setView(a.manifest.name)}>{a.manifest.title}</button>
+          <button key={a.manifest.name} aria-current={view === a.manifest.name ? 'page' : undefined} onClick={() => setView(a.manifest.name)}>{a.manifest.title}</button>
         ))}
       </nav>
       <main>
+        {/* every page but a conversation and an app's frame stands in one column (D65) */}
+        <div className="page">
         {error && <p className="error" role="alert">{error}</p>}
         {oauth && <ConnectionCallback api={api} params={oauth} titleOf={connectionTitle} go={finishOAuth} />}
         {!oauth && !ws && <p className="muted">你还不属于任何工作空间。</p>}
         {!oauth && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x))} onOpenRun={canChat ? openConversation : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
-        {!oauth && ws && (view === '@chat' || (view === '@kbdoc' && kbDoc?.back === '@chat')) && <div hidden={view !== '@chat'}><Conversations api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} open={openThread} onOpenConnection={connectionsOn ? (id) => { setConnFocus(id); setView('@connections'); } : undefined} knowledge={knowledgeActions} /></div>}
         {!oauth && ws && view === '@launch' && <Launcher api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} />}
         {!oauth && knowledgeOn && view === '@mykb' && <MyKnowledge api={api} confirm={ui.confirm} notify={notify} onOpen={(id) => { openDocument(id); setView('@kbdoc'); }} />}
         {!oauth && knowledgeOn && managed.length > 0 && view === '@kbadmin' && <KnowledgeAdmin api={api} bases={bases} confirm={ui.confirm} notify={notify} onOpen={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} />}
@@ -200,12 +202,21 @@ export function App(props: { api?: Api }) {
         {!oauth && memoryOn && view === '@memory' && <MemoryView api={api} confirm={ui.confirm} notify={notify} />}
         {!oauth && connectionsOn && view === '@connections' && <ConnectionsView api={api} confirm={ui.confirm} notify={notify} focus={connFocus} />}
         {!oauth && view === '@admin' && me?.roles.includes('ws-admin') && <Admin api={api} workspaces={workspaces} current={ws} notify={notify} onWorkspaces={() => api.workspaces().then(setWorkspaces).catch(() => {})} />}
+        </div>
+        {!oauth && ws && (view === '@chat' || (view === '@kbdoc' && kbDoc?.back === '@chat')) && <div hidden={view !== '@chat'}><Conversations api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} open={openThread} onOpenConnection={connectionsOn ? (id) => { setConnFocus(id); setView('@connections'); } : undefined} knowledge={knowledgeActions} /></div>}
         {!oauth && ws && current && <AppFrame api={api} ws={ws} app={current} ui={ui} contextVersion={0} />}
       </main>
-      <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={`toast ${t.level}`}>{t.message}</div>)}</div>
+      <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={`toast ${lookup(LEVEL_CLASS, t.level)}`}>{t.message}</div>)}</div>
     </div>
   );
 }
+
+/** what the button goes to: the sun in the dark, the moon in the light */
+const ThemeIcon = ({ dark }: { dark: boolean }) => (
+  <svg width={18} height={18} viewBox="0 0 20 20" aria-hidden="true">
+    {dark ? <><circle cx="10" cy="10" r="3.5" /><path d="M10 2v1.5M10 16.5V18M2 10h1.5M16.5 10H18M4.3 4.3l1.1 1.1M14.6 14.6l1.1 1.1M15.7 4.3l-1.1 1.1M5.4 14.6l-1.1 1.1" /></> : <path d="M16.5 11.8A7 7 0 0 1 8.2 3.5a7 7 0 1 0 8.3 8.3Z" />}
+  </svg>
+);
 
 function SignIn({ devMode, oidc, error, onToken }: { devMode: boolean; oidc: OIDC | null; error: string | null; onToken(token: string): void }) {
   const [value, setValue] = useState('');

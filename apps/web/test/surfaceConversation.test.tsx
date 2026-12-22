@@ -185,7 +185,7 @@ describe('reopening a conversation', () => {
     await act(async () => { late(); await new Promise((r) => setTimeout(r, 0)); });
     expect(screen.getAllByRole('group', { name: '金额：总收入' })).toHaveLength(1);
     expect(document.body.textContent).not.toContain('9,999.00');
-    fireEvent.click(screen.getByText('＋ 新对话'));
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新对话' }));
     expect(groups()).toHaveLength(0);
     expect(stored()).not.toMatch(/999900|SH-1|1,151/);
   });

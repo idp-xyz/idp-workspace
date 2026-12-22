@@ -138,7 +138,7 @@ describe('Conversations', () => {
     await screen.findByText('Order 1001 waits for customs.');
     expect(screen.getAllByText('Where is order 1001?').length).toBe(2); // in the list and as the question
     expect(calls.runEvents).toEqual([]); // a finished run is not followed
-    fireEvent.click(screen.getByText('＋ 新对话'));
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新对话' }));
     await waitFor(() => expect(screen.queryByText('Order 1001 waits for customs.')).toBeNull());
   });
 

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Api } from './api.ts';
 import { Markdown } from './agent/markdown.tsx';
+import { PRIORITY_CLASS, lookup } from './classes.ts';
 import { friendly } from './errors.ts';
 import { ReportsSection } from './KnowledgeReports.tsx';
 import { RunSources } from './Sources.tsx';
@@ -97,16 +98,16 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
           <input type="search" aria-label="搜索" placeholder="搜索标题或内容" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
-      {visible.length === 0 && <p className="muted">{filtered ? '没有符合条件的事项。' : tab === 'open' ? '收件箱是空的。' : tab === 'archived' ? '没有归档的事项。' : '还没有事项。'}</p>}
+      {visible.length === 0 && <p className="empty">{filtered ? '没有符合条件的事项。' : tab === 'open' ? '收件箱是空的。' : tab === 'archived' ? '没有归档的事项。' : '还没有事项。'}</p>}
       <ul className="inbox">
         {visible.map((item) => {
           const { base, state, tone } = splitTitle(item.title);
           const run = item.ref.system === 'host' && item.ref.kind === 'run';
           return (
-            <li key={item.itemId} className={`item ${item.readAt ? 'read' : 'unread'} p-${item.priority} ${item.status !== 'open' ? 'closed' : ''}`} onClick={() => !item.readAt && mark(item, { read: true })}>
+            <li key={item.itemId} className={`item ${item.readAt ? 'read' : 'unread'} ${lookup(PRIORITY_CLASS, item.priority)} ${item.status !== 'open' ? 'closed' : ''}`} onClick={() => !item.readAt && mark(item, { read: true })}>
               <div className="item-head">
-                <span className="kind">{kindLabel[item.kind]}</span>
-                {item.priority !== 'normal' && <span className="prio">{priorityLabel[item.priority]}</span>}
+                <span className="kind">{lookup(kindLabel, item.kind)}</span>
+                {item.priority !== 'normal' && <span className="prio">{lookup(priorityLabel, item.priority)}</span>}
                 <strong>{base}</strong>
                 {state && <span className={`state ${tone}`}>{state}</span>}
                 {item.status === 'resolved' && <span className="state done">已处理{item.resolution?.outcome ? `：${item.resolution.outcome}` : ''}</span>}
@@ -121,13 +122,13 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
                 <span title={new Date(item.updatedAt).toLocaleString()}>{ago(item.updatedAt)}</span>
               </div>
               <div className="actions" onClick={(ev) => ev.stopPropagation()}>
-                {item.status === 'open' && item.actions.map((a) => (
-                  <button key={`${a.app}/${a.action}`} disabled={busy === item.itemId} onClick={() => act(item, a)}>{a.label ?? a.action}</button>
+                {item.status === 'open' && item.actions.map((a, i) => (
+                  <button key={`${a.app}/${a.action}`} className={i > 0 ? 'secondary' : undefined} disabled={busy === item.itemId} onClick={() => act(item, a)}>{a.label ?? a.action}</button>
                 ))}
                 {run && onOpenRun && <button className="secondary" onClick={() => onOpenRun(item.ref.id)}>在对话中打开</button>}
                 {!item.archivedAt
-                  ? <button className="secondary" onClick={() => mark(item, { archived: true })}>归档</button>
-                  : <button className="secondary" onClick={() => mark(item, { archived: false })}>取消归档</button>}
+                  ? <button className="ghost" onClick={() => mark(item, { archived: true })}>归档</button>
+                  : <button className="ghost" onClick={() => mark(item, { archived: false })}>取消归档</button>}
               </div>
             </li>
           );

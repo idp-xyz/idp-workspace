@@ -78,13 +78,13 @@ export function MemoryView({ api, confirm, notify }: MemoryProps) {
   const expiry = items.find((m) => m.validUntil);
   return (
     <div>
-      <p className="muted">这些是助手从你的对话里记下的内容，{expiry ? '会保留到到期日，' : ''}可随时删除。</p>
+      <p className="muted lead">这些是助手从你的对话里记下的内容，{expiry ? '会保留到到期日，' : ''}可随时删除。</p>
       {error && <p className="error" role="alert">{error}</p>}
-      {items.length === 0 ? <p className="muted">还没有记忆。和助手聊几句，它会记住。</p> : (
+      {items.length === 0 ? <p className="empty">还没有记忆。和助手聊几句，它会记住。</p> : (
         <>
-          <div className="actions">
+          <div className="actions memory-bar">
             <button className="secondary" disabled={busy} onClick={download}>导出</button>
-            <button className="secondary" disabled={busy} onClick={removeAll}>删除全部</button>
+            <button className="secondary danger" disabled={busy} onClick={removeAll}>删除全部</button>
           </div>
           <ul className="memory">
             {items.map((m) => {
@@ -93,13 +93,13 @@ export function MemoryView({ api, confirm, notify }: MemoryProps) {
               return (
                 <li key={m.id}>
                   <p className="text">{shown}</p>
-                  {long && <button className="secondary" onClick={() => setOpen((o) => ({ ...o, [m.id]: !o[m.id] }))}>{open[m.id] ? '收起' : '显示更多'}</button>}
+                  {long && <button className="ghost" onClick={() => setOpen((o) => ({ ...o, [m.id]: !o[m.id] }))}>{open[m.id] ? '收起' : '显示更多'}</button>}
                   <div className="meta">
                     <span>记于 {day(m.createdAt)}</span>
                     {m.validUntil && <span>到期 {day(m.validUntil)}</span>}
                     {m.ref && <span>来自运行 {m.ref}</span>}
                   </div>
-                  <div className="actions"><button disabled={busy} onClick={() => removeOne(m)}>删除</button></div>
+                  <div className="actions"><button className="ghost danger" disabled={busy} onClick={() => removeOne(m)}>删除</button></div>
                 </li>
               );
             })}

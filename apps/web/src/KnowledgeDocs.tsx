@@ -1,3 +1,4 @@
+import { DOCUMENT_CLASS, INGEST_CLASS, lookup } from './classes.ts';
 import { readableUri } from './knowledge.ts';
 import { plainTitle } from './Sources.tsx';
 import type { KbDocument } from './types.ts';
@@ -13,14 +14,14 @@ const STATUS: Record<string, string> = { active: '现行', superseded: '已被�
 const INGEST: Record<string, string> = { queued: '排队中', running: '转换中', succeeded: '已完成', truncated: '已完成（有省略）', failed: '失败' };
 const REASON: Record<string, string> = { no_text: '没有可抽取的文字', corrupt: '文件已损坏', unsupported: '不支持的格式', limits: '超出处理上限', conversion_timeout: '转换超时', empty_output: '转换没有输出', text_too_large: '文字太多', quota_exceeded: '超出配额' };
 
-export const statusLabel = (d: KbDocument) => STATUS[d.status] ?? text(d.status, 32);
+export const statusLabel = (d: KbDocument) => lookup(STATUS, d.status) || text(d.status, 32);
 
 /** where the conversion of the document's original stands, in words */
 export function ingestLabel(d: KbDocument): string {
   const i = d.ingest;
   if (!i?.state) return '';
-  const base = INGEST[i.state] ?? text(i.state, 32);
-  return i.state === 'failed' && i.error ? `${base}：${REASON[i.error] ?? text(i.error, 64)}` : base;
+  const base = lookup(INGEST, i.state) || text(i.state, 32);
+  return i.state === 'failed' && i.error ? `${base}：${lookup(REASON, i.error) || text(i.error, 64)}` : base;
 }
 
 /** an alias placeholder (a copy that was stored once: duplicate) or an alias whose document is gone (orphaned): neither holds a document of its own */
@@ -35,7 +36,7 @@ const ORPHAN: Record<string, string> = {
 export function orphanNote(d: KbDocument): string {
   if (d.status !== 'orphaned') return '';
   const reason = d.duplicateOf?.reason; // idp-cmi puts it under duplicateOf
-  const why = reason ? (ORPHAN[reason] ?? text(reason, 120)) : '它对应的文档已不在';
+  const why = reason ? (lookup(ORPHAN, reason) || text(reason, 120)) : '它对应的文档已不在';
   return `${why}，请重新上传`;
 }
 
@@ -60,27 +61,27 @@ export interface DocTableProps {
 
 export function DocTable({ docs, busy, onOpen, onRevoke, onReprocess }: DocTableProps) {
   return (
-    <table className="kb-docs">
-      <thead><tr><th>标题</th><th>位置</th><th>版本</th><th>状态</th><th>转换</th><th>类别</th><th>生效日期</th><th>负责人</th><th>复核日期</th><th /></tr></thead>
+    <div className="table"><table className="kb-docs">
+      <thead><tr><th>标题</th><th>位置</th><th>版本</th><th>状态</th><th>转换</th><th>类别</th><th>生效日期</th><th>负责人</th><th>复核日期</th><th className="actions" /></tr></thead>
       <tbody>
         {docs.map((d) => (
           <tr key={d.documentId} className={d.status === 'revoked' ? 'closed' : ''}>
             <td><button className="link" onClick={() => onOpen(d.documentId)}>{text(d.title, 200) || '（无标题）'}</button></td>
             <td className="uri">{clip(readableUri(d.uri), 300)}</td>
             <td>{d.version ?? ''}</td>
-            <td>{statusLabel(d)}</td>
-            <td><span>{ingestLabel(d) || orphanNote(d)}</span></td>
+            <td><span className={`state ${lookup(DOCUMENT_CLASS, d.status)}`}>{statusLabel(d)}</span></td>
+            <td><span className={lookup(INGEST_CLASS, d.ingest?.state) || undefined}>{ingestLabel(d) || orphanNote(d)}</span></td>
             <td>{text(d.docType, 64)}</td>
             <td>{day(d.validFrom)}</td>
             <td>{text(d.owner, 128)}</td>
             <td>{day(d.reviewDue)}</td>
             <td className="actions">
               {canReprocess(d) && <button className="secondary" disabled={busy === d.documentId} onClick={() => onReprocess(d)}>重新处理</button>}
-              {d.status !== 'revoked' && <button className="secondary" disabled={busy === d.documentId} onClick={() => onRevoke(d)}>撤回</button>}
+              {d.status !== 'revoked' && <button className="ghost danger" disabled={busy === d.documentId} onClick={() => onRevoke(d)}>撤回</button>}
             </td>
           </tr>
         ))}
       </tbody>
-    </table>
+    </table></div>
   );
 }

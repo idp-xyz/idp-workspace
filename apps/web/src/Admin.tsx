@@ -58,18 +58,18 @@ function Members({ api, workspaces, current, notify, onWorkspaces }: AdminProps)
       {current && (
         <>
           <h2>{current.displayName} 的成员</h2>
-          <table>
-            <thead><tr><th>成员</th><th>工作空间角色</th><th /></tr></thead>
+          <div className="table"><table>
+            <thead><tr><th>成员</th><th>工作空间角色</th><th className="actions" /></tr></thead>
             <tbody>
               {members.map((m) => (
                 <tr key={m.subject}>
                   <td>{m.subject}</td>
                   <td>{m.roles.join('、') || '—'}</td>
-                  <td><button className="secondary" onClick={() => run(async () => { await api.removeMember(current.name, m.subject); load(); }, `已移除 ${m.subject}`)}>移除</button></td>
+                  <td className="actions"><button className="ghost danger" onClick={() => run(async () => { await api.removeMember(current.name, m.subject); load(); }, `已移除 ${m.subject}`)}>移除</button></td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <form className="row" onSubmit={(e) => { e.preventDefault(); run(async () => {
             await api.putMember(current.name, subject.trim(), roles.split(/[,，\s]+/).filter(Boolean)); setSubject(''); setRoles(''); load();
           }, '成员已保存'); }}>
@@ -119,39 +119,39 @@ function Apps({ api, current, notify }: AdminProps) {
         }}>发布</button>
       </div>
       <h2>已发布的版本</h2>
-      <table>
-        <thead><tr><th>应用</th><th>版本</th><th>状态</th><th>动作</th><th /></tr></thead>
+      <div className="table"><table>
+        <thead><tr><th>应用</th><th>版本</th><th>状态</th><th>动作</th><th className="actions" /></tr></thead>
         <tbody>
           {releases.map((r) => (
             <tr key={`${r.name}@${r.version}`}>
               <td>{r.manifest.title} <span className="muted">({r.name})</span></td>
               <td>{r.version}</td>
-              <td>{r.status === 'published' ? '已发布' : `已撤销：${r.revocation?.reason ?? ''}`}</td>
+              <td><span className={r.status === 'published' ? 'state done' : 'state failed'}>{r.status === 'published' ? '已发布' : `已撤销：${r.revocation?.reason ?? ''}`}</span></td>
               <td>{r.manifest.actions.map((a) => a.name).join('、') || '—'}</td>
-              <td>{r.status === 'published' && <button className="secondary" onClick={() => {
+              <td className="actions">{r.status === 'published' && <button className="ghost danger" onClick={() => {
                 const reason = window.prompt(`撤销 ${r.name} ${r.version} 的理由`);
                 if (reason) run(() => api.revoke(r.name, r.version, reason), '已撤销');
               }}>撤销</button>}</td>
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
       {current && (
         <>
           <h2>{current.displayName} 中的安装</h2>
-          <table>
-            <thead><tr><th>应用</th><th>版本</th><th>状态</th><th /></tr></thead>
+          <div className="table"><table>
+            <thead><tr><th>应用</th><th>版本</th><th>状态</th><th className="actions" /></tr></thead>
             <tbody>
               {installed.map((i) => (
                 <tr key={i.installationId}>
                   <td>{i.app}</td><td>{i.version}（第 {i.revision} 版配置）</td>
-                  <td>{i.releaseStatus === 'published' ? '可用' : '版本已撤销，不可用'}</td>
-                  <td><button className="secondary" onClick={() => run(() => api.uninstall(current.name, i.app), '已卸载')}>卸载</button></td>
+                  <td><span className={i.releaseStatus === 'published' ? 'state done' : 'state failed'}>{i.releaseStatus === 'published' ? '可用' : '版本已撤销，不可用'}</span></td>
+                  <td className="actions"><button className="ghost danger" onClick={() => run(() => api.uninstall(current.name, i.app), '已卸载')}>卸载</button></td>
                 </tr>
               ))}
               {installed.length === 0 && <tr><td colSpan={4} className="muted">还没有安装任何应用。</td></tr>}
             </tbody>
-          </table>
+          </table></div>
           <div className="row">
             <select aria-label="安装哪个版本" value={pick} onChange={(e) => setPick(e.target.value)}>
               <option value="">选择要安装的版本…</option>
@@ -178,14 +178,14 @@ function Audit({ api, notify }: AdminProps) {
   return (
     <>
       <h2>管理审计</h2>
-      <table>
+      <div className="table"><table>
         <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th></tr></thead>
         <tbody>
           {events.map((ev) => (
             <tr key={ev.id}><td>{new Date(ev.at).toLocaleString()}</td><td>{ev.subject}</td><td>{ev.action}</td><td className="mono">{ev.resourceId ?? ''}</td></tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </>
   );
 }

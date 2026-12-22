@@ -97,10 +97,10 @@ export function Launcher({ api, ws, apps, confirm, notify }: LauncherProps) {
   }, [api, ws]);
   if (roles === undefined) return <p className="muted">正在读取你在本工作空间的角色…</p>;
   const offered = apps.flatMap((app) => launchable(app, roles).map((contract) => ({ app, contract })));
-  if (offered.length === 0) return <p className="muted">已安装的应用里没有可以直接发起的动作。</p>;
+  if (offered.length === 0) return <p className="empty">已安装的应用里没有可以直接发起的动作。</p>;
   return (
     <div className="launcher">
-      <p className="muted">发起后，结果会回到收件箱。</p>
+      <p className="muted lead">发起后，结果会回到收件箱。</p>
       {offered.map(({ app, contract }) => (
         <ActionForm key={`${app.manifest.name}/${contract.name}`} api={api} ws={ws} app={app} contract={contract} confirm={confirm} notify={notify} />
       ))}
@@ -151,10 +151,14 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
   };
   return (
     <form className="launch" aria-label={`${app.manifest.title}：${contract.title}`} onSubmit={submit}>
-      <div className="item-head"><span className="kind">{app.manifest.title}</span><strong>{contract.title}</strong></div>
-      {contract.description && <p className="muted">{contract.description}</p>}
-      {fields.map((f) => <FieldInput key={f.name} field={f} value={values[f.name]} onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))} />)}
-      <div className="actions"><button type="submit" disabled={busy}>发起</button>{contract.target.kind === 'host.run' && thread && <button type="button" className="secondary" onClick={newConversation} title={`对话 ${thread}`}>新对话</button>}{contract.target.kind === 'host.run' && thread && <span className="muted"> 对话中（Agent 记得这次会话里说过的话）</span>}</div>
+      <div className="launch-head">
+        <div className="item-head"><span className="kind">{app.manifest.title}</span><strong>{contract.title}</strong></div>
+        {contract.description && <p className="muted">{contract.description}</p>}
+      </div>
+      <div className="launch-form">
+        {fields.map((f) => <FieldInput key={f.name} field={f} value={values[f.name]} onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))} />)}
+        <div className="actions"><button type="submit" disabled={busy}>发起</button>{contract.target.kind === 'host.run' && thread && <button type="button" className="secondary" onClick={newConversation} title={`对话 ${thread}`}>新对话</button>}{contract.target.kind === 'host.run' && thread && <span className="muted"> 对话中（Agent 记得这次会话里说过的话）</span>}</div>
+      </div>
     </form>
   );
 }
