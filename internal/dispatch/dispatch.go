@@ -13,10 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"idp-workspace/internal/authorization"
@@ -29,6 +32,14 @@ const (
 	AuthForward = "forward" // the caller's own token (the identity provider issues it for the downstream audience too)
 	AuthStatic  = "static"  // a service token from a file
 )
+
+// DialTimeout is how long a connection to a downstream may take to open (D87): an address that drops packets is given up then, whatever time the call
+// itself has.
+const DialTimeout = 5 * time.Second
+
+// DefaultHostCreateTimeout: idp-host bounds the outside calls of a creation at 20 s (its D329) and waits at most 5 s for the tenant's turn; this server
+// has 60 s to answer the page.
+const DefaultHostCreateTimeout = 30 * time.Second
 
 // Downstream is one configured system.
 type Downstream struct {
@@ -89,7 +100,11 @@ func (d *Downstream) bearer(p authorization.Principal) (string, error) {
 // TARGET_UNAVAILABLE.
 type Dispatcher struct {
 	Host *Downstream
-	EER  *Downstream
+	// HostCreateTimeout is how long the one request that creates a run may take (D87); 0 = DefaultHostCreateTimeout. Every other call to idp-host has
+	// Host.Timeout.
+	HostCreateTimeout time.Duration
+	Log               *slog.Logger // where a run found after its creation went unanswered is noted; nil = slog.Default()
+	EER               *Downstream
 	// EERTenant is the tenant id idp-eer expects in request bodies (its own mapping, not the
 	// workspace's tenant).
 	EERTenant string
@@ -130,6 +145,8 @@ type Failure struct {
 	Status  int // the downstream HTTP status, 0 when it was not reached
 	// Cause is why, for the log and for nobody else: it may name an address or a file (transport.Cause). Never a token, never a body.
 	Cause error
+	// said is the downstream's own message. It is never told: it is compared with sentences the workspace knows.
+	said string
 }
 
 func (f *Failure) Error() string { return f.Code + ": " + f.Message }
@@ -218,13 +235,72 @@ func (d *Dispatcher) startRun(ctx context.Context, r Request) (json.RawMessage, 
 	if props != nil {
 		body["forwardedProps"] = props
 	}
+	token, err := d.Host.bearer(r.Principal)
+	if err != nil {
+		return nil, d.Host.noCredential(err)
+	}
 	var out hostRun
-	status, f := d.call(ctx, d.Host, r.Principal, http.MethodPost, "/v1/agents/"+url.PathEscape(r.Action.Target.Agent)+"/runs", runID, body, &out)
+	var sent atomic.Bool
+	status, f := d.Host.send(ctx, token, d.createTimeout(), http.MethodPost, "/v1/agents/"+url.PathEscape(r.Action.Target.Agent)+"/runs", runID, body, &out, &sent)
+	if f != nil && sent.Load() && (f.Status < 300 || f.Status >= 500) { // no answer, none that can be read, or the answer of something that failed: the run may exist (D88)
+		if made, st := d.madeRun(ctx, token, runID); made != nil {
+			d.log().Warn("idp-host made a run and did not say so; it was found by its id", "run", runID, "code", f.Code, "status", f.Status)
+			out, status, f = *made, st, nil
+		}
+	}
 	if f != nil {
+		if f.Status == http.StatusConflict && f.said == threadBusy { // D90
+			f.Message += ": " + threadBusy
+		}
 		return nil, f
 	}
 	res, _ := json.Marshal(map[string]any{"system": "host", "kind": "run", "id": out.RunID, "threadId": out.ThreadID, "status": out.Status, "httpStatus": status})
 	return res, nil
+}
+
+// threadBusy is what idp-host says when the conversation's last run has not ended. Its code, CONFLICT, is also that of a conversation of another agent,
+// and the page has to tell them apart. A host that says it in other words is told as before, by the code alone.
+const threadBusy = "a run is still in progress on this thread"
+
+func (d *Dispatcher) createTimeout() time.Duration {
+	if d.HostCreateTimeout > 0 {
+		return d.HostCreateTimeout
+	}
+	return DefaultHostCreateTimeout
+}
+
+func (d *Dispatcher) log() *slog.Logger {
+	if d.Log != nil {
+		return d.Log
+	}
+	return slog.Default()
+}
+
+const (
+	madeRunWithin = 5 * time.Second // both questions of madeRun together
+	madeRunAgain  = time.Second     // between them: the creation may be at its commit
+)
+
+// madeRun asks idp-host for the run that a creation without a usable answer may have made (D88): its id is the invocation's, so there is nothing to
+// guess. It asks a second time when the first answer is that there is none. The member's browser may be gone: the questions do not end with ctx.
+func (d *Dispatcher) madeRun(ctx context.Context, token, runID string) (*hostRun, int) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), madeRunWithin)
+	defer cancel()
+	for again := false; ; again = true {
+		var out hostRun
+		status, f := d.Host.send(ctx, token, madeRunWithin, http.MethodGet, "/v1/runs/"+runID, "", nil, &out, nil)
+		if f == nil && out.RunID == runID {
+			return &out, status
+		}
+		if status != http.StatusNotFound || again {
+			return nil, status
+		}
+		select {
+		case <-time.After(madeRunAgain):
+		case <-ctx.Done():
+			return nil, status
+		}
+	}
 }
 
 // fileOptions are the run's file options for idp-host (idp.telos.host 1.11.0 RunOptions, D23, D28): each attached file with a
@@ -420,6 +496,15 @@ func (ds *Downstream) Do(ctx context.Context, p authorization.Principal, method,
 	if timeout == 0 {
 		timeout = 10 * time.Second
 	}
+	return ds.send(ctx, token, timeout, method, path, idempotencyKey, body, out, nil)
+}
+
+// send is Do with a credential at hand and a time limit of the call's own. sent, when given, is set once the request's head was written to a
+// connection: from then on the downstream may have acted on it, whatever comes back.
+func (ds *Downstream) send(ctx context.Context, token string, timeout time.Duration, method, path, idempotencyKey string, body, out any, sent *atomic.Bool) (int, *Failure) {
+	if sent != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }})
+	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var rd io.Reader
@@ -458,8 +543,10 @@ func (ds *Downstream) Do(ctx context.Context, p authorization.Principal, method,
 			kind = "TARGET_UNAVAILABLE"
 		}
 		// the page and the operator go by the status and the code (D80): they stay, only the address is a name
-		return resp.StatusCode, failure(kind, resp.StatusCode, "%s answered %d %s", ds.name(), resp.StatusCode, workspace.NoAddress(code)).
+		f := failure(kind, resp.StatusCode, "%s answered %d %s", ds.name(), resp.StatusCode, workspace.NoAddress(code)).
 			because(fmt.Errorf("%s answered %d %s", ds.Endpoint, resp.StatusCode, code))
+		f.said = downstreamMessage(answer)
+		return resp.StatusCode, f
 	}
 	if out != nil && len(answer) > 0 {
 		if err := json.Unmarshal(answer, out); err != nil {
@@ -483,6 +570,17 @@ func downstreamCode(raw []byte) string {
 		return e.Error.Code
 	}
 	return e.Code
+}
+
+// downstreamMessage is the message of {"error":{"message"}}, "" when there is none.
+func downstreamMessage(raw []byte) string {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &e)
+	return e.Error.Message
 }
 
 // Open sends one request for p with a streamed body and returns the live response: the caller reads and closes its body. No

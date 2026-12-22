@@ -53,6 +53,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -178,7 +179,8 @@ func downstream(name string, d *config.Downstream) (*dispatch.Downstream, error)
 	if err != nil {
 		return nil, err
 	}
-	out := &dispatch.Downstream{Name: name, Endpoint: d.Endpoint, Auth: d.Auth, Timeout: d.Timeout, HTTP: &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: tlsCfg}}}
+	out := &dispatch.Downstream{Name: name, Endpoint: d.Endpoint, Auth: d.Auth, Timeout: d.Timeout,
+		HTTP: &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: tlsCfg, DialContext: (&net.Dialer{Timeout: dispatch.DialTimeout}).DialContext}}}
 	switch d.Auth {
 	case dispatch.AuthStatic:
 		out.Token = d.Token
@@ -227,11 +229,12 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("IDP_WORKSPACE_CONFIG: %w", err)
 	}
-	d := &dispatch.Dispatcher{}
+	d := &dispatch.Dispatcher{Log: log}
 	if h := cfg.Targets.Host; h != nil {
-		if d.Host, err = downstream("idp-host", h); err != nil {
+		if d.Host, err = downstream("idp-host", &h.Downstream); err != nil {
 			return fmt.Errorf("targets.host: %w", err)
 		}
+		d.HostCreateTimeout = h.CreateTimeout
 	}
 	var cmi *dispatch.Downstream
 	if c := cfg.Targets.CMI; c != nil { // ADR-0001 D21

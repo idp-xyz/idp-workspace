@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"idp-workspace/internal/transport"
 )
@@ -126,6 +127,30 @@ func TestAnUnreadableCredentialDoesNotNameItsFile(t *testing.T) {
 		}
 		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(transport.Cause(err), missing) {
 			t.Errorf("%s: the log is told %q", name, transport.Cause(err))
+		}
+	}
+}
+
+// D87: how long a creation may take is idp-host's alone, and leaves this server the time to answer the page.
+func TestLoadTheHostsCreateTimeout(t *testing.T) {
+	f, err := Load(write(t, "c.yaml", `targets: {host: {endpoint: "https://h", timeout: 7s, createTimeout: 25s}}`))
+	if err != nil || f.Targets.Host.CreateTimeout != 25*time.Second || f.Targets.Host.Timeout != 7*time.Second || f.Targets.Host.Auth != "forward" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if f, err := Load(write(t, "d.yaml", `targets: {host: {endpoint: "https://h"}}`)); err != nil || f.Targets.Host.CreateTimeout != 0 {
+		t.Fatalf("not set is the default of the dispatcher: %+v %v", f, err)
+	}
+	ex := `auth: exchange, exchange: {tokenUrl: "https://idp/token", clientId: "c", clientSecretFile: "/s", audience: "a"}`
+	for _, bad := range []string{
+		`targets: {host: {endpoint: "https://h", createTimeout: -1s}}`,
+		`targets: {host: {endpoint: "https://h", createTimeout: 41s}}`,
+		`targets: {host: {endpoint: "https://h", createTimeout: soon}}`,
+		`targets: {eer: {endpoint: "https://e", tenantId: "t", createTimeout: 25s}}`,
+		`targets: {cmi: {endpoint: "https://c", createTimeout: 25s}}`,
+		`targets: {connections: {endpoint: "http://b:8681", ` + ex + `, publicUrl: "https://w.example", createTimeout: 25s}}`,
+	} {
+		if _, err := Load(write(t, "bad.yaml", bad)); err == nil {
+			t.Errorf("accepted %s", bad)
 		}
 	}
 }

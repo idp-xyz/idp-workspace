@@ -25,8 +25,8 @@ type File struct {
 
 // Targets are the systems that own decisions.
 type Targets struct {
-	Host *Downstream `yaml:"host"`
-	EER  *EER        `yaml:"eer"`
+	Host *Host `yaml:"host"`
+	EER  *EER  `yaml:"eer"`
 	// CMI is idp-cmi, read and revoked as the member for "my memory" (ADR-0001 D21); absent = the
 	// memory endpoints answer 404 NOT_CONFIGURED.
 	CMI *Downstream `yaml:"cmi"`
@@ -82,6 +82,16 @@ func (x *Exchange) Secret() (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+// maxCreateTimeout leaves the rest of the 60 s in which the server answers a request to the credential's exchange before the creation and to the
+// question for the run after it.
+const maxCreateTimeout = 40 * time.Second
+
+// Host adds how long the request that creates a run may take (ADR-0001 D87); the other calls to idp-host have timeout.
+type Host struct {
+	Downstream    `yaml:",inline"`
+	CreateTimeout time.Duration `yaml:"createTimeout"` // 0: dispatch.DefaultHostCreateTimeout
+}
+
 // EER adds the tenant id idp-eer expects in its request bodies.
 type EER struct {
 	Downstream `yaml:",inline"`
@@ -113,6 +123,9 @@ func Load(path string) (*File, error) {
 	if d := f.Targets.Host; d != nil {
 		if err := d.check("targets.host"); err != nil {
 			return nil, err
+		}
+		if d.CreateTimeout < 0 || d.CreateTimeout > maxCreateTimeout {
+			return nil, fmt.Errorf("targets.host: createTimeout must be between 0 (the default) and %s: this server has 60s to answer the page", maxCreateTimeout)
 		}
 	}
 	if d := f.Targets.CMI; d != nil {

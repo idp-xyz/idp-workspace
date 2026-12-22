@@ -187,6 +187,19 @@ describe('Conversations', () => {
   });
 });
 
+describe('a message in a conversation whose run goes on (D90)', () => {
+  it('is said to have to wait, not to be another agent\'s', async () => {
+    const { api } = fakeApi();
+    (api as unknown as { invoke: unknown }).invoke = async () => { throw new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 409 CONFLICT: a run is still in progress on this thread'); };
+    render(<Conversations {...props(api)} />);
+    await screen.findByText('还没有对话');
+    fireEvent.change(screen.getByLabelText('消息'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByLabelText('发送'));
+    await screen.findByText(/这条对话里上一次运行还没有结束，请等它结束或先停止它/);
+    expect(screen.queryByText(/另一个智能体/)).toBeNull();
+  });
+});
+
 describe('a quota of the target (D81)', () => {
   it('is told in the conversation as in the launcher', async () => {
     const { api } = fakeApi();

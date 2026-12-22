@@ -34,6 +34,12 @@ describe('friendly', () => {
     expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 404 NOT_FOUND'))).toBe('目标系统里没有这个智能体');
     expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-eer answered 422 HTTP_422'))).toBe('目标系统拒绝了这次调用（idp-eer answered 422 HTTP_422）');
   });
+  it('tells a conversation whose run goes on from one of another agent (D90)', () => {
+    const goesOn = 'idp-host answered 409 CONFLICT: a run is still in progress on this thread';
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', goesOn), '问订单助手 失败')).toBe('问订单助手 失败：这条对话里上一次运行还没有结束，请等它结束或先停止它');
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 409 CONFLICT'))).toBe('目标系统因当前状态拒绝：这条对话可能属于另一个智能体（开一个新对话），或该智能体还没有已发布的版本');
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-eer answered 409 approval_state_conflict'))).toContain('目标系统因当前状态拒绝');
+  });
   it('names a run\'s end', () => {
     expect(runFailure('RUN_TIMEOUT', '')).toBe('智能体超过了运行时限');
     expect(runFailure('CANCELED', 'canceled by the owner')).toBe('已取消');

@@ -1267,3 +1267,18 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **idp-eer 改了 schema 时**：把三个文件重新逐字节拷过来，跑 `go test ./internal/dispatch`，红了就改 `eerDecision`。
 
 **拿掉实验**：请求里去掉 `actor_id`，批准与拒绝两个用例都红（`missing property 'actor_id'`）。
+
+## 48. D87–D90：等 idp-host 创建运行，以及没有等到时（第 21 批，2026-12-22；设计在平台仓库 `docs/adr/host-rewrite-latency-design.md` 第 4 节；idp-host 一侧是它的 D328–D330）
+
+创建运行的请求里，idp-host 要换令牌、读工具目录、可能还调一次模型改写问题、向 idp-cmi 解析，合计可以超过 Workspace 原来的 10 秒。超时之后页面说"目标系统暂时不可用"，而运行可能已经建好：成员看不到它，也停不了它，它占着并发的名额。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D87 | **创建运行的那一次 POST 有自己的时限，`targets.host.createTimeout`，缺省 30 秒，至多 40 秒；所有下游的连接 5 秒打不开就放弃。** 键在 host 自己的类型上，`eer`、`cmi`、`connections` 写了它启动失败。其余对 idp-host 的请求仍用 `timeout` | idp-host 把对外的调用限在 20 秒，再加至多 5 秒的排队；本服务的写超时是 60 秒，要给之前的换令牌（10 秒）和之后的询问（5 秒）留出来，所以有上限。原来没有拨号超时，包被丢弃的地址会等满整个时限 |
+| D88 | **没有得到回答的创建，去问那个运行在不在。** 请求头已经写到连接上之后没有回答、回答读不懂、或得到 5xx：用同一个凭据 `GET /v1/runs/{运行号}`，运行号由调用号决定，不用猜。200 就按成功处理，运行号、会话号、状态取自它；404 隔 1 秒再问一次（提交可能正在进行）；还是没有，原来的失败不变。两次合计至多 5 秒，不随请求取消。没有凭据、连接没打开时不问；4xx 是回答，不问 | 重发 POST 不行：新会话不查重放，得到的是"运行已存在"的冲突 |
+| D89 | **目标系统动作之后要留下的东西，不靠页面还在等。** 写收件箱条目、开始跟随、记调用，用不随请求取消的上下文，至多 10 秒；三种目标都是。动作失败时照旧用请求的上下文 | 浏览器在 idp-host 回答之后离开，条目与调用记录以前都会丢。失败的不改：一个因为浏览器离开而中断的请求若记成失败，同一个 `Idempotency-Key` 重试就只会得到那次失败 |
+| D90 | **"上一次运行还没有结束"有自己的说法**："这条对话里上一次运行还没有结束，请等它结束或先停止它"。idp-host 对它与"会话属于另一个智能体"用同一个 `CONFLICT`，只有文字不同，而 D80 之后 Workspace 只转述状态码与错误码。现在 `dispatch` 把 idp-host 的文字与已知的那一句**整句比对**，相同才在信息后面加上这一句（`idp-host answered 409 CONFLICT: a run is still in progress on this thread`）；idp-host 的文字本身仍然从不转述 | 超时之后在同一个会话上重试，得到的就是它，以前被说成"可能属于另一个智能体" |
+
+**知道并接受的**：idp-host 自己答的 5xx（例如 `onError: fail` 的 502）也会问两次，失败晚 1 秒多到。没有任何回答时最长约 45 秒（换令牌 10 秒、创建 30 秒、询问 5 秒）。idp-host 改了那句话，页面就退回原来的说法。两次询问之后才提交的运行仍会成为没人跟的运行。
+
+**拿掉实验**：不去询问，`TestARunTheHostDidMakeIsAdopted` 全部红（集成测试 `TestARunMadeWithoutAnAnswerIsTheMembers` 在实现之前是红的）；不问第二次，"a moment later" 与 "the failure stands after a second question" 红；询问随请求取消，"browser left" 红；没发出去也问，"never sent" 红；其余请求也用创建的时限，"the other calls keep theirs" 红；创建用普通的时限，"an answer later…" 红；跟随或记调用用请求的上下文，`TestABrowserThatLeavesDoesNotLoseARunThatWasStarted` 红；去掉拨号超时，`TestADroppedConnectionIsGivenUpAtTheDialTimeout` 红（12 秒）。

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -56,7 +57,7 @@ func (a *API) web(w http.ResponseWriter, r *http.Request) {
 }
 
 // follow puts the "running" item and follows the run in the background (D11).
-func (a *API) follow(r *http.Request, p authorization.Principal, workspaceID, title string, result json.RawMessage, wctx *workspace.WorkContext) {
+func (a *API) follow(ctx context.Context, p authorization.Principal, workspaceID, title string, result json.RawMessage, wctx *workspace.WorkContext) {
 	var res struct {
 		ID       string `json:"id"`
 		ThreadID string `json:"threadId"`
@@ -72,7 +73,7 @@ func (a *API) follow(r *http.Request, p authorization.Principal, workspaceID, ti
 	if wctx != nil {
 		run.Entities = wctx.Entities
 	}
-	if err := a.Runs.Started(r.Context(), run); err != nil {
+	if err := a.Runs.Started(ctx, run); err != nil {
 		a.Log.Warn("run item not put into the inbox", "run", res.ID, "error", err)
 		return
 	}

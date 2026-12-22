@@ -196,6 +196,11 @@ describe('Launcher', () => {
       fireEvent.click(f.start);
       await waitFor(() => expect(f.notify).toHaveBeenCalledTimes(3));
       expect(f.notify).toHaveBeenLastCalledWith('审阅 失败：现在任务太多，或今天的用量已经用完，请稍后再试', 'error');
+      f.invoke.mockRejectedValueOnce(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 409 CONFLICT: a run is still in progress on this thread')); // D90
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.notify).toHaveBeenCalledTimes(4));
+      expect(f.notify).toHaveBeenLastCalledWith('审阅 失败：这条对话里上一次运行还没有结束，请等它结束或先停止它', 'error');
     });
   });
 

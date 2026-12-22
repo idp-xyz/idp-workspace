@@ -27,6 +27,7 @@ export function friendly(e: unknown, what = ''): string {
       // D81: idp-host has one code for too many runs at once and for the day's allowance; a bare 429 may be an app's backend's
       if (/\bQUOTA_EXCEEDED\b/.test(m)) return `${prefix}现在任务太多，或今天的用量已经用完，请稍后再试`;
       if (/403|FORBIDDEN|DELEGATION_REFUSED/.test(m)) return `${prefix}目标系统拒绝了你：你没有运行这个智能体的权限（需要 host-user 角色），请联系管理员`;
+      if (m.includes('a run is still in progress on this thread')) return `${prefix}这条对话里上一次运行还没有结束，请等它结束或先停止它`; // D90
       if (/409|CONFLICT/.test(m)) return `${prefix}目标系统因当前状态拒绝：这条对话可能属于另一个智能体（开一个新对话），或该智能体还没有已发布的版本`;
       if (/404|NOT_FOUND/.test(m)) return `${prefix}目标系统里没有这个智能体`;
       return `${prefix}目标系统拒绝了这次调用（${noAddress(m)}）`;

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"idp-workspace/adapters/store/postgres"
 	"idp-workspace/internal/authorization"
@@ -36,6 +38,9 @@ var threadIDRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 // maxAttachments is how many files one action may name (idp-host takes at most 10 per run).
 const maxAttachments = 10
+
+// keepWithin bounds what is written after an action was taken: the run's item and the invocation.
+const keepWithin = 10 * time.Second
 
 func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, error) {
 	raw, err := readBody(r)
@@ -163,6 +168,7 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 	}
 	result, f := a.Dispatcher.Dispatch(r.Context(), dispatch.Request{InvocationID: v.ID, Principal: p, Workspace: m.Workspace, App: inst.App, AppVersion: inst.Version,
 		Action: *contract, Input: input, Item: item, Context: wctx, Files: attached, FileFields: schema.FileFields(contract.Input)})
+	kctx := r.Context()
 	if f != nil {
 		v.Status, v.Error = workspace.InvocationFailed, &workspace.Problem{Code: f.Code, Message: f.Message}
 		if f.Cause != nil { // D80: the record and the answer say what failed, the log where and why
@@ -170,17 +176,21 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		}
 	} else {
 		v.Status, v.Result = workspace.InvocationSucceeded, result
+		// D89: the target has acted; what the workspace keeps of it does not depend on the page still waiting for the answer
+		var done context.CancelFunc
+		kctx, done = context.WithTimeout(context.WithoutCancel(r.Context()), keepWithin)
+		defer done()
 		for i, f := range attached { // D41: what was sent with the run, in the order of idp.host/attachments (dispatch.fileOptions)
 			v.Files = append(v.Files, workspace.RunFile{Position: i + 1, FileID: f.ID, Name: f.Name, MediaType: f.MediaType})
 		}
 		if contract.Target.Kind == workspace.TargetHostRun && a.Runs != nil {
-			a.follow(r, p, m.Workspace.ID, contract.Title, result, wctx)
+			a.follow(kctx, p, m.Workspace.ID, contract.Title, result, wctx)
 		}
 	}
 	if a.invocations != nil {
 		a.invocations.Inc(contract.Target.Kind, v.Status)
 	}
-	out, replayed, err := a.Store.RecordInvocation(r.Context(), p.Tenant, v, key, requestHash)
+	out, replayed, err := a.Store.RecordInvocation(kctx, p.Tenant, v, key, requestHash)
 	if err != nil {
 		return 0, nil, err
 	}
