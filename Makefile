@@ -6,7 +6,7 @@ S3_IMAGE  ?= ghcr.io/idp-xyz/mirror:docker.io__rustfs__rustfs__1.0.4-glibc
 S3_DIGEST ?= sha256:a9b705b9256be756802a60f3498abdc543918b5b5a4437a57a541e89e733c74d
 S3_NAME   ?= idp-workspace-test-s3
 
-.PHONY: build test vet test-integration test-bridge test-web pg-up pg-down s3-up s3-down
+.PHONY: build test vet test-integration test-bridge test-web test-web-build audit-web pg-up pg-down s3-up s3-down
 
 build:
 	go build -o bin/ ./cmd/...
@@ -26,6 +26,14 @@ test-web:
 	npm ci --ignore-scripts --no-audit --no-fund
 	npm run typecheck
 	npm test
+
+# The built shell (ADR-0001 D47): the surface renderer is not in the main bundle and the main bundle has not grown; after make test-web
+test-web-build:
+	node apps/web/scripts/build-check.mjs
+
+# Advisories of the dependencies that ship (D48): high and critical fail, except the dated entries of apps/web/scripts/audit-allow.json
+audit-web:
+	node apps/web/scripts/audit.mjs
 
 test-integration: pg-up s3-up
 	@PORT=$$(docker port $(PG_NAME) 5432/tcp | head -1 | sed 's/.*://'); \

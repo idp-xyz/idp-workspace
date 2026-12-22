@@ -58,6 +58,8 @@ export function runFailure(code: string, message: string): string {
     case 'MODEL_ERROR': return `模型调用失败${message ? '：' + noAddress(message) : ''}`;
     case 'CONTEXT_UNAVAILABLE': return '取不到企业知识，运行被拒绝';
     case 'GUARD_BLOCKED': return '输出被内容护栏拦下';
+    case 'surface.fetch_failed': return '这个界面的数据没能取到，请稍后再试';
+    case 'surface.source_unusable': return '这个界面的数据来源在这里用不了，请联系管理员';
     default: return [code, noAddress(message)].filter(Boolean).join(' ') || '运行失败';
   }
 }

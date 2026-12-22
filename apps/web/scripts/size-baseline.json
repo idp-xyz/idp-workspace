@@ -1,0 +1,1 @@
+{ "what": "gzip level 9 size (node zlib, as build-check.mjs measures) of the JavaScript the shell loads at start (entry and its static imports), built at 27c02e1, before the surface (ADR-0001 D47)", "mainGzip": 113942 }

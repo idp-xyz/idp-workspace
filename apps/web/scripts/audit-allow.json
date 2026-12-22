@@ -1,0 +1,7 @@
+[
+  {
+    "id": "GHSA-mrhx-c7xc-m3w5",
+    "until": "2027-01-19",
+    "why": "zod < 4.6.6 (memory exhaustion on very large constrained collections). @a2ui/react 0.16.1 needs zod 3; the surface's input is bounded (256 KiB, 64 nodes, 1000 rows) before zod sees it. ADR-0001 D48: move to @a2ui/react 0.17.2 or later and remove this entry."
+  }
+]

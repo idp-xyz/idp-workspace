@@ -2,7 +2,7 @@ name: CI
 
 # The merge gate of idp-workspace: formatting and vet, unit and contract tests (race detector on), the
 # integration suite against a throwaway PostgreSQL (the Makefile starts it in Docker), the frontend
-# (bridge SDK and web shell: type check and tests), and the compose end-to-end of the image with the
+# (bridge SDK and web shell: type check, tests, the build check and npm audit), and the compose end-to-end of the image with the
 # web shell driven in a real Chromium. The joint run with idp-host (HOST=1) needs the idp-host images
 # built from that repository and is not run here.
 
@@ -42,6 +42,10 @@ jobs:
         run: make test-integration
       - name: Frontend (bridge SDK and web shell)
         run: make test-web
+      - name: Frontend build (the surface renderer stays out of the main bundle)
+        run: make test-web-build
+      - name: Known vulnerabilities in the frontend's dependencies (npm audit, dated allow list)
+        run: make audit-web
       - name: Chromium for the browser smoke test
         run: npx playwright-core install --with-deps chromium
       - name: Compose end-to-end (image with the web shell + PostgreSQL, browser smoke)

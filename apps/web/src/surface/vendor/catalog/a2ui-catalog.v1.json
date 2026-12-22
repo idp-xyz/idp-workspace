@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://idp.xyz/eii/catalogs/profit-lab/v2",
+  "catalogId": "https://idp.xyz/eii/catalogs/profit-lab/v2",
+  "protocolVersion": "1.0",
+  "title": "IDP EII profit-lab v2",
+  "description": "Generated from catalog/catalog.json (sha256 72da1ef0842a24a29ed688062000911d08913f87fb6113099f901530895d8c4e). EII server and client validators stay authoritative and are stricter: exact property sets, node and depth limits, identifier pattern, single parent, no component envelope extensions, no functions.",
+  "components": {
+    "Column": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "common_types.json#/$defs/ComponentId"
+          },
+          "minItems": 1,
+          "maxItems": 12
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Row"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "common_types.json#/$defs/ComponentId"
+          },
+          "minItems": 1,
+          "maxItems": 12
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Card"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "common_types.json#/$defs/ComponentId"
+          },
+          "minItems": 1,
+          "maxItems": 12
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        }
+      },
+      "required": [
+        "component",
+        "children",
+        "title"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "MoneyMetric": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "MoneyMetric"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "value": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/revenueCents",
+                "/costCents",
+                "/profitCents",
+                "/requiredRevenueCents",
+                "/gapCents"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value"
+      ]
+    },
+    "MarginMetric": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "MarginMetric"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "value": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/marginPct"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value"
+      ]
+    },
+    "MarginSlider": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "MarginSlider"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "value": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/targetPct"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value"
+      ]
+    },
+    "ShipmentTable": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "ShipmentTable"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "rows": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/shipments"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        },
+        "filter": {
+          "type": "string",
+          "enum": [
+            "all",
+            "loss"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "rows",
+        "filter"
+      ]
+    },
+    "RevenueChart": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "RevenueChart"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "rows": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/shipments"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "rows"
+      ]
+    },
+    "PreviewButton": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "PreviewButton"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "action": {
+          "type": "string",
+          "const": "previewTarget"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "action"
+      ]
+    },
+    "DataGrid": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "DataGrid"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "rows": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/shipments"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        },
+        "filter": {
+          "type": "string",
+          "enum": [
+            "all",
+            "loss"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "rows",
+        "filter"
+      ]
+    },
+    "DynamicForm": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "DynamicForm"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "value": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/targetPct"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value"
+      ]
+    },
+    "MasterDetail": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "MasterDetail"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "rows": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/shipments"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "rows"
+      ]
+    },
+    "MetricChart": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "MetricChart"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "rows": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/shipments"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        },
+        "metric": {
+          "type": "string",
+          "enum": [
+            "revenue",
+            "cost",
+            "profit"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "rows",
+        "metric"
+      ]
+    },
+    "ApprovalPreview": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "ApprovalPreview"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 480
+        },
+        "rows": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "type": "string",
+              "enum": [
+                "/shipments"
+              ]
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        },
+        "action": {
+          "type": "string",
+          "const": "previewReview"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "rows",
+        "action"
+      ]
+    }
+  },
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Row"
+        },
+        {
+          "$ref": "#/components/Card"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/MoneyMetric"
+        },
+        {
+          "$ref": "#/components/MarginMetric"
+        },
+        {
+          "$ref": "#/components/MarginSlider"
+        },
+        {
+          "$ref": "#/components/ShipmentTable"
+        },
+        {
+          "$ref": "#/components/RevenueChart"
+        },
+        {
+          "$ref": "#/components/PreviewButton"
+        },
+        {
+          "$ref": "#/components/DataGrid"
+        },
+        {
+          "$ref": "#/components/DynamicForm"
+        },
+        {
+          "$ref": "#/components/MasterDetail"
+        },
+        {
+          "$ref": "#/components/MetricChart"
+        },
+        {
+          "$ref": "#/components/ApprovalPreview"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    }
+  }
+}

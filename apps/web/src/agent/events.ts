@@ -55,7 +55,26 @@ export type Block =
   | { kind: 'tool'; call: ToolStep }
   | { kind: 'context'; packageId?: string; items?: number; tokens?: number; skipped?: string; stale?: string }
   | { kind: 'notice'; level: 'info' | 'warn'; text: string; id?: string }
-  | { kind: 'file'; ref: string; name: string; size: number; mediaType: string };
+  | { kind: 'file'; ref: string; name: string; size: number; mediaType: string }
+  | SurfaceBlockOfTurn;
+
+/** a surface the run sent (activity type a2ui-surface), at most one in a turn; the event is kept as it came and read strictly where it is drawn (D45).
+ * asOf is when the run ended: absent while it runs. restore is set in the history, until the run's events have been read again (D47). */
+export interface SurfaceBlockOfTurn { kind: 'surface'; runId: string; event?: AGUIEvent; asOf?: string; restore?: 'loading' | 'older' | 'unavailable' }
+
+const SURFACE = 'a2ui-surface';
+const isSurface = (b: Block): b is SurfaceBlockOfTurn => b.kind === 'surface';
+const withoutSurface = (t: AssistantTurn): AssistantTurn => (t.blocks.some(isSurface) ? { ...t, blocks: t.blocks.filter((b) => !isSurface(b)) } : t);
+
+function withSurface(t: AssistantTurn, block: SurfaceBlockOfTurn): AssistantTurn {
+  return t.blocks.some(isSurface) ? { ...t, blocks: t.blocks.map((b) => (isSurface(b) ? block : b)) } : { ...t, blocks: [...t.blocks, block] };
+}
+
+/** writes what was read again of a run's surface to the block of that run, wherever it is; a run that is not on the page changes nothing */
+export function putSurface(turns: Turn[], runId: string, patch: Partial<Pick<SurfaceBlockOfTurn, 'event' | 'asOf' | 'restore'>>): Turn[] {
+  return turns.map((t) => (t.kind === 'assistant' && t.blocks.some((b) => isSurface(b) && b.runId === runId)
+    ? { ...t, blocks: t.blocks.map((b) => (isSurface(b) && b.runId === runId ? { ...b, ...patch } : b)) } : t));
+}
 
 export type RunStatus = 'queued' | 'running' | 'awaiting' | 'done' | 'failed' | 'canceled';
 export interface Usage { input: number; output: number; models: string[] }
@@ -149,7 +168,10 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
     case 'RUN_FINISHED': {
       const interrupts = interruptsOf(ev.outcome);
       t = closeText(t);
-      if (interrupts === null) return { ...t, status: 'done' };
+      if (interrupts === null) {
+        const at = typeof ev.timestamp === 'number' && Number.isFinite(ev.timestamp) ? new Date(ev.timestamp) : new Date();
+        return { ...t, status: 'done', blocks: t.blocks.map((b) => (isSurface(b) ? { ...b, asOf: at.toISOString() } : b)) };
+      }
       for (const it of interrupts) {
         if (it.type !== 'confirmation') continue;
         t = withTool(t, str(it.toolCallId), str(it.tool), (c) => ({ ...c, state: c.state === 'running' || c.state === 'pending' ? 'pending' : c.state,
@@ -159,9 +181,11 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
     }
     case 'RUN_ERROR': {
       const code = str(ev.code);
-      return { ...closeText(t), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) } };
+      return { ...withoutSurface(closeText(t)), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) } };
     }
-    // idp.telos.host 1.16.0 ACTIVITY_SNAPSHOT (an activity-delivery run's answer): not rendered yet (D31), so it is an event this shell does not know
+    // ACTIVITY_SNAPSHOT: only a surface is shown (D38 as revised, D45); any other activity is an event this shell does not know (D31)
+    case 'ACTIVITY_SNAPSHOT':
+      return ev.activityType === SURFACE ? withSurface(t, { kind: 'surface', runId: t.runId, event: ev }) : t;
     default:
       return t;
   }
@@ -343,13 +367,18 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       current = null;
       continue;
     }
-    if (m.role === 'system' || m.kind === 'activity') continue; // an activity message is structured output, not words: never shown as a bubble
+    // an activity message is structured output, not words: its content is never shown. A surface's is the model's component graph, without the
+    // data: it stands for the run whose events hold the snapshot (D47), which must be one of this thread's
+    const run = m.kind === 'activity' && m.activityType === SURFACE ? runs.find((r) => m.id === `act_${r.runId}`) : undefined;
+    if (m.role === 'system' || (m.kind === 'activity' && !run)) continue;
     if (current === null) {
       current = newAssistantTurn(runFor(users - 1)?.runId ?? '', 'done');
       out.push(current);
     }
     let next: AssistantTurn = current;
-    if (m.role === 'assistant') {
+    if (run) {
+      next = withSurface(next, { kind: 'surface', runId: run.runId, restore: 'older', ...(run.finishedAt ? { asOf: run.finishedAt } : {}) });
+    } else if (m.role === 'assistant') {
       if (m.content) next = withText(next, m.id, (b) => ({ ...b, text: m.content ?? '', done: true }), true);
       for (const c of m.toolCalls ?? []) next = withTool(next, c.id, c.function.name, (s) => ({ ...s, args: c.function.arguments ?? '', argsDone: true }));
       if (m.error) next = { ...next, blocks: [...next.blocks, { kind: 'notice', level: 'warn', text: m.error }] };
@@ -372,5 +401,6 @@ function turnOf(run: HostRun | undefined, turn: AssistantTurn): AssistantTurn {
   const evidence = readEvidence({ sources: run.sources, knowledgeSources: run.knowledgeSources, unverified: run.unverifiedCitations, unlisted: run.unlistedCitations }) ?? turn.evidence;
   const attachments = attachmentsOf(run);
   const t: AssistantTurn = { ...turn, runId: run.runId || turn.runId, status, error, evidence, ...(attachments ? { attachments } : {}) };
-  return unopenableNotice(t, unopenableOf(run)); // D41: from the run's record, which survives a reload
+  // D41: from the run's record, which survives a reload. A run that failed shows its failure and no surface (D45).
+  return unopenableNotice(status === 'failed' || status === 'canceled' ? withoutSurface(t) : t, unopenableOf(run));
 }

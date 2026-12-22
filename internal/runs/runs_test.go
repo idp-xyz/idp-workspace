@@ -528,7 +528,7 @@ func TestAFailedOrCutFollowShowsNoSources(t *testing.T) {
 // example comes out of the follower's reading of the event unchanged. A source the host may publish that the
 // workspace dropped would be a source the member never sees.
 func TestWhatIdpHostsContractAllowsOfASourceTheFollowerKeeps(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.17.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.20.0/"
 	raw, err := os.ReadFile(dir + "schema.json")
 	if err != nil {
 		t.Fatal(err)
@@ -791,4 +791,44 @@ func TestTheInboxItemIsNotDelayedByTheMarks(t *testing.T) {
 		t.Fatalf("the item waited for the marks: %v", time.Since(start))
 	}
 	waitFor(t, "the follower to end", ended(done))
+}
+
+// D38-1 as revised (D45): a run that sent a surface gets fixed words in the inbox. Neither the component graph nor a value of the data reaches the
+// item, also when the run waited for a decision in between or wrote words of its own; a run that then failed says so.
+func TestARunWithASurfaceGetsFixedWordsInTheInbox(t *testing.T) {
+	const snapshot = `{"type":"ACTIVITY_SNAPSHOT","messageId":"eii_0123456789abcdef0123456789abcdef","activityType":"a2ui-surface","content":{"a2ui_operations":[{"version":"1.0","updateDataModel":{"value":{"revenueCents":424242}}},{"version":"1.0","updateComponents":{"components":[{"id":"root","component":"Text","text":"GRAPH-TEXT"}]}}]},"replace":true}`
+	words := []string{`{"type":"TEXT_MESSAGE_START","messageId":"m1"}`, `{"type":"TEXT_MESSAGE_CONTENT","messageId":"m1","delta":"{\"components\":[\"GRAPH-TEXT\"]}"}`, `{"type":"TEXT_MESSAGE_END","messageId":"m1"}`}
+	for name, c := range map[string]struct {
+		events []string
+		title  string
+		want   string
+	}{
+		"a surface alone":           {[]string{`{"type":"RUN_STARTED"}`, snapshot, `{"type":"RUN_FINISHED"}`}, "T — finished", "生成了一个界面"},
+		"a surface and words":       {append([]string{snapshot}, append(words, `{"type":"RUN_FINISHED"}`)...), "T — finished", "生成了一个界面"},
+		"a surface, then a failure": {[]string{snapshot, `{"type":"RUN_ERROR","code":"surface.fetch_failed","message":"the data for this view could not be loaded"}`}, "T — failed", "surface.fetch_failed the data for this view could not be loaded"},
+		"another activity":          {[]string{`{"type":"ACTIVITY_SNAPSHOT","activityType":"idp.host/structured-output","content":{"title":"GRAPH-TEXT"}}`, `{"type":"RUN_FINISHED"}`}, "T — finished", "The run finished without a text answer."},
+	} {
+		store := &items{}
+		(&Follower{Endpoint: host(t, c.events...).URL, Store: store, MaxWait: time.Second}).Follow(Run{RunID: "run_1", Token: "tok", Title: "T"})
+		all := store.all()
+		if len(all) != 1 || all[0].Title != c.title || all[0].Summary != c.want {
+			t.Errorf("%s: %+v", name, all)
+			continue
+		}
+		if raw := string(mustJSON(t, all[0])); strings.Contains(raw, "GRAPH-TEXT") || strings.Contains(raw, "424242") {
+			t.Errorf("%s: the item holds content of the surface: %s", name, raw)
+		}
+	}
+}
+
+func TestASurfaceBeforeAnInterruptionIsStillToldAtTheEnd(t *testing.T) {
+	s := newResumable(t, false, []string{`{"type":"ACTIVITY_SNAPSHOT","activityType":"a2ui-surface","content":{}}`,
+		`{"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"type":"confirmation","tool":"a__b","expiresAt":"2999-01-01T00:00:00Z"}]}}`}, []string{`{"type":"RUN_FINISHED"}`})
+	s.release()
+	store, done := follow(t, s, time.Minute)
+	waitFor(t, "the follower to end", ended(done))
+	all := store.all()
+	if final := all[len(all)-1]; final.Summary != "生成了一个界面" {
+		t.Fatalf("%+v", all)
+	}
 }

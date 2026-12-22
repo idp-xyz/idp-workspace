@@ -89,6 +89,9 @@ func (f *Follower) Started(ctx context.Context, r Run) error {
 	return err
 }
 
+// surfaceSummary is the item's summary of a run that sent a surface (D45).
+const surfaceSummary = "生成了一个界面"
+
 // Follow reads the run's events until it ends, then updates the item. A RUN_FINISHED whose outcome
 // is an interrupt is not an end: the run waits on idp-host for its owner's decision, so the item says
 // so and the follower reads on after the last event. The run is followed until its own deadline (D26),
@@ -115,7 +118,9 @@ func (f *Follower) Follow(r Run) {
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		last := out.last
+		surface := out.surface
 		out, err = f.readWith(ctx, r, last, out.text, out.files, mk.add)
+		out.surface = out.surface || surface
 		cancel()
 		if err != nil || out.waiting == nil {
 			break
@@ -149,6 +154,9 @@ func (f *Follower) Follow(r Run) {
 		title, summary = r.Title+" — result unavailable", "The workspace could not follow run "+r.RunID+": "+err.Error()
 	case out.failed:
 		title, summary = r.Title+" — failed", out.message
+	case out.surface:
+		// D45: fixed words; the snapshot's graph and data, and any words beside it, are not copied into the item
+		summary = surfaceSummary
 	default:
 		summary = out.text
 		if summary == "" {
@@ -384,6 +392,7 @@ type outcome struct {
 	sources *sourceSet  // what the run read (idp.host/run.sources, D29): nil when the stream had none worth keeping
 	waiting []interrupt // non-nil: the run stopped for a decision (RUN_FINISHED with an interrupt outcome)
 	last    int64       // the id of the last event read
+	surface bool        // the run sent an ACTIVITY_SNAPSHOT of activity type a2ui-surface: nothing else of it is read
 	// D41, of this pass: the ids of the files idp-host withheld (idp.host/attachment.withheld) and the positions of the attachments it says the
 	// assistant could not open (idp.host/attachments.unopenable, refs attachment:N, N in 1..99, at most 10). Nothing else of those events is read.
 	withheld   []string
@@ -546,6 +555,8 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 			Outcome json.RawMessage `json:"outcome"`
 			Name    string          `json:"name"`
 			Value   json.RawMessage `json:"value"`
+			// of an ACTIVITY_SNAPSHOT only its type: the content is never read here
+			ActivityType string `json:"activityType"`
 		}
 		raw := strings.Join(data, "\n")
 		data = nil
@@ -553,6 +564,8 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 			continue
 		}
 		switch ev.Type {
+		case "ACTIVITY_SNAPSHOT":
+			out.surface = out.surface || ev.ActivityType == "a2ui-surface"
 		case "TEXT_MESSAGE_START":
 			current.Reset()
 		case "TEXT_MESSAGE_CONTENT":
