@@ -119,8 +119,9 @@ export function App(props: { api?: Api }) {
       setError(String(e));
     });
   }, [api, token]);
+  const signedIn = token !== null; // a refreshed token is the same session: the stream takes it when it connects again (D75)
   useEffect(() => {
-    if (!ws) return;
+    if (!ws || !signedIn) return;
     const abort = new AbortController();
     setItems([]);
     setError(null);
@@ -129,7 +130,7 @@ export function App(props: { api?: Api }) {
     api.inbox(ws.name, { status: 'all', archived: 'true', limit: '300' }).then(setItems).catch((e) => setError(String(e)));
     api.stream(ws.name, (it) => setItems((cur) => [it, ...cur.filter((x) => x.itemId !== it.itemId)]), abort.signal).catch((e) => setError(String(e)));
     return () => abort.abort();
-  }, [api, ws]);
+  }, [api, ws, signedIn]);
 
   // the address follows the page: the connected-services page has its own path (and a connection's own page), every other view the root
   useEffect(() => {

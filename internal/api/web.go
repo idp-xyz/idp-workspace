@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/runs"
@@ -76,4 +77,17 @@ func (a *API) follow(r *http.Request, p authorization.Principal, workspaceID, ti
 		return
 	}
 	go a.Runs.Follow(run)
+}
+
+// recoverRuns asks for a round over the member's run items whose follower was lost (D73). It returns at once: nothing of it is part of the request,
+// whose context is not used. The credential is the one of this request, and is asked for only when the round has something to look at.
+func (a *API) recoverRuns(p authorization.Principal, workspaceID string) {
+	if a.Runs == nil || a.Dispatcher == nil || a.Dispatcher.Host == nil {
+		return
+	}
+	if !p.Expires.IsZero() && !time.Now().Before(p.Expires) { // accepted within the leeway only: idp-host may refuse it, and the round would be spent
+		return
+	}
+	host := a.Dispatcher.Host
+	a.Runs.RecoverRuns(runs.Member{Tenant: p.Tenant, Workspace: workspaceID, Subject: p.Subject}, func() (string, error) { return host.Bearer(p) })
 }

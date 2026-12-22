@@ -28,6 +28,9 @@ async function problemOf(res: Response): Promise<ApiError> {
 
 export interface Store { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 
+/** how often the inbox stream is refused with one token before it gives up */
+const REFUSALS = 5;
+
 export class Api {
   private fetcher: typeof fetch;
   private store: Store;
@@ -263,15 +266,24 @@ export class Api {
     return last;
   }
 
-  /** stream the inbox: onItem for each change until the signal aborts; reconnects from the last id. */
+  /** stream the inbox: onItem for each change until the signal aborts; reconnects from the last id, with the token of the moment. The server ends
+   * a stream when its token expires (ADR-0001 D75); the new token may come a little later (a page that slept), so a stream that was open once
+   * takes a few refusals of the same token before it gives up. */
   async stream(ws: string, onItem: (item: InboxItem) => void, signal: AbortSignal): Promise<void> {
     let last = '';
+    let opened = false;
+    let refused = 0;
+    let token: string | null = null;
     while (!signal.aborted) {
+      if (token !== this.token) refused = 0;
+      token = this.token;
       try {
         const res = await this.fetcher(`/v1/workspaces/${encodeURIComponent(ws)}/inbox/stream${last ? `?after=${encodeURIComponent(last)}` : ''}`, {
           headers: { Authorization: `Bearer ${this.token ?? ''}`, Accept: 'text/event-stream' }, signal,
         });
         if (!res.ok || !res.body) throw new ApiError(res.status, `HTTP_${res.status}`, 'stream refused');
+        opened = true;
+        refused = 0;
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
         const parse = sseParser();
         for (;;) {
@@ -285,7 +297,7 @@ export class Api {
         }
       } catch (e) {
         if (signal.aborted) return;
-        if (e instanceof ApiError && (e.status === 401 || e.status === 403 || e.status === 404)) throw e;
+        if (e instanceof ApiError && (e.status === 403 || e.status === 404 || (e.status === 401 && (!opened || ++refused > REFUSALS)))) throw e;
       }
       await new Promise((r) => setTimeout(r, this.retryMs));
     }

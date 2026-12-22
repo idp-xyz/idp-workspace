@@ -49,6 +49,9 @@ type API struct {
 	CMI *dispatch.Downstream
 	// Runs relays the results of host.run actions into the inbox (D11); nil = not followed.
 	Runs *runs.Follower
+	// RecoverAsk is how often an open inbox stream asks for a round over the member's lost run items (D73); default 15 s. How often a round starts is
+	// for Runs.Recovery to say.
+	RecoverAsk time.Duration
 	// WebDir holds the built web shell (D9); "" = the API only.
 	WebDir string
 	// DevMode tells the shell to offer development sign-in.
@@ -475,6 +478,9 @@ func (a *API) Handler() http.Handler {
 			return 0, nil, transport.Fail(http.StatusUnprocessableEntity, "INVALID", "status must be open, resolved, withdrawn or all")
 		}
 		out, err := a.Store.ListInbox(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, m.Roles, postgres.InboxQuery{Status: status, Kind: q.Get("kind"), Archived: q.Get("archived") == "true", Limit: limit})
+		if err == nil {
+			a.recoverRuns(p, m.Workspace.ID)
+		}
 		return 200, map[string]any{"items": out}, err
 	}, member))
 	mux.Handle("GET /v1/workspaces/{ws}/inbox/{id}", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
@@ -559,7 +565,17 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /v1/workspaces/{ws}/threads/{thread}/runs", a.role(a.threadRuns, member))
 
 	// ---- producers (D3) ----
-	mux.Handle("POST /v1/workspaces/{ws}/inbox/items", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
+	// D74: a producer is named by its subject, so nobody may be called what the workspace calls itself; an administrator passes the role check and is
+	// refused here too
+	produces := func(h handler) http.HandlerFunc {
+		return a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
+			if p.Subject == runs.Producer {
+				return 0, nil, transport.Fail(http.StatusForbidden, "FORBIDDEN", "the producer name "+runs.Producer+" is reserved for the workspace itself")
+			}
+			return h(r, p)
+		}, producer)
+	}
+	mux.Handle("POST /v1/workspaces/{ws}/inbox/items", produces(func(r *http.Request, p authorization.Principal) (int, any, error) {
 		var in postgres.ItemInput
 		if err := decode(r, &in); err != nil {
 			return 0, nil, err
@@ -576,8 +592,8 @@ func (a *API) Handler() http.Handler {
 			return http.StatusCreated, out, nil
 		}
 		return http.StatusOK, out, nil
-	}, producer))
-	mux.Handle("POST /v1/workspaces/{ws}/inbox/close", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
+	}))
+	mux.Handle("POST /v1/workspaces/{ws}/inbox/close", produces(func(r *http.Request, p authorization.Principal) (int, any, error) {
 		var in struct {
 			ItemID      string `json:"itemId"`
 			ExternalRef string `json:"externalRef"`
@@ -601,8 +617,8 @@ func (a *API) Handler() http.Handler {
 		}
 		out, err := a.Store.CloseItem(r.Context(), p.Tenant, w.ID, p.Subject, ref, byExternal, in.Status, in.Outcome, in.Note)
 		return 200, out, err
-	}, producer))
-	mux.Handle("GET /v1/workspaces/{ws}/inbox/produced", a.role(func(r *http.Request, p authorization.Principal) (int, any, error) {
+	}))
+	mux.Handle("GET /v1/workspaces/{ws}/inbox/produced", produces(func(r *http.Request, p authorization.Principal) (int, any, error) {
 		w, err := a.workspaceOf(r, p)
 		if err != nil {
 			return 0, nil, err
@@ -614,7 +630,7 @@ func (a *API) Handler() http.Handler {
 		}
 		out, err := a.Store.ListInbox(r.Context(), p.Tenant, w.ID, p.Subject, nil, postgres.InboxQuery{Status: status, Archived: true, Limit: limit, Producer: p.Subject})
 		return 200, map[string]any{"items": out}, err
-	}, producer))
+	}))
 	mux.HandleFunc("GET /shell-config.json", func(w http.ResponseWriter, _ *http.Request) {
 		cfg := map[string]any{"devMode": a.DevMode, "version": a.Version}
 		if a.OIDC != nil {

@@ -33,6 +33,9 @@ type ItemInput struct {
 	UnverifiedCitations []int                       `json:"-"`
 	KnowledgeSources    []workspace.KnowledgeSource `json:"-"`
 	UnlistedCitations   []int                       `json:"-"`
+	// Allow, if set, is asked about the item that is already stored, inside the transaction that holds its row's lock (D71): false leaves the row
+	// as it is (no new version, no event) and PutItem returns it. It is not asked about a new item. It must not use the store.
+	Allow func(stored *workspace.InboxItem) bool `json:"-"`
 }
 
 // validate checks an item before the database does. A title and a summary are counted in characters, as the CHECKs of the columns (length()) and the
@@ -227,6 +230,16 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 			if status != workspace.ItemOpen {
 				return fail("CONFLICT", "item %s is %s; a closed item is not reopened", in.ExternalRef, status)
 			}
+			if in.Allow != nil { // the row is locked above: what is read here is what the update below would replace
+				stored, err := scanItem(tx.QueryRow(ctx, `SELECT `+itemCols+itemFrom("$2")+` WHERE i.id = $1`, id, producer))
+				if err != nil {
+					return err
+				}
+				if !in.Allow(stored) {
+					out = stored
+					return nil
+				}
+			}
 			if _, err := tx.Exec(ctx, `UPDATE inbox_items SET kind = $2, title = $3, summary = $4, ref = $5, assignee_subjects = $6, assignee_roles = $7, priority = $8, due_at = $9,
 				actions = $10, entities = $11, sources = $12, unverified_citations = $13, knowledge_sources = $14, unlisted_citations = $15, version = version + 1, updated_at = now() WHERE id = $1`,
 				id, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
@@ -375,6 +388,66 @@ func (s *Store) MarkItem(ctx context.Context, tenant, workspaceID, id, subject s
 		return nil, err
 	}
 	return s.GetItem(ctx, tenant, workspaceID, id, subject, roles)
+}
+
+// StuckRunQuery says which run items are looked for (D72). The store does not know what a title's end means: the caller names the ends.
+type StuckRunQuery struct {
+	Producer string
+	Suffixes []string // an item is a candidate when its title ends with one of these
+	// Settled is a summary that makes an item no candidate, whatever its title says.
+	Settled string
+	Skip    []string // runs that are left out
+	Since   time.Time
+	Limit   int
+}
+
+// StuckRun is an item of a run whose end the inbox does not know, with what the member's own invocation says of the run.
+type StuckRun struct {
+	RunID    string // as idp-host's answer named it when the member started it
+	Thread   string
+	Title    string // with its end
+	Entities []workspace.Entity
+	DueAt    *time.Time
+	Version  int
+}
+
+// StuckRuns lists the member's open run items that match, newest change first: assigned to the member alone, and about a run the member started
+// from this workspace (the join: the run's and the conversation's id come from the invocation record, not from the item).
+func (s *Store) StuckRuns(ctx context.Context, tenant, workspaceID, subject string, q StuckRunQuery) ([]StuckRun, error) {
+	if q.Skip == nil {
+		q.Skip = []string{}
+	}
+	var out []StuckRun
+	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		// target->>'kind' = 'host.run' is also the predicate of the index action_invocations_host_run
+		rows, err := tx.Query(ctx, `SELECT v.run, v.thread, i.title, i.entities, i.due_at, i.version
+			FROM inbox_items i CROSS JOIN LATERAL (
+				SELECT result->>'id' AS run, coalesce(result->>'threadId', '') AS thread FROM action_invocations
+				WHERE workspace_id = i.workspace_id AND subject = $2 AND status = 'succeeded' AND target->>'kind' = 'host.run' AND result->>'id' = substr(i.external_ref, 5)
+				ORDER BY created_at DESC LIMIT 1) v
+			WHERE i.workspace_id = $1 AND i.producer = $3 AND i.kind = 'run' AND i.status = 'open' AND i.external_ref LIKE 'run:%'
+				AND i.assignee_subjects = ARRAY[$2::text] AND i.assignee_roles = '{}' AND i.updated_at >= $4
+				AND EXISTS (SELECT 1 FROM unnest($5::text[]) AS e(suffix) WHERE right(i.title, length(e.suffix)) = e.suffix)
+				AND i.summary <> $6 AND v.run <> ALL ($7::text[])
+			ORDER BY i.updated_at DESC, i.id LIMIT $8`, workspaceID, subject, q.Producer, q.Since, q.Suffixes, q.Settled, q.Skip, q.Limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r StuckRun
+			var entities []byte
+			if err := rows.Scan(&r.RunID, &r.Thread, &r.Title, &entities, &r.DueAt, &r.Version); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(entities, &r.Entities); err != nil {
+				return err
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // Cursor is a position in a workspace's stream of item changes.

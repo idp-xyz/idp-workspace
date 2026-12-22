@@ -95,6 +95,11 @@
     "summary": "Files delivered: 报价单, 修订.docx, 清单.xlsx\n\nThe workspace could not follow run run_1."
   },
   {
+    "name": "result unavailable, the run is gone",
+    "title": "问订单助手 — result unavailable",
+    "summary": "The run is no longer on idp-host."
+  },
+  {
     "name": "awaiting confirmation, the old sentence",
     "title": "问订单助手 — awaiting confirmation",
     "summary": "The agent wants to call minimal__echo and waits for the run owner's confirmation. It cannot be confirmed in the Workspace yet."

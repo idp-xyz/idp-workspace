@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/runs/runstest"
 )
 
 // The titles and summaries of run items are an interface: the shell (apps/web/src/runItem.ts), the platform's scripts and a framed app read them
@@ -88,6 +89,13 @@ func TestTheItemOfEveryStateIsTheOneInTheFile(t *testing.T) {
 		first := store.all()[0] // of a run that waits: the item of the waiting, before the fake stream runs dry
 		got = append(got, runItem{c.name, first.Title, first.Summary})
 	}
+	// a run idp-host no longer has: the recovery writes it (D73), over an item whose follower was lost
+	lost, h := newTable(), runstest.New(t)
+	lost.stuck(t, "run_1", stateRunning, "x", nil)
+	if _, err := (&Follower{Store: lost, Endpoint: h.URL}).Recover(r, postgres.StuckRun{RunID: "run_1", Title: r.Title + stateRunning, Version: 1}, true); err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, runItem{"result unavailable, the run is gone", lost.get("run_1").Title, lost.get("run_1").Summary})
 	got = append(got, oldRunItems...)
 
 	var b bytes.Buffer

@@ -20,7 +20,8 @@ var (
 )
 
 // inboxStream pushes the caller's visible item changes as server-sent events "item", each with id
-// "<unix micros>:<itemId>" so a reconnect resumes with Last-Event-ID (or ?after=).
+// "<unix micros>:<itemId>" so a reconnect resumes with Last-Event-ID (or ?after=). The stream ends when the token it was opened with expires
+// (D75): the client connects again with the one it has by then.
 func (a *API) inboxStream(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)
 	if !p.Has(authorization.RoleMember) && !p.Has(authorization.RoleAdmin) {
@@ -55,6 +56,18 @@ func (a *API) inboxStream(w http.ResponseWriter, r *http.Request) {
 	defer poll.Stop()
 	keep := time.NewTicker(StreamKeepAlive)
 	defer keep.Stop()
+	var expired <-chan time.Time
+	if !p.Expires.IsZero() {
+		end := time.NewTimer(time.Until(p.Expires))
+		defer end.Stop()
+		expired = end.C
+	}
+	every := a.RecoverAsk
+	if every <= 0 {
+		every = 15 * time.Second
+	}
+	ask := time.NewTicker(every)
+	defer ask.Stop()
 	push := func() error {
 		items, err := a.Store.ChangedItems(ctx, p.Tenant, m.Workspace.ID, p.Subject, m.Roles, since, 200)
 		if err != nil {
@@ -78,10 +91,15 @@ func (a *API) inboxStream(w http.ResponseWriter, r *http.Request) {
 	if err := push(); err != nil {
 		return
 	}
+	a.recoverRuns(p, m.Workspace.ID)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-expired:
+			return
+		case <-ask.C:
+			a.recoverRuns(p, m.Workspace.ID)
 		case <-keep.C:
 			if sse.Comment("keep-alive") != nil {
 				return

@@ -62,6 +62,11 @@ type Follower struct {
 	HTTP      *http.Client
 	Log       *slog.Logger
 	MaxWait   time.Duration // default 10 minutes, used when the run's own deadline cannot be read; time spent awaiting a confirmation does not count (D18)
+
+	// Stuck, if set, finds the items whose follower was lost; RecoverRuns then brings them up to date (D72, D73). Recovery holds its limits.
+	Stuck    StuckRuns
+	Recovery Recovery
+	rounds   rounds
 }
 
 // runDeadlineGrace is how long the follower keeps reading after the run's own deadline (D26). A step that
@@ -83,7 +88,9 @@ type Run struct {
 
 // Started puts the "running" item; call it before Follow.
 func (f *Follower) Started(ctx context.Context, r Run) error {
-	_, _, err := f.Store.PutItem(ctx, r.Tenant, r.Workspace, Producer, f.item(r, stateRunning, startedSummary(r)))
+	in := f.item(r, stateRunning, startedSummary(r))
+	in.Allow = forward(in)
+	_, _, err := f.Store.PutItem(ctx, r.Tenant, r.Workspace, Producer, in)
 	if deleted(err) {
 		return nil
 	}
@@ -105,6 +112,8 @@ func startedSummary(r Run) string { return "The agent run " + r.RunID + " has st
 
 // surfaceSummary is the item's summary of a run that sent a surface (D45).
 const surfaceSummary = "生成了一个界面"
+
+var errNoResume = errors.New("its event stream cannot be resumed after the run's interruption")
 
 // Follow reads the run's events until it ends, then updates the item. A RUN_FINISHED whose outcome
 // is an interrupt is not an end: the run waits on idp-host for its owner's decision, so the item says
@@ -142,7 +151,7 @@ func (f *Follower) Follow(r Run) {
 			break
 		}
 		if out.last <= last {
-			err = errors.New("its event stream cannot be resumed after the run's interruption")
+			err = errNoResume
 			break
 		}
 		state, summary, due := awaiting(r, out.waiting)
@@ -152,6 +161,11 @@ func (f *Follower) Follow(r Run) {
 			deadline = latest.Add(wait)
 		}
 	}
+	f.finish(r, out, err)
+}
+
+// finish writes how a run ended: Follow's last step, and Recover's for a run whose follower was lost. err is why the run could not be followed.
+func (f *Follower) finish(r Run, out outcome, err error) {
 	// The run has ended (finished or failed, as idp-host says): nothing acts for it any more, so its file tickets end
 	// too. Not when the stream could not be followed: the run may still be working.
 	if err == nil && f.Tickets != nil {
@@ -340,6 +354,11 @@ type sourceSet struct {
 func (f *Follower) put(r Run, state, summary string, due *time.Time, src *sourceSet) {
 	in := f.item(r, state, summary)
 	in.DueAt = due
+	in.Allow = forward(in)
+	f.write(r, in, src)
+}
+
+func (f *Follower) write(r Run, in postgres.ItemInput, src *sourceSet) {
 	if src != nil {
 		in.Sources, in.UnverifiedCitations = src.sources, src.unverified
 		in.KnowledgeSources, in.UnlistedCitations = src.knowledge, src.unlisted
@@ -492,22 +511,41 @@ func interrupted(raw json.RawMessage) []interrupt {
 	return o.Interrupts
 }
 
-// runDeadline reads the run's own deadline (GET /v1/runs/{id}). A zero time means it could not be read,
-// and the caller keeps its own bound.
-func (f *Follower) runDeadline(r Run) time.Time {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(f.Endpoint, "/")+"/v1/runs/"+url.PathEscape(r.RunID), nil)
-	if err != nil {
-		return time.Time{}
+// hostError is a request for a run that idp-host did not serve: status is its answer, 0 when there was none.
+type hostError struct{ status int }
+
+func (e *hostError) Error() string {
+	if e.status == 0 {
+		return "idp-host unreachable"
 	}
-	req.Header.Set("Accept", "application/json")
+	return fmt.Sprintf("idp-host answered HTTP %d", e.status)
+}
+
+// get asks idp-host about the run, with the run's credential; rest is what follows the run's own path.
+func (f *Follower) get(ctx context.Context, r Run, rest, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(f.Endpoint, "/")+"/v1/runs/"+url.PathEscape(r.RunID)+rest, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	hc := f.HTTP
 	if hc == nil {
 		hc = http.DefaultClient
 	}
 	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, &hostError{}
+	}
+	return resp, nil
+}
+
+// runDeadline reads the run's own deadline (GET /v1/runs/{id}). A zero time means it could not be read,
+// and the caller keeps its own bound.
+func (f *Follower) runDeadline(r Run) time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := f.get(ctx, r, "", "application/json")
 	if err != nil {
 		return time.Time{}
 	}
@@ -535,27 +573,17 @@ func (f *Follower) read(ctx context.Context, r Run, after int64, text string, fi
 // resumed, if set, is called once, when the run goes on after an interruption: at the first event after it that is neither a decision (a run that asked
 // for two confirmations still waits after the first; idp-host sends RUN_STARTED once none is left) nor the run's end.
 func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int), resumed func()) (outcome, error) {
-	u := strings.TrimRight(f.Endpoint, "/") + "/v1/runs/" + url.PathEscape(r.RunID) + "/events"
+	rest := "/events"
 	if after > 0 {
-		u += "?after=" + strconv.FormatInt(after, 10)
+		rest += "?after=" + strconv.FormatInt(after, 10)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := f.get(ctx, r, rest, "text/event-stream")
 	if err != nil {
 		return outcome{}, err
 	}
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+r.Token)
-	hc := f.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return outcome{}, fmt.Errorf("idp-host unreachable")
-	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return outcome{}, fmt.Errorf("idp-host answered HTTP %d", resp.StatusCode)
+		return outcome{}, &hostError{resp.StatusCode}
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)

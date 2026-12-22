@@ -40,6 +40,7 @@ const EXPECTED: Record<string, (string | undefined)[]> = {
   'failed without a word': ['失败', '运行失败'],
   'result unavailable': ['结果不可用', LOST],
   'result unavailable with files': ['结果不可用', FILES, LOST],
+  'result unavailable, the run is gone': ['结果不可用', LOST],
   'awaiting confirmation, the old sentence': ['等待确认', `智能体要调用 minimal__echo${WAITS}`],
   'awaiting confirmation until a time, the old sentence': ['等待确认', `智能体要调用 minimal__echo${WAITS}`],
 };
