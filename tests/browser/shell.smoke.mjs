@@ -30,10 +30,11 @@ try {
   if (res.status !== 201) fail('producer put ' + res.status);
   await page.waitForSelector('text=Live from the stream', { timeout: 15000 });
   // an action no item carries, started from the shell's own form (D19); the demo's webhook does not
-  // listen, so what comes back is the workspace's refusal
+  // listen, so what comes back is the workspace's refusal, told in the member's words and not by its code (D69)
   await page.click('nav >> text=发起');
   await page.click('form[aria-label="Demo：Ping"] >> button:has-text("发起")');
-  await page.waitForSelector('.toast >> text=Ping 失败：TARGET_UNAVAILABLE', { timeout: 10000 });
+  await page.waitForSelector('.toast >> text=Ping 失败：目标系统暂时不可用，请稍后再试', { timeout: 10000 });
+  if ((await page.locator('.toast').allInnerTexts()).some((t) => t.includes('TARGET_UNAVAILABLE'))) fail('the toast of the failed action shows the code');
   // the framed app
   await page.click('nav >> text=Demo');
   const frame = await (await page.waitForSelector('iframe.app-frame')).contentFrame();
