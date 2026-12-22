@@ -44,28 +44,36 @@ const APPS = [
     input: { type: 'object', required: ['message', 'period'], properties: { message: { type: 'string', title: '想了解什么', description: '一句话说清楚范围，例如“十月以后亏损的航线”。' }, period: { type: 'string', title: '统计区间', enum: ['本月', '本季度', '本年'] }, target: { type: 'integer', title: '目标毛利率（%）' }, drafts: { type: 'boolean', title: '包含草稿运单', description: '草稿运单的成本还会变。' } }, additionalProperties: false } }]),
   app('handbook', '知识库助手', [{ name: 'ask', title: '问知识库助手', target: { kind: 'host.run', agent: 'kb-assistant' }, input: say }]),
   app('contracts', '合同审阅', [{ name: 'review', title: '审阅合同', description: '对照公司的合同制度逐条检查，指出要改的地方。', target: { kind: 'host.run', agent: 'contract-reviewer' },
-    input: { type: 'object', required: ['message', 'files'], properties: { message: { type: 'string' }, files: { type: 'array', items: { type: 'string', format: 'idp-file' }, description: '要审阅的文件' }, customerId: { type: 'string' } }, additionalProperties: false } }]),
+    input: { type: 'object', required: ['message', 'files'], properties: { message: { type: 'string' }, files: { type: 'array', items: { type: 'string', format: 'idp-file' }, description: '要审阅的文件' }, quote: { type: 'string', format: 'idp-file', title: '对照的报价单' }, customerId: { type: 'string' } }, additionalProperties: false } }]),
+  app('customs', '跨境清关与合规文件助手', [{ name: 'check', title: '检查一票货物的清关文件是否齐全并列出缺少的单证', target: { kind: 'host.run', agent: 'customs' }, input: say }]),
   app('refunds', '退款', [{ name: 'approve', title: '同意', target: { kind: 'eer.decision', decision: 'approve' }, input: { type: 'object' } }, { name: 'reject', title: '拒绝', target: { kind: 'eer.decision', decision: 'reject' }, input: { type: 'object' } }]),
 ];
 const source = (n, title) => ({ n, title, url: `https://source-${n}.example/articles/2026/customs`, fetchedAt: ago(200), cited: true });
 let serial = 0;
 const item = (kind, title, minutes, extra = {}) => ({ itemId: `it-${++serial}`, workspaceId: 'w1', producer: 'p', externalRef: `e${serial}`, kind, title, ref: { system: 'orders', kind: 'order', id: `${serial}` }, priority: 'normal', actions: [], entities: [], status: 'open', version: 1, createdAt: ago(minutes), updatedAt: ago(minutes), ...extra });
-const run = (title, minutes, extra = {}) => item('run', title, minutes, { ref: { system: 'host', kind: 'run', id: `ws_${serial + 1}` }, ...extra });
+// an item of the run follower: titles and summaries in its own forms (internal/runs/testdata/run_items.json)
+const run = (title, minutes, extra = {}) => item('run', title, minutes, { producer: 'idp-workspace', ref: { system: 'host', kind: 'run', id: `ws_${serial + 1}` }, ...extra });
 const DECIDE = [{ app: 'refunds', action: 'approve', label: '同意' }, { app: 'refunds', action: 'reject', label: '拒绝' }];
 const ITEMS = [
   item('approval', '退款 4,200.00 元：订单 1001，客户称货物在宁波港受潮', 3, { priority: 'urgent', summary: '客户提供了三张照片。**保险已报案**，承运人尚未回复。', actions: DECIDE, entities: [{ type: 'order', id: '1001' }, { type: 'customer', id: 'C1001' }], dueAt: '2026-12-22T10:00:00Z', ref: { system: 'eer', kind: 'execution', id: '1' } }),
-  run('修改收货地址 — awaiting confirmation', 8, { priority: 'high', summary: '等待你确认：把订单 1001 的收货地址改成宁波。' }),
+  run('修改收货地址 — awaiting confirmation', 8, { priority: 'high', dueAt: '2026-12-22T04:02:14Z', summary: "The agent wants to call orders__change_address and waits for the run owner's confirmation in the conversation. The request expires at 2026-12-22 04:02:14 UTC; an expired request counts as rejected." }),
   run('看利润 — finished', 12, { summary: '生成了一个界面' }),
   run('每周航线周报 — finished', 47, { readAt: ago(40), sources: [source(1, '清关时间统计 2026'), source(2, '港口拥堵公告')], knowledgeSources: [{ n: 3, title: '人工确认制度', documentId: 'doc-1', where: '第 2 节', source: 'policies', cited: true }],
     summary: '三条航线里 **宁波 → 长滩** 毛利最低，只有 18.0% [1]。\n\n- 滞期费由我方承担，占成本的 7%\n- 建议下一次报价把滞期费单独列出 [3]' }),
-  run('核对十一月账单 — failed', 95, { summary: 'model.timeout: the provider did not answer within 120 s' }),
-  run('整理承运人报价 — running', 1, { readAt: ago(1) }),
+  run('核对十一月账单 — failed', 95, { summary: 'MODEL_ERROR the provider did not answer within 120 s' }),
+  run('看利润 — failed', 96, { summary: 'surface.fetch_failed the data for this view could not be loaded' }),
+  run('审阅合同 — failed', 97, { readAt: ago(90), summary: 'Files delivered: 审阅意见, 初稿.docx\n\nRUN_TIMEOUT the run exceeded its time limit' }),
+  run('整理承运人报价 — running', 1, { readAt: ago(1), summary: 'The agent run ws_7 has started.' }),
+  run('登记新承运人 — waiting for input', 20, { readAt: ago(15), summary: 'The run ws_8 waits for input that cannot be given in the Workspace.' }),
+  run('清理旧标签 — finished', 130, { readAt: ago(120), summary: 'The run finished without a text answer.' }),
+  // written before the conversation could take the decision
+  run('取消订单 1002 — awaiting confirmation', 5000, { readAt: ago(4900), summary: "The agent wants to call orders__cancel, orders__refund and waits for the run owner's confirmation. It cannot be confirmed in the Workspace yet." }),
   item('task', '补充客户 C1002 的开票信息', 180, { priority: 'low', readAt: ago(100), entities: [{ type: 'customer', id: 'C1002' }] }),
   item('notification', '承运人更新了十二月的燃油附加费', 300, { summary: '新的费率从 2026-12-25 起生效，适用于全部远洋航线。', readAt: ago(290), ref: { system: 'carrier-notices', kind: 'n', id: '1' } }),
-  run('生成地址变更单 — finished', 1500, { summary: '交付了一个文件：地址变更单.docx（24 KB）', readAt: ago(1400) }),
+  run('生成地址变更单 — finished', 1500, { summary: 'Files delivered: 地址变更单.docx, 地址核对表.xlsx\n\n变更单已经写好，**新地址**以核对表为准。', readAt: ago(1400) }),
   item('approval', '折扣申请：客户 C1003 要求 12%', 2900, { status: 'resolved', resolution: { outcome: '同意', by: 'dave', at: ago(2000) }, readAt: ago(2100), ref: { system: 'eer', kind: 'execution', id: '2' } }),
   item('approval', '重复的付款申请 PO-2026-0417', 4300, { status: 'withdrawn', readAt: ago(4000) }),
-  run('汇总十月异常 — result unavailable', 9000, { readAt: ago(8000) }),
+  run('汇总十月异常 — result unavailable', 9000, { readAt: ago(8000), summary: 'The workspace could not follow run ws_9.' }),
   item('notification', '系统维护完成', 20000, { archivedAt: ago(10000), readAt: ago(15000) }),
 ];
 const report = (n, title, text, extra = {}) => ({ reportId: `r${n}`, documentId: `doc-${n}`, uri: `kb://policies/${title}.md`, title, text, reportedBy: 'erin', reportedAt: ago(n * 170), status: 'open', ...extra });
@@ -106,6 +114,14 @@ export const CASES = {
   'conversation-empty': { nav: '对话', chat: true, act: (page, narrow) => (narrow ? page.getByRole('button', { name: '显示对话列表' }).click() : undefined) },
   'conversation-new': { full: true, nav: '对话', chat: true },
   launcher: { full: true, nav: '发起' },
+  'launcher-files': { full: true, nav: '发起', act: async (page) => {
+    const files = (...names) => names.map((name, i) => ({ name, mimeType: 'application/pdf', buffer: Buffer.alloc(3000 * (i + 1) ** 5, 'x') }));
+    const form = page.getByRole('form', { name: /审阅合同/ });
+    await form.getByRole('group', { name: 'files' }).getByLabel('选择文件', { exact: true }).first().setInputFiles(files('承运合同（2027 年续签稿，含附加费与滞期费条款的修改说明）.pdf', '附件一, 费率.xlsx', '超出配额.pdf'));
+    await form.getByRole('alert').waitFor();
+    await form.getByRole('group', { name: '对照的报价单' }).getByLabel('选择文件', { exact: true }).first().setInputFiles(files('报价单.pdf'));
+    await form.getByText('报价单.pdf').waitFor();
+  } },
   'my-knowledge': { full: true, nav: '我的知识库' },
   'my-knowledge-empty': { nav: '我的知识库' },
   'knowledge-admin': { full: true, nav: '知识库管理' },
@@ -175,6 +191,10 @@ async function stub(page, c) {
     const talk = /\/threads\/(thr_\d+)\/(messages|runs)$/.exec(path);
     if (talk?.[2] === 'messages') return json({ messages: [{ id: 'm1', role: 'user', content: TALKS.find((t) => t.threadId === talk[1]).title }, { id: 'm2', role: 'assistant', content: '清关平均两天，旺季会到五天。超过五天要升级处理。' }] });
     if (talk?.[2] === 'runs') return json({ runs: [{ runId: 'ws_1', threadId: talk[1], status: 'COMPLETED', createdAt: NOW, finishedAt: NOW }] });
+    if (path.endsWith('/files') && method === 'POST') {
+      const name = new URL(route.request().url()).searchParams.get('name');
+      return name.startsWith('超出') ? json({ error: { code: 'QUOTA', message: 'x' } }, 409) : json({ id: `f${++written}`, name, size: route.request().postDataBuffer().length });
+    }
     if (path.endsWith('/files')) return json({ files: [] });
     if (path === '/v1/me/memory') return json({ memories: some(MEMORY) });
     if (path === '/v1/me/connections') return json({ connections: some(CONNECTIONS) });

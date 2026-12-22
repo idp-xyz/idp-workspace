@@ -1,0 +1,107 @@
+[
+  {
+    "name": "running",
+    "title": "问订单助手 — running",
+    "summary": "The agent run run_1 has started."
+  },
+  {
+    "name": "awaiting confirmation until a time",
+    "title": "问订单助手 — awaiting confirmation",
+    "summary": "The agent wants to call minimal__echo and waits for the run owner's confirmation in the conversation. The request expires at 2999-01-01 09:30:00 UTC; an expired request counts as rejected."
+  },
+  {
+    "name": "awaiting confirmation of two tools",
+    "title": "问订单助手 — awaiting confirmation",
+    "summary": "The agent wants to call orders__hold, orders__refund and waits for the run owner's confirmation in the conversation."
+  },
+  {
+    "name": "awaiting confirmation of a tool without a name",
+    "title": "问订单助手 — awaiting confirmation",
+    "summary": "The agent wants to call a tool and waits for the run owner's confirmation in the conversation."
+  },
+  {
+    "name": "waiting for input",
+    "title": "问订单助手 — waiting for input",
+    "summary": "The run run_1 waits for input that cannot be given in the Workspace."
+  },
+  {
+    "name": "finished",
+    "title": "问订单助手 — finished",
+    "summary": "Order **1001** waits for customs."
+  },
+  {
+    "name": "finished with files",
+    "title": "问订单助手 — finished",
+    "summary": "Files delivered: 报价单, 修订.docx, 清单.xlsx\n\nTwo files.\n\nPlease check them."
+  },
+  {
+    "name": "finished without a text answer",
+    "title": "问订单助手 — finished",
+    "summary": "The run finished without a text answer."
+  },
+  {
+    "name": "finished with files and without a text answer",
+    "title": "问订单助手 — finished",
+    "summary": "Files delivered: 报价单, 修订.docx, 清单.xlsx\n\nThe run finished without a text answer."
+  },
+  {
+    "name": "finished with a surface",
+    "title": "问订单助手 — finished",
+    "summary": "生成了一个界面"
+  },
+  {
+    "name": "finished with a surface and files",
+    "title": "问订单助手 — finished",
+    "summary": "Files delivered: 报价单, 修订.docx, 清单.xlsx\n\n生成了一个界面"
+  },
+  {
+    "name": "failed with a code",
+    "title": "问订单助手 — failed",
+    "summary": "MODEL_ERROR the provider answered 503"
+  },
+  {
+    "name": "failed with a code and files",
+    "title": "问订单助手 — failed",
+    "summary": "Files delivered: 报价单, 修订.docx, 清单.xlsx\n\nMODEL_ERROR the provider answered 503"
+  },
+  {
+    "name": "failed with a code of the surface",
+    "title": "问订单助手 — failed",
+    "summary": "surface.fetch_failed the data for this view could not be loaded"
+  },
+  {
+    "name": "failed with a code alone",
+    "title": "问订单助手 — failed",
+    "summary": "RUN_TIMEOUT"
+  },
+  {
+    "name": "failed without a code",
+    "title": "问订单助手 — failed",
+    "summary": "something at https://host.internal/v1 broke"
+  },
+  {
+    "name": "failed without a word",
+    "title": "问订单助手 — failed",
+    "summary": ""
+  },
+  {
+    "name": "result unavailable",
+    "title": "问订单助手 — result unavailable",
+    "summary": "The workspace could not follow run run_1."
+  },
+  {
+    "name": "result unavailable with files",
+    "title": "问订单助手 — result unavailable",
+    "summary": "Files delivered: 报价单, 修订.docx, 清单.xlsx\n\nThe workspace could not follow run run_1."
+  },
+  {
+    "name": "awaiting confirmation, the old sentence",
+    "title": "问订单助手 — awaiting confirmation",
+    "summary": "The agent wants to call minimal__echo and waits for the run owner's confirmation. It cannot be confirmed in the Workspace yet."
+  },
+  {
+    "name": "awaiting confirmation until a time, the old sentence",
+    "title": "问订单助手 — awaiting confirmation",
+    "summary": "The agent wants to call minimal__echo and waits for the run owner's confirmation. It cannot be confirmed in the Workspace yet. The request expires at 2999-01-01 09:30:00 UTC; an expired request counts as rejected."
+  }
+]

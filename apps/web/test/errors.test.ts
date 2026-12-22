@@ -17,6 +17,9 @@ describe('friendly', () => {
     expect(friendly(new ApiError(418, 'TEAPOT', 'see http://a.b/c'))).toBe('TEAPOT see 目标系统');
     expect(friendly(new Error('boom'))).toBe('boom');
   });
+  it('says what the quota of the member\'s files is, without the server\'s words', () => {
+    expect(friendly(new ApiError(409, 'QUOTA', 'your files would exceed your quota (200 files, 500 MB); delete some first'), '上传 a.pdf 失败')).toBe('上传 a.pdf 失败：你的文件已到配额上限，请等旧文件到期后再上传，或联系管理员');
+  });
   it('names a run\'s end', () => {
     expect(runFailure('RUN_TIMEOUT', '')).toBe('智能体超过了运行时限');
     expect(runFailure('CANCELED', 'canceled by the owner')).toBe('已取消');

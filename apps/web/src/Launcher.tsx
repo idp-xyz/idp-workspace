@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError } from './api.ts';
-import { isGone } from './errors.ts';
+import { friendly, isGone } from './errors.ts';
+import { ACCEPTED_FILES, MAX_FILES, fileSize, takesFiles } from './files.ts';
 import type { Api } from './api.ts';
-import type { ActionContract, InstalledApp, Workspace } from './types.ts';
+import type { ActionContract, InstalledApp, MemberFile, Workspace } from './types.ts';
 
 // Starting an action that no inbox item carries (ADR-0001 D19): the shell renders a form from the
 // action's input schema and forwards the call; the workspace checks membership, roles and the schema
@@ -22,10 +23,17 @@ export interface Field {
   name: string;
   label: string;
   hint?: string;
-  kind: 'text' | 'textarea' | 'number' | 'integer' | 'boolean' | 'select' | 'json';
+  kind: 'text' | 'textarea' | 'number' | 'integer' | 'boolean' | 'select' | 'json' | 'file';
   required: boolean;
   options?: string[];
+  /** of a file field: whether its value is a list, and how many files it takes */
+  multi?: boolean;
+  max?: number;
 }
+
+/** what the member has put into a field: the uploaded files of a file field */
+type Value = string | boolean | MemberFile[];
+const filesIn = (v: Value | undefined): MemberFile[] => (Array.isArray(v) ? v : []);
 
 const LONG_TEXT = /message|prompt|question|text|content|code|body|note|description/i;
 
@@ -40,6 +48,8 @@ export function fieldsOf(schema: Record<string, unknown>): Field[] {
   const required = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
   return Object.entries(props).map(([name, p]): Field => {
     const base = { name, label: typeof p.title === 'string' ? p.title : name, hint: typeof p.description === 'string' ? p.description : undefined, required: required.has(name) };
+    const files = takesFiles(p);
+    if (files) return { ...base, kind: 'file', ...files };
     if (Array.isArray(p.enum) && p.enum.every((v) => typeof v === 'string')) return { ...base, kind: 'select', options: p.enum as string[] };
     switch (p.type) {
       case 'string': return { ...base, kind: LONG_TEXT.test(name) || Number(p.maxLength ?? 0) > 200 ? 'textarea' : 'text' };
@@ -52,12 +62,18 @@ export function fieldsOf(schema: Record<string, unknown>): Field[] {
 }
 
 /** the action's input from the form's values; throws a message for the member when a value is wrong */
-export function buildInput(fields: Field[], values: Record<string, string | boolean>): Record<string, unknown> {
+export function buildInput(fields: Field[], values: Record<string, Value>): Record<string, unknown> {
   const input: Record<string, unknown> = {};
   for (const f of fields) {
     const v = values[f.name];
     if (f.kind === 'boolean') {
       if (v !== undefined || f.required) input[f.name] = Boolean(v);
+      continue;
+    }
+    if (f.kind === 'file') {
+      const ids = filesIn(v).map((x) => x.id);
+      if (ids.length) input[f.name] = f.multi ? ids : ids[0];
+      else if (f.required) throw new Error(`${f.label} 必填`);
       continue;
     }
     const text = typeof v === 'string' ? v : '';
@@ -110,14 +126,34 @@ export function Launcher({ api, ws, apps, confirm, notify }: LauncherProps) {
 
 function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws: Workspace; app: InstalledApp; contract: ActionContract; confirm(q: string): Promise<boolean>; notify(m: string, l: string): void }) {
   const fields = fieldsOf(contract.input);
-  const [values, setValues] = useState<Record<string, string | boolean>>({});
+  const [values, setValues] = useState<Record<string, Value>>({});
   const [busy, setBusy] = useState(false);
+  // the file field that is uploading (one at a time, so that the count over the whole form holds), and what each field could not take
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [refused, setRefused] = useState<Record<string, string[]>>({});
+  const total = Object.values(values).reduce<number>((n, v) => n + filesIn(v).length, 0);
+  const roomIn = (f: Field) => Math.max(0, Math.min(f.max! - filesIn(values[f.name]).length, MAX_FILES - total));
+  const upload = async (f: Field, picked: File[]) => {
+    const problems = picked.length > roomIn(f) ? [`这里还能选 ${roomIn(f)} 个文件，多出的没有上传`] : [];
+    setUploading(f.name);
+    for (const file of picked.slice(0, roomIn(f))) {
+      try {
+        const kept = await api.uploadFile(ws.name, file, file.name);
+        setValues((cur) => ({ ...cur, [f.name]: [...filesIn(cur[f.name]), kept] }));
+      } catch (e) {
+        problems.push(friendly(e, `上传 ${file.name} 失败`));
+      }
+    }
+    setRefused((cur) => ({ ...cur, [f.name]: problems }));
+    setUploading(null);
+  };
   // a conversation: an action that starts idp-host runs names the thread of the previous run, so the agent has the history
   const threadKey = `${THREAD_KEY_PREFIX}${ws.name}/${app.manifest.name}/${contract.name}`;
   const [thread, setThread] = useState<string>(() => sessionStorage.getItem(threadKey) ?? '');
   const newConversation = () => { sessionStorage.removeItem(threadKey); setThread(''); };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy || uploading) return;
     let input: Record<string, unknown>;
     try {
       input = buildInput(fields, values);
@@ -132,10 +168,11 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
       const next = (inv.result as { kind?: string; threadId?: string } | undefined);
       if (contract.target.kind === 'host.run' && next?.threadId) { sessionStorage.setItem(threadKey, next.threadId); setThread(next.threadId); }
       if (inv.status === 'failed') {
-        notify(`${contract.title} 失败：${inv.error?.code ?? ''} ${inv.error?.message ?? ''}`, 'error');
+        notify(friendly(new ApiError(0, inv.error?.code ?? '', inv.error?.message ?? ''), `${contract.title} 失败`), 'error');
       } else {
         notify(`${contract.title}：已发起，结果会出现在收件箱`, 'success');
         setValues({});
+        setRefused({});
       }
     } catch (err) {
       if (isGone(err) && thread) { // H6: the conversation was deleted (here or in another tab): forget it, the next message starts a new one
@@ -144,7 +181,7 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
         notify(`${contract.title}：这个会话已删除，再发起一次会开始新的对话`, 'error');
         return;
       }
-      notify(err instanceof ApiError ? `${contract.title} 失败：${err.code} ${err.message}` : String(err), 'error');
+      notify(friendly(err, `${contract.title} 失败`), 'error');
     } finally {
       setBusy(false);
     }
@@ -156,14 +193,43 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
         {contract.description && <p className="muted">{contract.description}</p>}
       </div>
       <div className="launch-form">
-        {fields.map((f) => <FieldInput key={f.name} field={f} value={values[f.name]} onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))} />)}
-        <div className="actions"><button type="submit" disabled={busy}>发起</button>{contract.target.kind === 'host.run' && thread && <button type="button" className="secondary" onClick={newConversation} title={`对话 ${thread}`}>新对话</button>}{contract.target.kind === 'host.run' && thread && <span className="muted"> 对话中（Agent 记得这次会话里说过的话）</span>}</div>
+        {fields.map((f) => (f.kind === 'file'
+          ? <FileInput key={f.name} field={f} files={filesIn(values[f.name])} problems={refused[f.name] ?? []} limit={total >= MAX_FILES && filesIn(values[f.name]).length < f.max! ? `整个表单最多 ${MAX_FILES} 个文件，已经选满` : `最多 ${f.max} 个`} uploading={uploading === f.name} disabled={busy || uploading !== null || roomIn(f) === 0} onPick={(list) => void upload(f, list)}
+              onRemove={(id) => setValues((cur) => ({ ...cur, [f.name]: filesIn(cur[f.name]).filter((x) => x.id !== id) }))} />
+          : <FieldInput key={f.name} field={f} value={values[f.name]} onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))} />))}
+        <div className="actions"><button type="submit" disabled={busy || uploading !== null}>发起</button>{contract.target.kind === 'host.run' && thread && <button type="button" className="secondary" onClick={newConversation} title={`对话 ${thread}`}>新对话</button>}{contract.target.kind === 'host.run' && thread && <span className="muted"> 对话中（Agent 记得这次会话里说过的话）</span>}</div>
       </div>
     </form>
   );
 }
 
-function FieldInput({ field, value, onChange }: { field: Field; value: string | boolean | undefined; onChange(v: string | boolean): void }) {
+// Not in a label: a click on a label goes to the first button inside it, which may be "移除". Removing a file only takes it off the list, as in the
+// conversation: a call whose end is not known may have started a run that needs it.
+function FileInput({ field, files, problems, limit, uploading, disabled, onPick, onRemove }: { field: Field; files: MemberFile[]; problems: string[]; limit: string; uploading: boolean; disabled: boolean; onPick(files: File[]): void; onRemove(id: string): void }) {
+  const picker = useRef<HTMLInputElement>(null);
+  return (
+    <div className="field" role="group" aria-label={field.label}>
+      <span>{field.label}{field.required ? ' *' : ''}</span>
+      {files.length > 0 && (
+        <div className="attached" role="list" aria-label="已选文件">
+          {files.map((f) => (
+            <span key={f.id} role="listitem" className="file-chip">{f.name} <small className="muted">{fileSize(f.size)}</small>
+              <button type="button" className="ghost" aria-label={`移除 ${f.name}`} onClick={() => onRemove(f.id)}>×</button></span>
+          ))}
+        </div>
+      )}
+      <div className="file-pick">
+        <input ref={picker} type="file" hidden accept={ACCEPTED_FILES} multiple={field.multi} aria-label="选择文件" onChange={(e) => { const list = Array.from(e.target.files ?? []); e.target.value = ''; if (list.length) onPick(list); }} />
+        <button type="button" className="secondary" disabled={disabled} onClick={() => picker.current?.click()}>{uploading ? '上传中…' : '选择文件'}</button>
+        <small className="muted">{limit}</small>
+      </div>
+      {problems.length > 0 && <div className="file-problems" role="alert">{problems.map((p, i) => <p key={i} className="error">{p}</p>)}</div>}
+      {field.hint && <small className="muted">{field.hint}</small>}
+    </div>
+  );
+}
+
+function FieldInput({ field, value, onChange }: { field: Field; value: Value | undefined; onChange(v: string | boolean): void }) {
   const text = typeof value === 'string' ? value : '';
   let control;
   switch (field.kind) {

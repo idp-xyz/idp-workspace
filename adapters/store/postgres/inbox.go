@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,15 +35,17 @@ type ItemInput struct {
 	UnlistedCitations   []int                       `json:"-"`
 }
 
+// validate checks an item before the database does. A title and a summary are counted in characters, as the CHECKs of the columns (length()) and the
+// contract (maxLength) do.
 func (in *ItemInput) validate() error {
 	switch {
 	case in.ExternalRef == "" || len(in.ExternalRef) > 256:
 		return fail("INVALID", "externalRef is required (at most 256 characters)")
 	case in.Kind != workspace.ItemApproval && in.Kind != workspace.ItemTask && in.Kind != workspace.ItemRun && in.Kind != workspace.ItemNotification:
 		return fail("INVALID", "kind must be approval, task, run or notification")
-	case strings.TrimSpace(in.Title) == "" || len(in.Title) > 300:
+	case strings.TrimSpace(in.Title) == "" || utf8.RuneCountInString(in.Title) > 300:
 		return fail("INVALID", "title is required (at most 300 characters)")
-	case len(in.Summary) > 4000:
+	case utf8.RuneCountInString(in.Summary) > 4000:
 		return fail("INVALID", "summary is at most 4000 characters")
 	case in.Ref.System == "" || in.Ref.Kind == "" || in.Ref.ID == "" || len(in.Ref.ID) > 256:
 		return fail("INVALID", "ref needs system, kind and id")

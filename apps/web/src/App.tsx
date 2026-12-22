@@ -8,6 +8,7 @@ import { ConnectionsView } from './Connections.tsx';
 import { CALLBACK_PATH, CONNECTIONS_PATH, clearCallback, connectionPath, connectionsOfPath, readCallback } from './connections.ts';
 import type { OAuthParams } from './connections.ts';
 import { AppFrame } from './AppFrame.tsx';
+import { appLimits, withToast } from './appLimits.ts';
 import { Conversations, chatAgents } from './Conversations.tsx';
 import { Inbox } from './Inbox.tsx';
 import { Launcher, launchable } from './Launcher.tsx';
@@ -22,7 +23,7 @@ import { useTheme } from './theme.ts';
 import type { ShellUI } from './bridgeHandlers.ts';
 import type { InboxItem, InstalledApp, KbBase, KbLocator, Me, Workspace } from './types.ts';
 
-interface Toast { id: number; message: string; level: string }
+interface Toast { id: number; message: string; level: string; source?: string }
 
 export function App(props: { api?: Api }) {
   // one client for the life of the shell: a new one per render would re-run every effect below
@@ -55,12 +56,13 @@ export function App(props: { api?: Api }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const notify = useCallback((message: string, level: string) => {
+  const notify = useCallback((message: string, level: string, source?: string) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, message, level }]);
+    setToasts((t) => withToast(t, { id, message, level, source }));
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 5000);
   }, []);
-  const ui: ShellUI = useMemo(() => ({ notify, confirm: async (q: string) => window.confirm(q), locale: navigator.language, theme: theme === 'dark' ? 'dark' : 'light' }), [notify, theme]);
+  const [limits] = useState(() => appLimits());
+  const ui: ShellUI = useMemo(() => ({ notify, limits, confirm: async (q: string) => window.confirm(q), locale: navigator.language, theme: theme === 'dark' ? 'dark' : 'light' }), [notify, limits, theme]);
 
   // sign-in with the identity provider (ADR-0001 D14): finish a redirect on /callback, then keep the
   // access token fresh with the refresh token until it no longer works

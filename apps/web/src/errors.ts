@@ -33,6 +33,8 @@ export function friendly(e: unknown, what = ''): string {
       return `${prefix}你没有权限执行这个操作`;
     case 'TOO_LARGE':
       return `${prefix}文件太大：${noAddress(m)}`;
+    case 'QUOTA': // the files of a member; they expire by themselves
+      return `${prefix}你的文件已到配额上限，请等旧文件到期后再上传，或联系管理员`;
     case 'UNSUPPORTED_MEDIA':
       return `${prefix}不支持这种文件：${noAddress(m)}`;
     case 'IMPORT_LIMIT':

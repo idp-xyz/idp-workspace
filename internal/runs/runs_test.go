@@ -201,7 +201,7 @@ func TestFollowAwaitingConfirmation(t *testing.T) {
 	waitFor(t, "the awaiting item", func() bool { return len(store.all()) == 1 })
 	got := store.all()[0]
 	if got.Title != "Ask the order assistant — awaiting confirmation" || got.ExternalRef != "run:run_1" || !strings.Contains(got.Summary, "minimal__echo") ||
-		!strings.Contains(got.Summary, "cannot be confirmed in the Workspace") || !strings.Contains(got.Summary, expires.UTC().Format("2006-01-02 15:04:05")+" UTC") ||
+		!strings.Contains(got.Summary, "confirmation in the conversation.") || !strings.Contains(got.Summary, expires.UTC().Format("2006-01-02 15:04:05")+" UTC") ||
 		got.DueAt == nil || !got.DueAt.Equal(expires) {
 		t.Fatalf("%+v", got)
 	}
@@ -215,7 +215,7 @@ func TestFollowAwaitingConfirmation(t *testing.T) {
 	s.release()
 	waitFor(t, "the follower to end", ended(done))
 	all := store.all()
-	if final := all[len(all)-1]; len(all) != 2 || final.Title != "Ask the order assistant — finished" || final.Summary != "Result: hi" || final.DueAt != nil {
+	if final := all[len(all)-1]; len(all) != 3 || all[1].Title != "Ask the order assistant — running" || final.Title != "Ask the order assistant — finished" || final.Summary != "Result: hi" || final.DueAt != nil {
 		t.Fatalf("%+v", all)
 	}
 	if got := s.requests(); got[0] != "" || got[1] != "3" {
@@ -232,7 +232,7 @@ func TestFollowFailsAfterConfirmation(t *testing.T) {
 	store, done := follow(t, s, time.Minute)
 	waitFor(t, "the follower to end", ended(done))
 	all := store.all()
-	if final := all[len(all)-1]; len(all) != 2 || all[0].DueAt == nil || final.Title != "Ask the order assistant — failed" ||
+	if final := all[len(all)-1]; len(all) != 3 || all[0].DueAt == nil || final.Title != "Ask the order assistant — failed" ||
 		final.Summary != "RUN_TIMEOUT the run exceeded its time limit" || final.DueAt != nil {
 		t.Fatalf("%+v", all)
 	}
@@ -248,7 +248,7 @@ func TestFollowGivesUpAfterExpiry(t *testing.T) {
 		t.Fatalf("gave up after %v, before the request expired", took)
 	}
 	all := store.all()
-	if final := all[len(all)-1]; len(all) != 2 || final.Title != "Ask the order assistant — result unavailable" || !strings.Contains(final.Summary, "deadline") {
+	if final := all[len(all)-1]; len(all) != 2 || final.Title != "Ask the order assistant — result unavailable" || final.Summary != "The workspace could not follow run run_1." {
 		t.Fatalf("%+v", all)
 	}
 }
@@ -303,7 +303,7 @@ func TestFollowNeedsEventIDsToResume(t *testing.T) {
 	store, done := follow(t, s, time.Minute)
 	waitFor(t, "the follower to end", ended(done))
 	all := store.all()
-	if len(all) != 1 || all[0].Title != "Ask the order assistant — result unavailable" || !strings.Contains(all[0].Summary, "cannot be resumed") {
+	if len(all) != 1 || all[0].Title != "Ask the order assistant — result unavailable" || all[0].Summary != "The workspace could not follow run run_1." {
 		t.Fatalf("%+v", all)
 	}
 }

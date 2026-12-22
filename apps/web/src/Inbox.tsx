@@ -4,17 +4,13 @@ import { Markdown } from './agent/markdown.tsx';
 import { PRIORITY_CLASS, lookup } from './classes.ts';
 import { friendly } from './errors.ts';
 import { ReportsSection } from './KnowledgeReports.tsx';
+import { deliveredLine, runWords, splitTitle } from './runItem.ts';
 import { RunSources } from './Sources.tsx';
 import type { KnowledgeActions } from './Sources.tsx';
 import type { InboxItem, InstalledApp, Workspace } from './types.ts';
 
 const priorityLabel: Record<InboxItem['priority'], string> = { urgent: '紧急', high: '高', normal: '普通', low: '低' };
 const kindLabel: Record<InboxItem['kind'], string> = { approval: '审批', task: '任务', run: '运行', notification: '通知' };
-// what a run's producer appends to the item's title as the run goes on (internal/runs, D11 / D18)
-const runStates: [string, string, string][] = [
-  [' — running', '运行中', 'running'], [' — awaiting confirmation', '等待确认', 'awaiting'], [' — waiting for input', '等待输入', 'awaiting'],
-  [' — finished', '已完成', 'done'], [' — failed', '失败', 'failed'], [' — result unavailable', '结果不可用', 'failed'],
-];
 type Tab = 'open' | 'all' | 'archived';
 
 export interface InboxProps {
@@ -35,12 +31,6 @@ export interface InboxProps {
   knowledgeActions?: KnowledgeActions;
 }
 
-/** a run item's title split from the state its producer appended */
-export function splitTitle(title: string): { base: string; state?: string; tone?: string } {
-  for (const [suffix, label, tone] of runStates) if (title.endsWith(suffix)) return { base: title.slice(0, -suffix.length), state: label, tone };
-  return { base: title };
-}
-
 // The inbox shows what other systems own; its buttons forward actions, its marks are the member's
 // own (ADR-0001 D3). An item changes status only when its producer says so.
 export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpenRun, knowledge, onOpenDocument, knowledgeActions }: InboxProps) {
@@ -55,7 +45,7 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
   }), [items]);
   const visible = items.filter((i) => (tab === 'archived' ? !!i.archivedAt : tab === 'all' ? !i.archivedAt : i.status === 'open' && !i.archivedAt))
     .filter((i) => !kind || i.kind === kind)
-    .filter((i) => !query.trim() || `${i.title}\n${i.summary ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+    .filter((i) => !query.trim() || seenText(i).includes(query.trim().toLowerCase()));
   const act = async (item: InboxItem, a: InboxItem['actions'][number]) => {
     const app = apps.find((x) => x.manifest.name === a.app);
     const contract = app?.manifest.actions.find((c) => c.name === a.action);
@@ -102,6 +92,9 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
       <ul className="inbox">
         {visible.map((item) => {
           const { base, state, tone } = splitTitle(item.title);
+          const words = runWords(item);
+          const files = deliveredLine(words);
+          const summary = words ? words.answer : item.summary;
           const run = item.ref.system === 'host' && item.ref.kind === 'run';
           return (
             <li key={item.itemId} className={`item ${item.readAt ? 'read' : 'unread'} ${lookup(PRIORITY_CLASS, item.priority)} ${item.status !== 'open' ? 'closed' : ''}`} onClick={() => !item.readAt && mark(item, { read: true })}>
@@ -113,7 +106,12 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
                 {item.status === 'resolved' && <span className="state done">已处理{item.resolution?.outcome ? `：${item.resolution.outcome}` : ''}</span>}
                 {item.status === 'withdrawn' && <span className="state failed">已撤回</span>}
               </div>
-              {item.summary && <div className="summary"><Markdown text={item.summary} /></div>}
+              {(files || words?.text || summary) && (
+                <div className="summary">
+                  {(files || words?.text) && <div className="md">{files && <p className="muted">{files}</p>}{words?.text && <p>{words.text}</p>}</div>}
+                  {summary && <Markdown text={summary} />}
+                </div>
+              )}
               {run && <RunSources sources={item.sources} knowledgeSources={item.knowledgeSources} unverified={item.unverifiedCitations} unlisted={item.unlistedCitations} knowledge={knowledgeActions} />}
               <div className="meta">
                 {item.entities.map((e) => <span key={`${e.type}:${e.id}`} className="entity">{e.type}:{e.id}</span>)}
@@ -137,6 +135,12 @@ export function Inbox({ api, ws, items, apps, confirm, notify, onChanged, onOpen
       {knowledge && <ReportsSection api={api} query={{ assignedToMe: 'true', status: 'open' }} notify={notify} onOpen={(id, where) => onOpenDocument?.(id, where)} />}
     </section>
   );
+}
+
+/** what the search looks through: the item as it came, and the words it is shown in */
+function seenText(item: InboxItem): string {
+  const words = runWords(item);
+  return [item.title, item.summary, splitTitle(item.title).state, deliveredLine(words), words?.text].join('\n').toLowerCase();
 }
 
 function ago(iso: string): string {

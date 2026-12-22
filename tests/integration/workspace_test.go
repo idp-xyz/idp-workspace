@@ -675,7 +675,7 @@ func TestWorkspaceEndToEnd(t *testing.T) {
 			t.Fatalf("awaiting: %v", waiting)
 		}
 		summary := waiting["summary"].(string)
-		if !strings.Contains(summary, "minimal__echo") || !strings.Contains(summary, "cannot be confirmed in the Workspace") || !strings.Contains(summary, expires.Format("2006-01-02 15:04:05")+" UTC") {
+		if !strings.Contains(summary, "minimal__echo") || !strings.Contains(summary, "confirmation in the conversation.") || !strings.Contains(summary, expires.Format("2006-01-02 15:04:05")+" UTC") {
 			t.Fatalf("awaiting summary: %s", summary)
 		}
 		if due, err := time.Parse(time.RFC3339, fmt.Sprint(waiting["dueAt"])); err != nil || !due.Equal(expires) {

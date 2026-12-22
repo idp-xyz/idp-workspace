@@ -47,6 +47,14 @@ input:is([type="checkbox"], [type="radio"]) { width: 16px; height: 16px; min-hei
 .field:has(> [type="checkbox"]) { grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; align-items: center; align-content: end; min-height: 32px; color: var(--ink); font-size: 14px; }
 .field > [type="checkbox"] { grid-area: 1 / 1; }
 .field > [type="checkbox"] + small { grid-column: 2; }
+/* a field of files is a group, not a label: what is chosen, the button, what went wrong */
+.launch-form > [role="group"] { grid-column: 1 / -1; }
+.field .attached { margin: 0 0 4px; }
+.field .file-chip { color: var(--ink); overflow-wrap: anywhere; }
+.field .file-chip small { white-space: nowrap; }
+.field .file-chip button { min-height: 24px; }
+.file-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.file-problems p { margin: 0; }
 .field small { font-size: 12px; line-height: 18px; }
 .page label.check { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--ink); font-size: 14px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
@@ -203,8 +211,8 @@ p.ok { color: color-mix(in srgb, var(--ok) 80%, var(--ink)); }
 .kb-docs td:nth-child(n + 6) { white-space: nowrap; font-size: 12px; }
 .kb-docs tr.closed :is(td, button.link) { color: var(--quiet); }
 
-.reports .item-head { flex-wrap: wrap; }
-.reports .item-head strong { flex: 0 1 auto; }
+:is(.reports, .launch-head) .item-head { flex-wrap: wrap; }
+:is(.reports, .launch-head) .item-head strong { flex: 0 1 auto; }
 .reports .item-head .muted { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .reports .actions input { flex: 1 1 200px; min-width: 0; }
 .kb-report { display: grid; gap: 8px; margin: 8px 0; max-width: 560px; }

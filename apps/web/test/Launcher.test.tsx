@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { Launcher, buildInput, fieldsOf, launchable } from '../src/Launcher.tsx';
+import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
 import type { InstalledApp } from '../src/types.ts';
 
@@ -71,6 +72,126 @@ describe('Launcher', () => {
     fireEvent.click(screen.getByText('新对话'));
     await send('A fresh start');
     expect(invoke).toHaveBeenLastCalledWith('us-ops', { app: 'orders', action: 'order.review', input: { message: 'A fresh start' } });
+  });
+
+  describe('a field of files (D69)', () => {
+    const file = { type: 'string', format: 'idp-file' };
+    const contract = (properties: Record<string, unknown>, required: string[] = []): InstalledApp => ({ ...orders, manifest: { ...orders.manifest, actions: [{ name: 'review', title: '审阅', target: { kind: 'host.run', agent: 'a' }, input: { type: 'object', required, properties } }] } });
+    async function form(app: InstalledApp, uploadFile: (ws: string, f: File, name: string) => Promise<unknown> = async (_ws, f) => ({ id: `id-${f.name}`, name: f.name, size: f.size })) {
+      sessionStorage.clear();
+      const invoke = vi.fn(async (): Promise<unknown> => ({ invocationId: 'v', status: 'succeeded', result: {} }));
+      const upload = vi.fn(uploadFile), notify = vi.fn(), deleteFile = vi.fn();
+      render(<Launcher api={{ invoke, uploadFile: upload, deleteFile, workspace: async () => ({ workspace: ws, roles: [], member: true }) } as unknown as Api} ws={ws} apps={[app]} confirm={async () => true} notify={notify} />);
+      await screen.findByRole('form');
+      const field = (name: string) => within(screen.getByRole('group', { name }));
+      return {
+        invoke, upload, notify, deleteFile, field,
+        pick: (name: string, ...names: string[]) => fireEvent.change(field(name).getByLabelText('选择文件', { selector: 'input' }), { target: { files: names.map((n) => new File(['x'], n)) } }),
+        chosen: (name: string) => field(name).queryAllByRole('listitem').map((x) => x.textContent!.replace(/ 1 B×$/, '')),
+        button: (name: string) => field(name).getByRole('button', { name: /^(选择文件|上传中…)$/ }) as HTMLButtonElement,
+        start: screen.getByRole('button', { name: '发起' }) as HTMLButtonElement,
+        input: () => (invoke.mock.calls as unknown as [string, { input: unknown }][]).at(-1)?.[1].input,
+      };
+    }
+    const names = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `f${i + from}`);
+
+    it('sends the id of a single file as a string, and those of several as a list, then empties the form', async () => {
+      const f = await form(contract({ doc: { ...file, title: '合同' }, more: { type: 'array', items: file, title: '附件' } }));
+      f.pick('合同', 'a.pdf');
+      await waitFor(() => expect(f.chosen('合同')).toEqual(['a.pdf']));
+      f.pick('附件', 'b.pdf');
+      await waitFor(() => expect(f.chosen('附件')).toEqual(['b.pdf']));
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.input()).toEqual({ doc: 'id-a.pdf', more: ['id-b.pdf'] }));
+      await waitFor(() => expect(f.chosen('合同')).toEqual([]));
+      expect(f.chosen('附件')).toEqual([]);
+      expect(f.upload).toHaveBeenCalledWith('us-ops', expect.any(File), 'a.pdf');
+    });
+    it('takes as many as the field says, ten where it says nothing or more, and one for a single one', async () => {
+      const f = await form(contract({ one: file, two: { type: 'array', items: file, maxItems: 2 }, many: { type: 'array', items: file, maxItems: 50 } }));
+      expect(['one', 'two', 'many'].map((n) => f.field(n).getByText(/^最多/).textContent)).toEqual(['最多 1 个', '最多 2 个', '最多 10 个']);
+      expect((f.field('one').getByLabelText('选择文件', { selector: 'input' }) as HTMLInputElement).multiple).toBe(false);
+      f.pick('two', ...names(3));
+      await waitFor(() => expect(f.field('two').getByRole('alert').textContent).toBe('这里还能选 2 个文件，多出的没有上传'));
+      expect(f.chosen('two')).toEqual(['f0', 'f1']);
+      expect(f.upload).toHaveBeenCalledTimes(2);
+      expect(f.button('two').disabled).toBe(true);
+      expect(f.button('one').disabled).toBe(false);
+    });
+    it('takes ten over the whole form, as the workspace does', async () => {
+      const f = await form(contract({ a: { type: 'array', items: file }, b: { type: 'array', items: file } }));
+      f.pick('a', ...names(8));
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      f.pick('b', ...names(5, 8));
+      await waitFor(() => expect(f.chosen('b')).toEqual(['f8', 'f9']));
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      expect(f.upload).toHaveBeenCalledTimes(10);
+      expect(f.button('a').disabled && f.button('b').disabled).toBe(true);
+      expect(f.field('a').getByText('整个表单最多 10 个文件，已经选满')).toBeTruthy();
+      fireEvent.click(f.field('a').getByRole('button', { name: '移除 f3' }));
+      expect(f.button('b').disabled).toBe(false);
+    });
+    it('a required one that is empty is named, and an optional one is left out', async () => {
+      const f = await form(contract({ doc: { ...file, title: '合同' }, more: { type: 'array', items: file } }, ['doc']));
+      fireEvent.click(f.start);
+      expect(f.notify).toHaveBeenCalledWith('审阅：合同 必填', 'error');
+      f.pick('合同', 'a.pdf');
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.input()).toEqual({ doc: 'id-a.pdf' }));
+    });
+    it('nothing starts while a file is on its way', async () => {
+      let arrive = (_: unknown) => {};
+      const f = await form(contract({ a: file, b: file }), () => new Promise((ok) => { arrive = ok; }));
+      f.pick('a', 'a.pdf');
+      await waitFor(() => expect(f.button('a').textContent).toBe('上传中…'));
+      expect([f.start.disabled, f.button('a').disabled, f.button('b').disabled]).toEqual([true, true, true]);
+      fireEvent.submit(screen.getByRole('form'));
+      expect(f.invoke).not.toHaveBeenCalled();
+      arrive({ id: 'late', name: 'a.pdf', size: 1 });
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.input()).toEqual({ a: 'late' }));
+    });
+    it('an upload that failed is said and not sent; the others are', async () => {
+      const f = await form(contract({ a: { type: 'array', items: file } }), async (_ws, x) => { if (x.name === 'bad') throw new ApiError(409, 'QUOTA', 'your files would exceed your quota'); return { id: x.name, name: x.name, size: 1 }; });
+      f.pick('a', 'x', 'bad', 'y');
+      expect((await f.field('a').findByRole('alert')).textContent).toBe('上传 bad 失败：你的文件已到配额上限，请等旧文件到期后再上传，或联系管理员');
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.input()).toEqual({ a: ['x', 'y'] }));
+    });
+    it('removing takes a file off the list and deletes nothing', async () => {
+      const f = await form(contract({ a: { type: 'array', items: file } }));
+      f.pick('a', 'x', 'y');
+      await waitFor(() => expect(f.chosen('a')).toEqual(['x', 'y']));
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      fireEvent.click(f.field('a').getByRole('button', { name: '移除 x' }));
+      expect(f.chosen('a')).toEqual(['y']);
+      expect(f.deleteFile).not.toHaveBeenCalled();
+    });
+    it('is a named group and not a label: a click on its name presses nothing', async () => {
+      const f = await form(contract({ a: { ...file, title: '合同' } }));
+      f.pick('合同', 'x');
+      await waitFor(() => expect(f.chosen('合同')).toEqual(['x']));
+      fireEvent.click(screen.getByText('合同'));
+      expect(f.chosen('合同')).toEqual(['x']);
+      expect(document.querySelector('label input[type=file], label button')).toBeNull();
+    });
+    it('a call that failed is told in the member\'s words, and the files stay', async () => {
+      const f = await form(contract({ a: file }));
+      f.pick('a', 'x');
+      await waitFor(() => expect(f.start.disabled).toBe(false) );
+      await waitFor(() => expect(f.chosen('a')).toEqual(['x']));
+      f.invoke.mockResolvedValueOnce({ status: 'failed', error: { code: 'TARGET_UNAVAILABLE', message: 'http://idp-host:8450 unreachable' } });
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.notify).toHaveBeenLastCalledWith('审阅 失败：目标系统暂时不可用，请稍后再试', 'error'));
+      f.invoke.mockRejectedValueOnce(new ApiError(502, 'TARGET_UNAVAILABLE', 'http://idp-host:8450 unreachable'));
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.notify).toHaveBeenCalledTimes(2));
+      expect(f.notify).toHaveBeenLastCalledWith('审阅 失败：目标系统暂时不可用，请稍后再试', 'error');
+      expect(f.chosen('a')).toEqual(['x']);
+    });
   });
 
   it('says so when no installed app has an action to start', async () => {

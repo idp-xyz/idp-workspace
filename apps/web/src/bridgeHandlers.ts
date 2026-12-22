@@ -5,13 +5,17 @@ import { BridgeError } from '@idp-workspace/bridge/shell';
 import type { ShellHandlers } from '@idp-workspace/bridge/shell';
 import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
+import type { AppLimits } from './appLimits.ts';
 import type { Entity, InstalledApp, Invocation, Workspace } from './types.ts';
 
 export interface ShellUI {
-  notify(message: string, level: string): void;
+  /** source: the app that said it, for the count of what is on the page; it is shown nowhere (D70) */
+  notify(message: string, level: string, source?: string): void;
   confirm(question: string): Promise<boolean>;
   locale: string;
   theme: string;
+  /** how often an app may notify and ask: kept by the shell, not here, where every new frame would start it again (D70) */
+  limits: AppLimits;
 }
 
 function asBridgeError(e: unknown): never {
@@ -30,6 +34,7 @@ function entities(v: unknown): Entity[] {
 }
 
 export function shellHandlers(api: Api, ws: Workspace, app: InstalledApp, ui: ShellUI): ShellHandlers {
+  const tooOften = () => new BridgeError('RATE_LIMITED', 'too many requests for the attention of the member');
   return {
     hello: () => ({ workspace: { workspaceId: ws.workspaceId, name: ws.name }, app: app.manifest.name, version: app.manifest.version, locale: ui.locale, theme: ui.theme }),
     getContext: () => api.context(ws.name).then((c) => ({ entities: c.entities, thread: c.thread, itemId: c.itemId, version: c.version })).catch(asBridgeError),
@@ -44,8 +49,10 @@ export function shellHandlers(api: Api, ws: Workspace, app: InstalledApp, ui: Sh
       const contract = app.manifest.actions.find((a) => a.name === name);
       if (!contract) throw new BridgeError('ACTION_NOT_FOUND', `${app.manifest.name} declares no action ${name}`);
       // the member, not the app, agrees to an action marked confirm
-      if (contract.confirm && !(await ui.confirm(`${app.manifest.title}: ${contract.title}?`))) {
-        throw new BridgeError('DECLINED', 'the member declined the action');
+      if (contract.confirm) {
+        const yes = await ui.limits.confirm(app.manifest.name, () => ui.confirm(`${app.manifest.title}: ${contract.title}?`));
+        if (yes === undefined) throw tooOften();
+        if (!yes) throw new BridgeError('DECLINED', 'the member declined the action');
       }
       const input = (p.input ?? {}) as Record<string, unknown>;
       const inv = await api.invoke(ws.name, { app: app.manifest.name, action: name, input, ...(typeof p.itemId === 'string' ? { itemId: p.itemId } : {}), ...(typeof p.threadId === 'string' && p.threadId ? { threadId: p.threadId } : {}) }).catch(asBridgeError);
@@ -69,7 +76,8 @@ export function shellHandlers(api: Api, ws: Workspace, app: InstalledApp, ui: Sh
     notify: (p) => {
       const message = String(p.message ?? '').slice(0, 300);
       if (!message) throw new BridgeError('INVALID_INPUT', 'message is required');
-      ui.notify(`${app.manifest.title}: ${message}`, String(p.level ?? 'info'));
+      if (!ui.limits.notify(app.manifest.name)) throw tooOften();
+      ui.notify(`${app.manifest.title}: ${message}`, String(p.level ?? 'info'), app.manifest.name);
       return null;
     },
   };

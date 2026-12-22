@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BridgeError } from '@idp-workspace/bridge/shell';
 import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
+import { appLimits } from '../src/appLimits.ts';
 import { shellHandlers } from '../src/bridgeHandlers.ts';
 import type { InstalledApp } from '../src/types.ts';
 
@@ -44,7 +45,7 @@ describe('shellHandlers', () => {
   it('scopes every call to the workspace and the app; never exposes a token', async () => {
     const { api, calls } = fakeApi();
     const notes: string[] = [];
-    const h = shellHandlers(api, ws, app, { notify: (m) => notes.push(m), confirm: async () => true, locale: 'zh-CN', theme: 'light' });
+    const h = shellHandlers(api, ws, app, { notify: (m) => notes.push(m), confirm: async () => true, locale: 'zh-CN', theme: 'light', limits: appLimits() });
     const hello = await h.hello!({});
     expect(JSON.stringify(hello)).not.toMatch(/token|Bearer/i);
     expect(hello).toMatchObject({ workspace: { name: 'us-ops' }, app: 'orders' });
@@ -66,7 +67,7 @@ describe('shellHandlers', () => {
 
   it('shows an app the outcome of the runs it started for the member, and of no other item (D20)', async () => {
     const { api } = fakeApi();
-    const h = shellHandlers(api, ws, app, { notify: () => {}, confirm: async () => true, locale: 'en', theme: 'light' });
+    const h = shellHandlers(api, ws, app, { notify: () => {}, confirm: async () => true, locale: 'en', theme: 'light', limits: appLimits() });
     const list = await h.listInbox!({}) as Array<Record<string, unknown>>;
     expect(list.map((i) => i.itemId)).toEqual(['i1', 'i2', 'i3']);
     expect(list[0]).not.toHaveProperty('summary');
@@ -78,7 +79,7 @@ describe('shellHandlers', () => {
   it('asks the member before a confirm action; a decline never reaches the API', async () => {
     const { api, calls } = fakeApi();
     let asked = '';
-    const h = shellHandlers(api, ws, app, { notify: () => {}, confirm: async (q) => { asked = q; return false; }, locale: 'en', theme: 'light' });
+    const h = shellHandlers(api, ws, app, { notify: () => {}, confirm: async (q) => { asked = q; return false; }, locale: 'en', theme: 'light', limits: appLimits() });
     await expect(h.invokeAction!({ action: 'approval.approve', input: {}, itemId: 'i1' })).rejects.toMatchObject({ code: 'DECLINED' });
     expect(asked).toContain('Approve');
     expect(calls).toHaveLength(0);

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Admin } from '../src/Admin.tsx';
-import { Api } from '../src/api.ts';
+import { Api, ApiError } from '../src/api.ts';
 import { App } from '../src/App.tsx';
 import { Conversations } from '../src/Conversations.tsx';
 import { Inbox } from '../src/Inbox.tsx';
@@ -79,7 +79,7 @@ describe('the launcher', () => {
 
 // ------------------------------------------------------------------------------------------------ the rule
 /** every class these pages write; one that is not here came from somewhere else */
-const CLASSES = new Set(['actions', 'active', 'admin', 'awaiting', 'chat-item', 'chat-item-meta', 'chat-item-title', 'chat-list', 'chat-side', 'chat-side-head', 'cite', 'closed', 'connection-list', 'connections', 'count', 'danger', 'deleting', 'done', 'empty', 'entity', 'failed', 'field', 'ghost', 'head', 'idle',
+const CLASSES = new Set(['actions', 'active', 'admin', 'attached', 'awaiting', 'error', 'file-chip', 'file-pick', 'file-problems', 'chat-item', 'chat-item-meta', 'chat-item-title', 'chat-list', 'chat-side', 'chat-side-head', 'cite', 'closed', 'connection-list', 'connections', 'count', 'danger', 'deleting', 'done', 'empty', 'entity', 'failed', 'field', 'ghost', 'head', 'idle',
   'inbox', 'inbox-bar', 'inbox-filters', 'inbox-view', 'item', 'item-head', 'kb-docs', 'kind', 'launch', 'launch-form', 'launch-head', 'launcher', 'lead', 'link', 'md', 'memory', 'memory-bar', 'meta', 'mono', 'muted', 'ok', 'p-high', 'p-normal', 'p-urgent', 'primary-wide', 'prio', 'read', 'reason',
   'reports', 'reviewer', 'row', 'running', 'scope', 'secondary', 'state', 'status', 'summary', 'surface-sr', 'table', 'tabs', 'text', 'title', 'unread', 'uri', 'warn', 'label']);
 /** the attributes that hold a string of data by design: names, tips and what is typed or sent back */
@@ -101,6 +101,10 @@ const item = (s: string, n: number, extra: Partial<InboxItem>): InboxItem => ({ 
   entities: [{ type: s, id: s }], status: 'open', version: 1, createdAt: AT, updatedAt: AT, ...extra });
 const PAGES: Record<string, (s: string) => { page: ReactElement; ready: () => Promise<unknown>; few: number }> = {
   'inbox items': (s) => ({ few: 12, ready: () => screen.findAllByRole('listitem'), page: <Inbox api={{} as Api} ws={ws} apps={[]} confirm={yes} notify={nothing} onChanged={nothing} onOpenRun={nothing} items={[item(s, 1, { priority: 'urgent' }), item(s, 2, { kind: 'run', title: `${s} — failed`, ref: { system: 'host', kind: 'run', id: 'ws_1' }, readAt: AT, priority: 'high' })]} /> }),
+  // what the follower wrote (D68): the names of the files, of a tool, a failure's code and message, an unknown form
+  "a run's words": (s) => ({ few: 9, ready: () => screen.findAllByRole('listitem'), page: <Inbox api={{} as Api} ws={ws} apps={[]} confirm={yes} notify={nothing} onChanged={nothing} items={[
+    ['finished', `Files delivered: ${s}, ${s}.docx\n\nok`], ['awaiting confirmation', `The agent wants to call ${s} and waits for the run owner's confirmation in the conversation.`], ['awaiting confirmation', s], ['running', s],
+    ['failed', `NEW_CODE ${s}`], ['failed', `MODEL_ERROR ${s}`], ['failed', s]].map(([state, summary], n) => item('t', n, { kind: 'run', actions: [], entities: [], producer: 'idp-workspace', title: `${s} — ${state}`, summary, ref: { system: 'host', kind: 'run', id: 'ws_1' } }))} /> }),
   'inbox items that are closed': (s) => ({ few: 3, ready: async () => fireEvent.click(screen.getByRole('tab', { name: /^全部/ })), page: <Inbox api={{} as Api} ws={ws} apps={[]} confirm={yes} notify={nothing} onChanged={nothing} items={[item(s, 1, { status: 'resolved', resolution: { outcome: s, by: s, at: AT } })]} /> }),
   'knowledge documents': (s) => ({ few: 12, ready: async () => {}, page: <DocTable onOpen={nothing} onRevoke={nothing} onReprocess={nothing} docs={[
     { documentId: s, title: s, uri: `kb://${s}`, status: s, version: 1, docType: s, owner: s, ingest: { state: s } }, { documentId: 'b', title: s, uri: `kb://${s}`, status: 'active', docType: s, owner: s, ingest: { state: 'failed', error: s } }, { documentId: 'c', title: s, uri: s, status: 'orphaned', duplicateOf: { reason: s } }] as KbDocument[]} /> }),
@@ -111,6 +115,10 @@ const PAGES: Record<string, (s: string) => { page: ReactElement; ready: () => Pr
   conversations: (s) => ({ few: 1, ready: async () => { await waitFor(() => expect(document.querySelector('.chat-item-title')!.textContent).not.toBe('…')); }, page: <Conversations confirm={yes} notify={nothing} apps={[app('Orders', MESSAGE)]} ws={ws} api={{ workspace: async () => ({ workspace: ws, roles: [], member: true }), conversationDeletions: async () => [{ threadId: 'd', status: 'deleting', requestedAt: AT }], conversationDeletion: () => new Promise(() => {}),
     conversations: async () => [{ threadId: 't', app: s, action: s, agent: s, runs: 1, firstAt: AT, lastAt: AT, lastRunId: 'r' }], threadMessages: async () => [{ id: 'm', role: 'user', content: s }] } as unknown as Api} /> }),
   launcher: (s) => ({ few: 5, ready: () => screen.findByRole('form'), page: <Launcher confirm={yes} notify={nothing} ws={ws} api={{ workspace: async () => ({ workspace: ws, roles: [], member: true }) } as unknown as Api} apps={[app(s, { type: 'object', required: ['a'], properties: { a: { type: 'string', title: s, description: s }, b: { type: 'boolean', title: s, description: s } } })]} /> }),
+  // the names of the files are the member's, the reasons of a refusal the server's
+  "the launcher's files": (s) => ({ few: 7, page: <Launcher confirm={yes} notify={nothing} ws={ws} apps={[app(s, { type: 'object', properties: { a: { type: 'array', items: { format: 'idp-file' }, title: s, description: s } } })]}
+    api={{ workspace: async () => ({ workspace: ws, roles: [], member: true }), uploadFile: async (_: string, f: File) => { if (f.size > 1) throw new ApiError(400, 'NEW_CODE', s); return { id: 'f1', name: f.name, size: 1 }; } } as unknown as Api} />,
+  ready: async () => { fireEvent.change(await waitFor(() => { const e = document.querySelector('input[type=file]'); expect(e).not.toBeNull(); return e!; }), { target: { files: [new File(['x'], s), new File(['xx'], s)] } }); await screen.findByRole('alert'); } }),
   memory: (s) => ({ few: 2, ready: () => screen.findByRole('list'), page: <MemoryView confirm={yes} notify={nothing} api={{ memory: async () => [{ id: s, content: s, createdAt: AT, ref: s, tags: [] }] } as unknown as Api} /> }),
   connections: (s) => ({ few: 2, ready: () => screen.findByRole('list'), page: <ConnectionsView confirm={yes} notify={nothing} api={{ connections: async () => [{ id: s, title: s, status: 'connected', scope: s, reviewer: { status: 'reauthorization_required', reason: s } }, { id: `${s}2`, title: s, status: 'reauthorization_required', reason: s }] as Connection[] } as unknown as Api} /> }),
 };
@@ -128,7 +136,8 @@ async function drawn(name: string, s: string) {
 describe('strings are text, never a class, a style or an attribute', () => {
   // The same page with a harmless word is the measure: every element, class and attribute must be the same, and the text differ in the word only.
   const WORD = 'QQQ';
-  for (const name of Object.keys(PAGES)) for (const bad of ['muted', 'state done', 'x" onclick="alert(1)', 'red;background:url(//x)', '</style><b class=item>x</b>', '<img src=x onerror=alert(1)>']) {
+  // the summary of an item that the follower did not write is Markdown, whoever wrote it
+  for (const name of Object.keys(PAGES)) for (const bad of ['muted', 'state done', 'x" onclick="alert(1)', 'red;background:url(//x)', '</style><b class=item>x</b>', '<img src=x onerror=alert(1)>', '[x](javascript:alert(1))', '**x**', `"'x`].filter((b) => !(b === '**x**' && name.startsWith('inbox items')))) {
     it(`${name}: ${JSON.stringify(bad)}`, async () => {
       const plain = await drawn(name, WORD), odd = await drawn(name, bad);
       expect(plain.text.split(WORD).length - 1).toBeGreaterThanOrEqual(PAGES[name](WORD).few);

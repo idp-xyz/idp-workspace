@@ -3,6 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
 import type { Api } from './api.ts';
 import { connectionPath } from './connections.ts';
 import { friendly, isGone, runFailure } from './errors.ts';
+import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
 import { forgetThread, launchable } from './Launcher.tsx';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
@@ -38,19 +39,11 @@ export function chatAgents(apps: InstalledApp[], roles: string[] | null): ChatAg
 
 /** the top-level input property of format idp-file (or an array of them) */
 export function fileField(schema: Record<string, unknown>): { field: string; multi: boolean } | undefined {
-  const props = (schema.properties ?? {}) as Record<string, { type?: string; format?: string; items?: { format?: string } }>;
-  for (const [field, p] of Object.entries(props).sort(([a], [b]) => a.localeCompare(b))) {
-    if (p.format === 'idp-file') return { field, multi: false };
-    if (p.type === 'array' && p.items?.format === 'idp-file') return { field, multi: true };
+  for (const [field, p] of Object.entries(schema.properties ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const files = takesFiles(p);
+    if (files) return { field, multi: files.multi };
   }
   return undefined;
-}
-
-/** the types the workspace keeps (its files package decides; this only narrows the picker) */
-export const ACCEPTED_FILES = '.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg,.csv,.txt,.md';
-
-export function fileSize(n: number): string {
-  return n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
 }
 
 function takesMessage(schema: Record<string, unknown>): boolean {

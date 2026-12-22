@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"idp-workspace/adapters/store/postgres"
 	"idp-workspace/internal/workspace"
@@ -82,12 +83,25 @@ type Run struct {
 
 // Started puts the "running" item; call it before Follow.
 func (f *Follower) Started(ctx context.Context, r Run) error {
-	_, _, err := f.Store.PutItem(ctx, r.Tenant, r.Workspace, Producer, f.item(r, r.Title+" — running", "The agent run "+r.RunID+" has started."))
+	_, _, err := f.Store.PutItem(ctx, r.Tenant, r.Workspace, Producer, f.item(r, stateRunning, startedSummary(r)))
 	if deleted(err) {
 		return nil
 	}
 	return err
 }
+
+// The state of a run is told by the end of its item's title; the shell (apps/web/src/runItem.ts), the platform's scripts and a framed app read
+// the suffixes and the fixed summaries, so they are an interface (D68; testdata/run_items.json).
+const (
+	stateRunning     = " — running"
+	stateAwaiting    = " — awaiting confirmation"
+	stateInput       = " — waiting for input"
+	stateFinished    = " — finished"
+	stateFailed      = " — failed"
+	stateUnavailable = " — result unavailable"
+)
+
+func startedSummary(r Run) string { return "The agent run " + r.RunID + " has started." }
 
 // surfaceSummary is the item's summary of a run that sent a surface (D45).
 const surfaceSummary = "生成了一个界面"
@@ -115,11 +129,13 @@ func (f *Follower) Follow(r Run) {
 	// nothing the inbox shows waits for them
 	mk := f.newMarker(r)
 	defer mk.stop()
+	// F6: once the member has decided, the item says that the run goes on
+	var resumed func()
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		last := out.last
 		surface := out.surface
-		out, err = f.readWith(ctx, r, last, out.text, out.files, mk.add)
+		out, err = f.readWith(ctx, r, last, out.text, out.files, mk.add, resumed)
 		out.surface = out.surface || surface
 		cancel()
 		if err != nil || out.waiting == nil {
@@ -129,8 +145,9 @@ func (f *Follower) Follow(r Run) {
 			err = errors.New("its event stream cannot be resumed after the run's interruption")
 			break
 		}
-		title, summary, due := awaiting(r, out.waiting)
-		f.put(r, title, summary, due, nil)
+		state, summary, due := awaiting(r, out.waiting)
+		f.put(r, state, summary, due, nil)
+		resumed = func() { f.put(r, stateRunning, startedSummary(r), nil, nil) }
 		if latest := latestExpiry(out.waiting); latest.Add(wait).After(deadline) {
 			deadline = latest.Add(wait)
 		}
@@ -148,18 +165,22 @@ func (f *Follower) Follow(r Run) {
 		}
 		cancel()
 	}
-	title, summary := r.Title+" — finished", ""
+	state, summary := stateFinished, ""
 	switch {
 	case err != nil:
-		title, summary = r.Title+" — result unavailable", "The workspace could not follow run "+r.RunID+": "+err.Error()
+		// F4: the reason may name an address of the platform; it is for the log
+		state, summary = stateUnavailable, "The workspace could not follow run "+r.RunID+"."
+		if f.Log != nil {
+			f.Log.Warn("the run could not be followed", "run", r.RunID, "error", err)
+		}
 	case out.failed:
-		title, summary = r.Title+" — failed", out.message
+		state, summary = stateFailed, out.message
 	case out.surface:
 		// D45: fixed words; the snapshot's graph and data, and any words beside it, are not copied into the item
 		summary = surfaceSummary
 	default:
 		summary = out.text
-		if summary == "" {
+		if strings.TrimSpace(storable(summary)) == "" {
 			summary = "The run finished without a text answer."
 		}
 	}
@@ -174,7 +195,7 @@ func (f *Follower) Follow(r Run) {
 	if err == nil && !out.failed {
 		src = out.sources
 	}
-	f.put(r, title, summary, nil, src)
+	f.put(r, state, summary, nil, src)
 }
 
 func mergeStrings(a, b []string) []string {
@@ -316,11 +337,8 @@ type sourceSet struct {
 	unlisted   []int
 }
 
-func (f *Follower) put(r Run, title, summary string, due *time.Time, src *sourceSet) {
-	if len(summary) > 3900 {
-		summary = summary[:3900] + "…"
-	}
-	in := f.item(r, title, summary)
+func (f *Follower) put(r Run, state, summary string, due *time.Time, src *sourceSet) {
+	in := f.item(r, state, summary)
 	in.DueAt = due
 	if src != nil {
 		in.Sources, in.UnverifiedCitations = src.sources, src.unverified
@@ -331,18 +349,32 @@ func (f *Follower) put(r Run, title, summary string, due *time.Time, src *source
 	}
 }
 
-func (f *Follower) item(r Run, title, summary string) postgres.ItemInput {
-	if len(title) > 300 {
-		title = title[:299] + "…"
-	}
-	return postgres.ItemInput{Thread: r.Thread, ExternalRef: "run:" + r.RunID, Kind: workspace.ItemRun, Title: title, Summary: summary,
+// item is the run's item in a state (one of the suffixes above). A long title is shortened before the suffix is added, so the suffix is always
+// whole; the limits are characters, as the columns' CHECKs count them (300 and 4000).
+func (f *Follower) item(r Run, state, summary string) postgres.ItemInput {
+	room := 300 - utf8.RuneCountInString(state)
+	title := shorten(storable(r.Title), room, room-1)
+	return postgres.ItemInput{Thread: r.Thread, ExternalRef: "run:" + r.RunID, Kind: workspace.ItemRun, Title: title + state, Summary: shorten(storable(summary), 3900, 3900),
 		Ref:       workspace.Ref{System: "host", Kind: "run", ID: r.RunID},
 		Assignees: workspace.Assignees{Subjects: []string{r.Subject}, Roles: []string{}}, Priority: "normal", Entities: r.Entities}
 }
 
-// awaiting is the item of a run that waits for a decision the workspace cannot take yet; its due
+// storable is s without what a text column refuses: NUL, and bytes that are not UTF-8.
+func storable(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
+}
+
+// shorten leaves s of at most limit characters as it is, and cuts a longer one after keep of them, with "…".
+func shorten(s string, limit, keep int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	return string([]rune(s)[:keep]) + "…"
+}
+
+// awaiting is the state and summary of a run that waits for its owner's decision, which is taken in the conversation; its due
 // time is the earliest expiry of the confirmation requests.
-func awaiting(r Run, interrupts []interrupt) (title, summary string, due *time.Time) {
+func awaiting(r Run, interrupts []interrupt) (state, summary string, due *time.Time) {
 	var tools []string
 	var first time.Time
 	confirmations := 0
@@ -359,19 +391,19 @@ func awaiting(r Run, interrupts []interrupt) (title, summary string, due *time.T
 		}
 	}
 	if confirmations == 0 {
-		return r.Title + " — waiting for input", "The run " + r.RunID + " waits for input that cannot be given in the Workspace.", nil
+		return stateInput, "The run " + r.RunID + " waits for input that cannot be given in the Workspace.", nil
 	}
 	what := "a tool"
 	if len(tools) > 0 {
 		what = strings.Join(tools, ", ")
 	}
-	summary = "The agent wants to call " + what + " and waits for the run owner's confirmation. It cannot be confirmed in the Workspace yet."
+	summary = "The agent wants to call " + what + " and waits for the run owner's confirmation in the conversation."
 	if !first.IsZero() {
 		t := first.UTC()
 		due = &t
 		summary += " The request expires at " + t.Format("2006-01-02 15:04:05") + " UTC; an expired request counts as rejected."
 	}
-	return r.Title + " — awaiting confirmation", summary, due
+	return stateAwaiting, summary, due
 }
 
 func latestExpiry(interrupts []interrupt) time.Time {
@@ -496,11 +528,13 @@ func (f *Follower) runDeadline(r Run) time.Time {
 // read streams GET /v1/runs/{id}/events after event id after (0: from the start) and collects the
 // last assistant message, starting from text, the last one read before.
 func (f *Follower) read(ctx context.Context, r Run, after int64, text string, files []string) (outcome, error) {
-	return f.readWith(ctx, r, after, text, files, nil)
+	return f.readWith(ctx, r, after, text, files, nil, nil)
 }
 
 // readWith is read that tells note, as soon as it has read one, which files were withheld and which positions are unopenable so far in this pass.
-func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int)) (outcome, error) {
+// resumed, if set, is called once, when the run goes on after an interruption: at the first event after it that is neither a decision (a run that asked
+// for two confirmations still waits after the first; idp-host sends RUN_STARTED once none is left) nor the run's end.
+func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int), resumed func()) (outcome, error) {
 	u := strings.TrimRight(f.Endpoint, "/") + "/v1/runs/" + url.PathEscape(r.RunID) + "/events"
 	if after > 0 {
 		u += "?after=" + strconv.FormatInt(after, 10)
@@ -562,6 +596,10 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 		data = nil
 		if json.Unmarshal([]byte(raw), &ev) != nil {
 			continue
+		}
+		if resumed != nil && id > after && ev.Type != "RUN_FINISHED" && ev.Type != "RUN_ERROR" && (ev.Type != "CUSTOM" || ev.Name != "idp.host/confirmation.decided") {
+			resumed()
+			resumed = nil
 		}
 		switch ev.Type {
 		case "ACTIVITY_SNAPSHOT":
