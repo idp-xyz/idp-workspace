@@ -226,7 +226,7 @@ export class Api {
   conversationDeletion(ws: string, threadId: string) {
     return this.request<ConversationDeletion>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/conversations/${encodeURIComponent(threadId)}/deletion`);
   }
-  run(ws: string, runId: string) { return this.request<HostRun>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}`); }
+  run(ws: string, runId: string, signal?: AbortSignal) { return this.request<HostRun>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}`, undefined, {}, signal); }
   runToolCalls(ws: string, runId: string) {
     return this.request<{ toolCalls: HostToolCall[] }>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/tool-calls`).then((r) => r.toolCalls);
   }

@@ -5,13 +5,14 @@ import { connectionPath } from './connections.ts';
 import { friendly, isGone, lostWords, runFailure, streamRefusal } from './errors.ts';
 import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
 import { forgetThread, launchable } from './Launcher.tsx';
-import { backoff } from './retry.ts';
+import { TRIES, backoff } from './retry.ts';
+import { sourcesReader } from './sourcesReader.ts';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
 import type { Surfaces } from './SurfaceBlock.tsx';
 import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
-import { attachmentsOf, applyEvent, assistantText, isTerminal, newAssistantTurn, pendingConfirmations, putSurface, turnsFromMessages, withRunFiles } from './agent/events.ts';
+import { attachmentsOf, applyEvent, assistantText, evidenceOf, isTerminal, newAssistantTurn, numbersCame, pendingConfirmations, putSurface, turnsFromMessages, unchecked, withRunFiles } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, SurfacePatch, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, ConversationDeletion, InstalledApp, MemberFile, Workspace } from './types.ts';
 
@@ -73,8 +74,6 @@ const AGENT_KEY = (ws: string) => `idp.conversation-agent/${ws}`;
 /** how many of a conversation's surfaces are read again when it is opened, the latest ones; an older one on the member's word (D47) */
 const RESTORED_SURFACES = 3;
 
-/** how many connections in a row may bring nothing before a turn says that its run is lost (D76) */
-const TRIES = 8;
 /** a connection that carried bytes for this long worked, though nothing happened in the run */
 const WORKED = 60_000;
 
@@ -281,8 +280,14 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     const ctrl = new AbortController();
     follow.current = ctrl;
     let turn = start;
-    const put = (f: (t: AssistantTurn) => AssistantTurn) => setTurns((ts) => ts.map((x, i) => (i === index && x.kind === 'assistant' ? f(x) : x)));
+    const put = (f: (t: AssistantTurn) => AssistantTurn) => setTurns((ts) => ts.map((x, i) => (i === index && x.kind === 'assistant' && x.runId === runId ? f(x) : x)));
     const show = () => { const t = turn; put(() => t); };
+    // D84: written into the turn and onto the page, each by itself: the page also holds what the member decided and that the run is lost
+    const sources = sourcesReader((signal) => api.run(ws.name, runId, signal), (run) => {
+      const evidence = unchecked(evidenceOf(run)); // a run that completes at this moment has its verdicts already; the event brings them
+      turn = { ...turn, evidence };
+      put((t) => ({ ...t, evidence }));
+    }, ctrl.signal);
     const wait = (ms?: number) => new Promise<void>((r) => {
       const timer = ms === undefined ? undefined : setTimeout(r, ms);
       hurry.current = () => { clearTimeout(timer); r(); };
@@ -299,15 +304,18 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
             if (ev.type === 'RUN_ERROR' && ev.code === 'ERASED') { ctrl.abort(); gone(thread); return; }
             turn = applyEvent(turn, ev, id);
             show();
+            if (ev.type === 'RUN_ERROR') sources.last(); // no check comes: what it found in its last moments would be seen only after a reload
+            else if (turn.status === 'done' || (ev.type === 'CUSTOM' && ev.name === 'idp.host/run.sources')) sources.stop();
+            else if (numbersCame(ev)) sources.ask();
           }, ctrl.signal, () => { latest = Date.now(); first ||= latest; });
         } catch (e) {
           failure = e;
         }
         if (ctrl.signal.aborted) return;
         if (turn.status === 'done' || turn.status === 'failed' || turn.status === 'canceled') { void refreshList(); return; } // whatever became of the connection
-        if (isGone(failure)) { gone(thread); return; }
+        if (isGone(failure)) { sources.stop(); gone(thread); return; }
         const refusal = streamRefusal(failure);
-        if (refusal) { turn = { ...turn, status: 'failed', error: { code: '', message: refusal } }; show(); return; }
+        if (refusal) { sources.stop(); turn = { ...turn, status: 'failed', error: { code: '', message: refusal } }; show(); return; }
         const news = turn.lastEventId !== from;
         if (news || latest - first >= WORKED) idle = 0;
         if (news && !failure) continue; // idp-host ends the stream at an interruption, the workspace at the token's expiry
@@ -319,6 +327,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           await wait();
           idle = 0;
           put((t) => ({ ...t, lost: undefined }));
+          sources.resume();
         }
         if (ctrl.signal.aborted) return;
       }
@@ -344,7 +353,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           // what the run did so far comes from its events, not from the messages it has not written yet
           const lastUser = ts.map((t) => t.kind).lastIndexOf('user');
           ts = ts.slice(0, lastUser + 1);
-          const start = { ...newAssistantTurn(lastRun.runId, 'running'), attachments: attachmentsOf(lastRun) }; // its events are read again from the start, with the notice in them
+          const start = { ...newAssistantTurn(lastRun.runId, 'running'), attachments: attachmentsOf(lastRun), evidence: evidenceOf(lastRun) }; // its events are read again from the start, with the notice in them
           ts.push(start);
           setTurns(ts);
           setLoading(false);
@@ -430,7 +439,9 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   const decide = async (turn: AssistantTurn, call: ToolStep, decision: 'confirm' | 'reject') => {
     try {
       await api.decide(ws.name, turn.runId, call.toolCallId, decision);
-      setTurns((ts) => ts.map((t) => (t === turn ? { ...t, status: 'running', blocks: t.blocks.map((b) => (b.kind === 'tool' && b.call.toolCallId === call.toolCallId ? { kind: 'tool', call: { ...b.call, state: decision === 'confirm' ? 'confirmed' : 'rejected' } } : b)) } : t)));
+      // found by its run, for a read or an event may have come meanwhile (D84); a call that no longer waits was settled by them
+      const waits = (t: AssistantTurn) => t.runId === turn.runId && (t.status === 'awaiting' || t.status === 'running') && pendingConfirmations(t).some((c) => c.toolCallId === call.toolCallId);
+      setTurns((ts) => ts.map((t) => (t.kind === 'assistant' && waits(t) ? { ...t, status: 'running', blocks: t.blocks.map((b) => (b.kind === 'tool' && b.call.toolCallId === call.toolCallId ? { kind: 'tool', call: { ...b.call, state: decision === 'confirm' ? 'confirmed' : 'rejected' } } : b)) } : t)));
       hurry.current?.();
     } catch (e) {
       notify(friendly(e, decision === 'confirm' ? '确认失败' : '拒绝失败'), 'error');
@@ -638,7 +649,7 @@ function AssistantView({ turn, onDecide, onRetry, onCancel, onReconnect, onDownl
             <button type="button" className="secondary" onClick={onReconnect}>重新连接</button>
           </div>
         )}
-        {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} anchor={turn.runId} knowledge={knowledgeActions} />}
+        {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} provisional={ev.provisional} anchor={turn.runId} knowledge={knowledgeActions} />}
         <RunFooter turn={turn} onCancel={onCancel} />
       </div>
     </div>

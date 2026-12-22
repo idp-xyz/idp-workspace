@@ -13,8 +13,9 @@ export interface RunSource { n: number; title: string; url: string; fetchedAt?: 
 export interface KnowledgeSource { n: number; title: string; documentId: string; where?: string; source?: string; cited: boolean; locator?: KbLocator }
 /** where in a document a passage is (idp.telos.host 1.14.0 SourceLocator; the same shape as idp-cmi's locator for a read and in the outline); the strings are the document's words, untrusted */
 export interface KbLocator { headings?: string[]; page?: number; slide?: number; sheet?: string; range?: string; table?: string }
-/** what a run's answer cites, as the conversation keeps it (D34): the lists of the run's representation or of its `run.sources` event */
-export interface RunEvidence { sources?: RunSource[]; knowledgeSources?: KnowledgeSource[]; unverified?: number[]; unlisted?: number[] }
+/** what a run's answer cites, as the conversation keeps it (D34): the lists of the run's representation or of its `run.sources` event.
+ * provisional: nobody has compared the answer with them (D84) - the run goes on, or did not end well; it then holds sources only, none of them cited */
+export interface RunEvidence { sources?: RunSource[]; knowledgeSources?: KnowledgeSource[]; unverified?: number[]; unlisted?: number[]; provisional?: boolean }
 export interface InboxItem {
   itemId: string; workspaceId: string; producer: string; externalRef: string;
   kind: 'approval' | 'task' | 'run' | 'notification'; title: string; summary?: string;

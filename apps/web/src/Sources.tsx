@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { friendly, reportFailure } from './errors.ts';
 import { readLocator } from './locator.ts';
 import type { KbLocator, KnowledgeSource, RunSource } from './types.ts';
 
-// The sources of a finished run (ADR-0001 D29 web, D32 knowledge and web together). A title and an address come from a web page, so nothing here
+// The sources of a run (ADR-0001 D29 web, D32 knowledge and web together). A title and an address come from a web page, so nothing here
 // is trusted: React renders every string as text (never as HTML or Markdown), the title is cleaned again of control
 // and bidirectional characters, and an address becomes a link only when it parses and its scheme is http or https.
 // The shell's CSP forbids inline script, and this adds none.
@@ -89,6 +89,8 @@ export interface RunSourcesProps {
   unverified?: number[];
   /** numbers that are valid in the thread but are not in this run's lists (an earlier run's, say): to check, not invented */
   unlisted?: number[];
+  /** the answer has not been compared with the sources (D84): the list says so, and not which of them the answer cites */
+  provisional?: boolean;
   /** the run's id: each entry gets an anchor (id and focus target) that the answer's citation marks point to (D34); without it the list has no anchors */
   anchor?: string;
   /** "open" and "report" for the knowledge sources; without it the list has neither */
@@ -97,9 +99,9 @@ export interface RunSourcesProps {
 
 /**
  * The citations of a run's answer: one list of knowledge and web sources by the thread's number, and two notices
- * for numbers the lists do not explain. No dependency on the conversation layer; every string is untrusted text.
+ * for numbers the lists do not explain. No dependency on the conversation layer; every string is untrusted text. Drawn again only when a property changes (D85).
  */
-export function RunSources({ sources, knowledgeSources, unverified, unlisted, anchor, knowledge }: RunSourcesProps) {
+export const RunSources = memo(function RunSources({ sources, knowledgeSources, unverified, unlisted, provisional, anchor, knowledge }: RunSourcesProps) {
   const bad = cleanNums(unverified);
   const check = cleanNums(unlisted);
   const { entries } = mergeSources(sources, knowledgeSources);
@@ -120,13 +122,13 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted, an
         <p className="src-legend">两种提示的区别：没有任何来源的编号，对话里从来没有谁给过，是编造的；请核对的编号对话里给过，只是不在这次运行的列表里，不是编造，但要核对它指向哪一个来源。</p>
       )}
       {entries.length > 0 && (
-        <details open={entries.length <= 5}>
-          <summary>来源（{entries.length}）</summary>
+        <details open={!provisional && entries.length <= 5}>{/* one that grows would fold itself at the sixth source */}
+          <summary>来源（{entries.length}）{provisional && '· 尚未核对'}</summary>
           <ol>
             {entries.map((e) => (
-              <li key={e.n} id={anchor ? entryId(anchor, e.n) : undefined} tabIndex={anchor ? -1 : undefined} data-kind={e.kind} className={e.kind === 'conflict' ? 'conflict' : e.cited ? 'cited' : 'uncited'}>
-                {e.kind === 'web' && <WebSource s={e.web} />}
-                {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} actions={knowledge} />}
+              <li key={e.n} id={anchor ? entryId(anchor, e.n) : undefined} tabIndex={anchor ? -1 : undefined} data-kind={e.kind} className={e.kind === 'conflict' ? 'conflict' : provisional ? undefined : e.cited ? 'cited' : 'uncited'}>
+                {e.kind === 'web' && <WebSource s={e.web} state={!provisional} />}
+                {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} state={!provisional} actions={knowledge} />}
                 {e.kind === 'conflict' && (
                   <>
                     <span className="src-n"><Bracketed n={e.n} /></span>{' '}
@@ -141,7 +143,7 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted, an
       )}
     </section>
   );
-}
+});
 
 /** a source's number: its brackets are in the text, for whoever copies or hears it, and not drawn (D60) */
 export const Bracketed = ({ n }: { n: number }) => <><span className="cite-bracket">[</span>{n}<span className="cite-bracket">]</span></>;
@@ -150,7 +152,7 @@ function CitedState({ cited }: { cited: boolean }) {
   return <span className={`state ${cited ? 'done' : ''}`}>{cited ? '回答引用了它' : '回答没有引用'}</span>;
 }
 
-function WebSource({ s }: { s: RunSource }) {
+function WebSource({ s, state }: { s: RunSource; state: boolean }) {
   const link = safeLink(s.url);
   const read = s.fetchedAt ? new Date(s.fetchedAt) : null;
   return (
@@ -159,7 +161,7 @@ function WebSource({ s }: { s: RunSource }) {
       <span className="src-kind web" aria-label="网页来源">网页</span>{' '}
       <span className="src-title">{clip(plainTitle(s.title), 300) || '（无标题）'}</span>{' '}
       <span className="src-host">{link ? link.hostname : '（地址不可打开）'}</span>{' '}
-      <CitedState cited={!!s.cited} />{' '}
+      {state && <CitedState cited={!!s.cited} />}{' '}
       <span className="src-read">{read && !Number.isNaN(read.getTime()) ? `读取于 ${read.toLocaleString()}` : '只搜索到，没有读取'}</span>
       <div className="src-url">
         {link
@@ -171,7 +173,7 @@ function WebSource({ s }: { s: RunSource }) {
 }
 
 // A knowledge source has no link: "open" is the shell's own page of the document (D35), at the place the source names; "report" says what is wrong there.
-function KnowledgeEntry({ k, actions }: { k: KnowledgeSource; actions?: KnowledgeActions }) {
+function KnowledgeEntry({ k, state, actions }: { k: KnowledgeSource; state: boolean; actions?: KnowledgeActions }) {
   const where = clip(plainTitle(k.where ?? ''), 1000);
   const source = clip(plainTitle(k.source ?? ''), 64);
   return (
@@ -179,7 +181,7 @@ function KnowledgeEntry({ k, actions }: { k: KnowledgeSource; actions?: Knowledg
       <span className="src-n"><Bracketed n={k.n} /></span>{' '}
       <span className="src-kind knowledge" aria-label="知识库来源">知识库</span>{' '}
       <span className="src-title">{clip(plainTitle(k.title), 300) || '（无标题）'}</span>{' '}
-      <CitedState cited={!!k.cited} />
+      {state && <CitedState cited={!!k.cited} />}
       <div className="src-where">
         <span className="src-label">位置：</span>{where ? <span>{where}</span> : <span className="src-host">（文档内位置未标明）</span>}
         {source && <>{' '}<span className="src-label">来源：</span><span className="src-source">{source}</span></>}
@@ -239,7 +241,7 @@ export function entryId(runId: string, n: number): string {
 }
 
 /** what the marks of one run's answer need: its entries by number and the two lists of numbers the lists do not explain */
-export interface CiteInfo { runId: string; byN: Map<number, Entry>; unverified: Set<number>; unlisted: Set<number> }
+export interface CiteInfo { runId: string; byN: Map<number, Entry>; unverified: Set<number>; unlisted: Set<number>; provisional?: boolean }
 
 /** null when the run has nothing to say about citations: then a [n] in its answer is not a citation (the host did no check) */
 export function citeInfo(runId: string, p: RunSourcesProps): CiteInfo | null {
@@ -247,7 +249,7 @@ export function citeInfo(runId: string, p: RunSourcesProps): CiteInfo | null {
   const unverified = new Set(cleanNums(p.unverified));
   const unlisted = new Set(cleanNums(p.unlisted));
   if (entries.length === 0 && unverified.size === 0 && unlisted.size === 0) return null;
-  return { runId, byN: new Map(entries.map((e) => [e.n, e])), unverified, unlisted };
+  return { runId, byN: new Map(entries.map((e) => [e.n, e])), unverified, unlisted, provisional: p.provisional };
 }
 
 export type MarkStatus = 'listed' | 'conflict' | 'unlisted' | 'unverified';
@@ -260,7 +262,7 @@ export function citeMark(c: CiteInfo, n: number, glued: boolean): { status: Mark
     const title = clip(plainTitle(e.kind === 'web' ? e.web.title : e.knowledge.title), 80) || (e.kind === 'web' ? '网页来源' : '知识库来源');
     return { status: 'listed', label: `[${n}] ${title}` };
   }
-  if (glued) return null; // array[3]: a citation only when the run's own lists hold that number
+  if (glued || c.provisional) return null; // array[3]: a citation only when the run's own lists hold that number; before the check the same goes for every number (D84)
   if (c.unlisted.has(n)) return { status: 'unlisted', label: `[${n}] 请核对：这个编号在对话里给过，但不在这次运行的来源列表里` };
   if (c.unverified.has(n) || String(n).length <= 3) return { status: 'unverified', label: `[${n}] 没有任何来源：请先核对，不要据此行事` };
   return null;

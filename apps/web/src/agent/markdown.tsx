@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Bracketed, citeMark, entryId, focusEntry } from '../Sources.tsx';
 import type { CiteInfo } from '../Sources.tsx';
@@ -8,10 +8,10 @@ import type { CiteInfo } from '../Sources.tsx';
 // what answers use: paragraphs, headings, lists, quotes, fenced code (with a copy button), tables, rules,
 // and inline code, emphasis, strikethrough and http(s) links.
 
-/** `cites`: the run's citation info (D34); without it a [n] is only text */
-export function Markdown({ text, cites }: { text: string; cites?: CiteInfo | null }) {
+/** `cites`: the run's citation info (D34); without it a [n] is only text. Drawn again only when one of the two changes (D85): a delta changes one block of a conversation */
+export const Markdown = memo(function Markdown({ text, cites }: { text: string; cites?: CiteInfo | null }) {
   return <div className="md">{renderBlocks(text, cites ?? undefined)}</div>;
-}
+});
 
 const FENCE = /^\s*(```|~~~)\s*([\w+-]*)\s*$/;
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
@@ -197,10 +197,11 @@ function withMarks(text: string, cites: CiteInfo | undefined, key: string): Reac
     }
     prevEnd = end;
     prevGlued = glued;
+    const ns = hit[1].split(',').map(Number);
+    if (cites.provisional && !ns.some((n) => cites.byN.has(n))) continue; // not a word on it yet: as it was written (D84)
     flush(start);
     last = end;
-    for (const f of hit[1].split(/[ \t]*,[ \t]*/)) {
-      const n = Number(f);
+    for (const n of ns) {
       const mark = citeMark(cites, n, glued);
       if (!mark) { out.push(`[${n}]`); continue; }
       const id = entryId(cites.runId, n);

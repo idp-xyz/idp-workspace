@@ -186,7 +186,7 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
     }
     case 'RUN_ERROR': {
       const code = str(ev.code);
-      return { ...withoutSurface(closeText(t)), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) } };
+      return { ...withoutSurface(closeText(t)), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) }, evidence: unchecked(t.evidence) };
     }
     // ACTIVITY_SNAPSHOT: only a surface is shown (D38 as revised, D45); any other activity is an event this shell does not know (D31)
     case 'ACTIVITY_SNAPSHOT':
@@ -220,8 +220,8 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return { ...t, blocks: [...t.blocks, { kind: 'context', skipped: str(v.reason) || 'skipped' }] };
     case 'idp.host/context.stale':
       return { ...t, blocks: [...t.blocks, { kind: 'context', stale: str(v.reason) || 'stale' }] };
-    case 'idp.host/run.sources': // D34: once, before RUN_FINISHED
-      return { ...t, evidence: readEvidence({ sources: v.sources, knowledgeSources: v.knowledgeSources, unverified: v.unverifiedCitations, unlisted: v.unlistedCitations }) ?? t.evidence };
+    case 'idp.host/run.sources': // D34: once, before RUN_FINISHED; what was not checked never outlives it (D84)
+      return { ...t, evidence: readEvidence({ sources: v.sources, knowledgeSources: v.knowledgeSources, unverified: v.unverifiedCitations, unlisted: v.unlistedCitations }) ?? (t.evidence?.provisional ? undefined : t.evidence) };
     case 'idp.host/surface.bound': // comes after the snapshot it is about
       return { ...t, blocks: t.blocks.map((b) => (isSurface(b) ? { ...b, bound: v } : b)) };
     case 'idp.host/model.usage': {
@@ -324,6 +324,24 @@ export function readEvidence(v: { sources?: unknown; knowledgeSources?: unknown;
   return { sources, knowledgeSources, unverified, unlisted };
 }
 
+/** the same sources without a verdict: idp-host compares an answer with them only when its run completes (D84) */
+export function unchecked(e: RunEvidence | undefined): RunEvidence | undefined {
+  if (!e?.sources?.length && !e?.knowledgeSources?.length) return undefined;
+  return { sources: e.sources?.map((s) => ({ ...s, cited: false })), knowledgeSources: e.knowledgeSources?.map((s) => ({ ...s, cited: false })), provisional: true };
+}
+
+/** the evidence of a run's representation; one that has not completed was not checked, whatever its lists say */
+export function evidenceOf(run: HostRun): RunEvidence | undefined {
+  const e = readEvidence({ sources: run.sources, knowledgeSources: run.knowledgeSources, unverified: run.unverifiedCitations, unlisted: run.unlistedCitations });
+  return run.status === 'COMPLETED' ? e : unchecked(e);
+}
+
+/** whether the event says that the run was given new numbers (D84): a tool's result, or a context that brought some. idp-host has written them by then */
+export function numbersCame(ev: AGUIEvent): boolean {
+  if (ev.type !== 'CUSTOM') return ev.type === 'TOOL_CALL_RESULT';
+  return (ev.name === 'idp.host/context.resolved' || ev.name === 'idp.host/context.stale') && num((ev.value as { numbered?: unknown } | undefined)?.numbered) > 0;
+}
+
 /** adds the files each run delivered (the member's files whose source is run:<runId>) to the turns of those runs */
 export function withRunFiles(turns: Turn[], files: { id: string; name: string; size: number; mediaType: string; source: string; createdAt?: string }[]): Turn[] {
   const byRun = new Map<string, typeof files>();
@@ -405,9 +423,8 @@ function turnOf(run: HostRun | undefined, turn: AssistantTurn): AssistantTurn {
   if (!run) return turn;
   const status = runStatusOf(run.status);
   const error = run.failureCode || run.failureMessage ? { code: run.failureCode ?? '', message: run.failureMessage ?? '' } : turn.error;
-  const evidence = readEvidence({ sources: run.sources, knowledgeSources: run.knowledgeSources, unverified: run.unverifiedCitations, unlisted: run.unlistedCitations }) ?? turn.evidence;
   const attachments = attachmentsOf(run);
-  const t: AssistantTurn = { ...turn, runId: run.runId || turn.runId, status, error, evidence, ...(attachments ? { attachments } : {}) };
+  const t: AssistantTurn = { ...turn, runId: run.runId || turn.runId, status, error, evidence: evidenceOf(run), ...(attachments ? { attachments } : {}) };
   // D41: from the run's record, which survives a reload. A run that failed shows its failure and no surface (D45).
   return unopenableNotice(status === 'failed' || status === 'canceled' ? withoutSurface(t) : t, unopenableOf(run));
 }
