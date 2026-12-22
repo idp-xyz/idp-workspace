@@ -1,0 +1,141 @@
+/* The default look of the fifteen components (ADR-0001 D50). It is imported by SurfaceView, so vite writes it to a stylesheet of the lazy chunk.
+   A component looks finished with no property set: the model chooses what stands where, this file how it looks. Colours are the shell's
+   variables or mixes of them, so both themes follow; test/surfaceContrast.test.ts judges every colour written here. */
+.surface {
+  --sf-quiet: color-mix(in srgb, var(--muted) 80%, var(--ink)); /* --muted alone is under 4.5:1 on --soft in the light theme */
+  --sf-edge: color-mix(in srgb, var(--muted) 85%, var(--card));
+  /* see-through, so that the shadow at the edge of a table shows under its rows */
+  --sf-zebra: color-mix(in srgb, var(--soft) 45%, transparent);
+  --sf-picked: color-mix(in srgb, var(--accent) 12%, transparent);
+  --sf-shade: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.sf-root { min-width: 0; animation: sf-appear 120ms ease-out; }
+@keyframes sf-appear { from { opacity: 0; } }
+.sf-root :is(p, h4, dl, dd) { margin: 0; }
+.sf-root svg { display: block; overflow: visible; }
+.sf-root :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sf-title { font-size: 14px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+.sf-text { line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere; }
+.sf-hint, .sf-more { font-size: 12px; line-height: 16px; color: var(--sf-quiet); }
+.sf-empty { padding: 16px; text-align: center; font-size: 13px; color: var(--sf-quiet); }
+/* what to do first, in the place of what will stand there */
+.sf-prompt { padding: 10px 12px; border-radius: 6px; background: var(--soft); font-size: 13px; color: var(--sf-quiet); }
+.sf-neg { color: var(--bad); }
+.sf-cur { color: var(--sf-quiet); font-weight: 400; }
+.sf-note { display: block; font-size: 11px; line-height: 16px; font-weight: 400; color: var(--sf-quiet); }
+.sf-icon { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.surface-asof { margin: 0; text-align: right; font-size: 12px; line-height: 16px; color: var(--sf-quiet); font-variant-numeric: tabular-nums; }
+
+/* layout: metrics share a row, everything else has the whole width */
+.sf-column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.sf-metrics { display: grid; gap: 12px; }
+.sf-lone { grid-template-columns: minmax(0, 320px); }
+.sf-four .sf-metric { padding: 12px; }
+.sf-three { grid-template-columns: repeat(auto-fit, minmax(max(200px, 30%), 1fr)); }
+.sf-four { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.sf-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px 16px; }
+.sf-row:has(.sf-chart, .sf-table) { gap: 20px 24px; }
+.sf-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
+/* no frame in a frame: not in a card, and not for the card that is the whole block */
+.sf-card .sf-card, .sf-root > * > .sf-card, .sf-root > * > .sf-column > :only-child > .sf-card { padding: 0; border: 0; }
+/* a title under a card's title is the smaller one */
+.sf-card .sf-card { padding-top: 8px; }
+.sf-card > .sf-title ~ * :is(.sf-table, .sf-chart) .sf-title { font-size: 13px; font-weight: 500; color: var(--sf-quiet); }
+
+/* a metric */
+.sf-metric { container-type: inline-size; display: grid; gap: 4px; align-content: start; min-width: 0; padding: 12px 16px; border-radius: 8px; background: var(--soft); }
+.sf-label { font-size: 13px; line-height: 20px; color: var(--sf-quiet); overflow-wrap: anywhere; }
+.sf-value { font-size: clamp(17px, 10.4cqi, 26px); line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sf-value.sf-long { font-size: clamp(13px, 6.4cqi, 26px); }
+.sf-value .sf-cur { font-size: 14px; }
+.sf-scale { width: 100%; margin: 4px 0; }
+.sf-scale-line { stroke: var(--sf-edge); }
+.sf-scale-on { stroke: var(--accent); stroke-width: 3; }
+.sf-scale-dot { fill: var(--accent); }
+
+/* a table: lines across only, the head stays while the rows scroll */
+.sf-table { container-type: inline-size; display: grid; gap: 8px; min-width: 0; }
+.sf-scroll { overflow: auto; max-height: 460px; scroll-padding-top: 36px; border-radius: 6px 6px 0 0; }
+/* A shadow at the side that has more columns, without a script: the shadows stay at the edges of the area, and two covers in the colour of the
+   card scroll with the table and lie over them when its first or last column is reached; a table that fits is covered at both sides. */
+.sf-scroll {
+  background: linear-gradient(to right, var(--card) 50%, transparent) left / 40px 100% no-repeat local, linear-gradient(to left, var(--card) 50%, transparent) right / 40px 100% no-repeat local,
+    linear-gradient(to right, var(--sf-shade), transparent) left / 24px 100% no-repeat scroll, linear-gradient(to left, var(--sf-shade), transparent) right / 24px 100% no-repeat scroll;
+}
+.sf-table table { width: 100%; max-width: none; margin: 0; background: none; border-collapse: separate; border-spacing: 0; }
+.sf-table caption { text-align: left; }
+.sf-table caption.sf-title { position: sticky; left: 0; width: 100cqi; box-sizing: border-box; padding-bottom: 8px; background: var(--card); }
+.sf-table :is(th, td) { border: 0; border-bottom: 1px solid var(--line); padding: 8px 12px; vertical-align: middle; font-size: 13px; line-height: 20px; }
+.sf-table th { position: sticky; top: 0; z-index: 1; padding: 6px 12px; background: var(--soft); color: var(--sf-quiet); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.sf-table tbody tr:nth-child(even) { background: var(--sf-zebra); }
+.sf-table tbody tr:hover { background: var(--soft); }
+.sf-table tbody tr.sf-selected { background: var(--sf-picked); }
+.sf-selected td:first-child { box-shadow: inset 3px 0 var(--accent); }
+/* a long number or route wraps; the least width keeps an ordinary one on its line */
+.sf-table :is(.sf-id, .sf-route) { overflow-wrap: anywhere; }
+.sf-id { min-width: 12ch; max-width: 26ch; font-variant-numeric: tabular-nums; }
+.sf-route { min-width: 9em; max-width: 24em; }
+.sf-table .sf-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sf-num .sf-cur, .sf-bar-value .sf-cur { font-size: 11px; }
+@container (max-width: 480px) {
+  .sf-table :is(th, td) { padding-inline: 6px; }
+  .sf-table td { font-size: 12px; }
+  .sf-route { min-width: 6.5em; }
+  .sf-num .sf-cur { font-size: 10px; }
+}
+
+/* buttons */
+.sf-table button { padding: 0; border: 0; border-radius: 3px; background: none; font: inherit; }
+.sf-table .sf-link { text-align: left; color: var(--accent); font-weight: 500; }
+.sf-table .sf-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sf-table .sf-sort { display: inline-flex; align-items: center; gap: 4px; vertical-align: top; line-height: 20px; color: var(--sf-quiet); }
+.sf-num .sf-sort { flex-direction: row-reverse; }
+.sf-table .sf-sort:hover, .sf-table .sf-sort.sf-on { color: var(--ink); }
+.sf-action { display: grid; gap: 4px; justify-items: start; }
+.sf-button:disabled { opacity: 1; padding: 5px 16px; border-color: var(--sf-edge); background: var(--soft); color: var(--sf-quiet); cursor: not-allowed; }
+
+/* a chart */
+.sf-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; align-content: start; }
+.sf-chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.sf-chart-head .sf-title { padding: 4px 0; }
+.sf-toggle { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-color: var(--sf-edge); border-radius: 8px; background: var(--card); color: var(--sf-quiet); font-size: 12px; line-height: 20px; }
+.sf-toggle:hover { color: var(--ink); }
+.sf-toggle-words { padding: 0 6px; }
+.sf-seg { padding: 3px 6px; border-radius: 5px; }
+.sf-seg.sf-on { background: var(--sf-picked); color: var(--accent); }
+.sf-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; line-height: 16px; color: var(--sf-quiet); }
+.sf-swatch { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; }
+.sf-swatch-revenue, .sf-swatch-profit { background: var(--accent); }
+.sf-swatch-cost { background: var(--muted); }
+.sf-bars { display: grid; grid-template-columns: fit-content(max(30%, 8em)) minmax(48px, 1fr) max-content; column-gap: 12px; max-height: 452px; overflow: hidden auto; }
+.sf-bars .sf-empty { grid-column: 1 / -1; }
+.sf-bar { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; border-radius: 4px; font-size: 12px; line-height: 16px; }
+.sf-bar:hover { background: var(--sf-zebra); }
+.sf-bar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sf-bar-value { display: grid; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sf-plot { width: 100%; }
+.sf-grid { stroke: var(--line); }
+.sf-axis { stroke: var(--sf-edge); }
+.sf-bar-revenue, .sf-bar-profit { fill: var(--accent); }
+.sf-bar-cost { fill: var(--muted); }
+.sf-bar-loss { fill: var(--bad); }
+
+/* a detail: the shipment and its route, then the three amounts; on a narrow card one name and value a line */
+.sf-detail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px 16px; }
+.sf-key, .sf-wide { grid-column: span 3; }
+.sf-fact { grid-column: span 2; }
+.sf-detail dt { font-size: 12px; line-height: 16px; color: var(--sf-quiet); }
+.sf-detail dd { font-size: 14px; line-height: 24px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sf-key dd { font-size: 16px; font-weight: 600; }
+.sf-fact dd { font-weight: 500; }
+.sf-detail .sf-cur { font-size: 12px; }
+
+@media (max-width: 600px) {
+  .sf-card { padding: 12px; }
+  .sf-metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .sf-detail { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .sf-detail > div { grid-column: 1; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+  .sf-detail dt { flex: none; }
+  .sf-detail dd { text-align: right; }
+}
+@media (prefers-reduced-motion: reduce) { .sf-root { animation: none; } }

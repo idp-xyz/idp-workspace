@@ -223,28 +223,20 @@ button.link.active { font-weight: 600; }
 .sources .src-actions { margin-top: 4px; }
 @media (max-width: 720px) { .kb-doc-body { grid-template-columns: 1fr; } .kb-docs { display: block; overflow-x: auto; } }
 
-/* a surface (D47): a full-width block of the assistant's turn */
+/* a surface (D47, D50): the frame, the notices and the place held while it loads; the components' look is in src/surface/render/surface.css, loaded with them */
 .turn.assistant .answer:has(> .surface) { max-width: 100%; }
-.surface { min-width: 0; }
-.surface [role="status"]:empty { display: none; }
-.sf-column { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.sf-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
-.sf-row > * { flex: 1 1 200px; min-width: 0; }
-.sf-card, .sf-metric { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--card); overflow-wrap: anywhere; }
-.sf-metric { display: flex; flex-direction: column; }
-.sf-value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.sf-table { overflow-x: auto; }
-.sf-table caption { text-align: left; font-weight: 600; }
-.sf-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sf-loss { color: var(--bad); }
-.sf-selected { background: var(--soft); }
-.sf-detail div { display: flex; gap: 8px; }
-.sf-detail dt { color: var(--muted); }
-.sf-detail dd { margin: 0; }
-.sf-action { display: flex; align-items: center; gap: 8px; }
-.sf-chart-head { display: flex; justify-content: space-between; align-items: center; }
-.sf-chart svg { max-width: 640px; }
-.sf-bar-name { font-size: 10px; fill: var(--ink); }
-.sf-bar-revenue, .sf-bar-profit { fill: var(--accent); }
-.sf-bar-cost { fill: var(--muted); }
-.sf-bar-loss { fill: var(--bad); }
+.surface { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 1px 3px color-mix(in srgb, var(--navy) 8%, transparent); font-size: 14px; line-height: 1.5; }
+.surface-bare { padding: 0; border: 0; box-shadow: none; justify-items: start; }
+.surface-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.surface-notice { display: flex; gap: 8px; align-items: center; margin: 0; padding: 8px 12px; border-radius: 8px; }
+.surface-notice svg { flex: none; fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.surface-bad { color: var(--ink); background: color-mix(in srgb, var(--bad) 10%, var(--card)); }
+.surface-bad svg { stroke: var(--bad); }
+.surface-warn { color: var(--ink); background: color-mix(in srgb, var(--warn) 12%, var(--card)); }
+.surface-warn svg { stroke: var(--warn); }
+.surface-skeleton { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.surface-skeleton i { height: 76px; border-radius: 8px; background: var(--soft); animation: surface-wait 1.2s ease-in-out infinite alternate; }
+.surface-skeleton i:nth-of-type(4) { grid-column: 1 / -1; height: 96px; border-radius: 4px; background: repeating-linear-gradient(var(--soft) 0 24px, transparent 24px 36px); }
+@keyframes surface-wait { to { opacity: .5; } }
+@media (max-width: 600px) { .surface { padding: 12px; } .surface-skeleton i { grid-column: 1 / -1; } .surface-skeleton i:is(:nth-of-type(2), :nth-of-type(3)) { display: none; } }
+@media (prefers-reduced-motion: reduce) { .surface-skeleton i { animation: none; } }

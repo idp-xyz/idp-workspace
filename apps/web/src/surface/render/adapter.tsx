@@ -22,6 +22,9 @@ const drop = (): void => {};
 export interface Shared { money: Money | null; selected: string | null; select(id: string): void }
 export const SharedContext = createContext<Shared>({ money: null, selected: null, select: () => {} });
 
+/** the components drawn as a metric card (D50) */
+const METRICS = new Set(['MoneyMetric', 'MarginMetric', 'MarginSlider', 'DynamicForm']);
+
 interface NodeProps { name: string; context: ComponentContext; buildChild(id: string): ReactNode }
 function Node({ name, context, buildChild }: NodeProps) {
   const { money, selected, select } = useContext(SharedContext);
@@ -30,12 +33,12 @@ function Node({ name, context, buildChild }: NodeProps) {
   const raw = context.componentModel.properties as Record<string, unknown>;
   const str = (k: string): string => raw[k] as string;
   const bound = <T,>(k: string): T => context.dataContext.resolveDynamicValue<T>(raw[k] as never) as T;
-  const children = () => (raw.children as string[]).map((id) => <ChildKey key={id}>{buildChild(id)}</ChildKey>);
+  const children = (): C.Item[] => (raw.children as string[]).map((id) => ({ id, metric: METRICS.has(context.surfaceComponents.get(id)?.type ?? ''), node: <ChildKey key={id}>{buildChild(id)}</ChildKey> }));
   const chart = { label: str('label'), money, asTable, onToggle: () => setAsTable((v) => !v) };
   switch (name) {
-    case 'Column': return <C.Column>{children()}</C.Column>;
-    case 'Row': return <C.Row_>{children()}</C.Row_>;
-    case 'Card': return <C.Card title={str('title')}>{children()}</C.Card>;
+    case 'Column': return <C.Column items={children()} />;
+    case 'Row': return <C.Row_ items={children()} />;
+    case 'Card': return <C.Card title={str('title')} items={children()} />;
     case 'Text': return <C.Text text={str('text')} />;
     case 'MoneyMetric': return <C.MoneyMetric label={str('label')} value={bound<number>('value')} money={money} />;
     case 'MarginMetric': return <C.MarginMetric label={str('label')} value={bound<number>('value')} />;

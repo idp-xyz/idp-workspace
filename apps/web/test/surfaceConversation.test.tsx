@@ -119,7 +119,7 @@ describe('a live run', () => {
     await waitFor(() => expect(screen.getByRole('group', { name: '金额：总收入' }).textContent).toContain('CNY 1.00'));
     expect(screen.queryByText(/数据截至/)).toBeNull();
     await act(async () => { finish(); await held; });
-    expect(await screen.findByText(/^数据截至 /)).toBeTruthy();
+    expect((await screen.findByText(/^数据截至/)).textContent).toMatch(/^数据截至 \d/);
     expect(screen.queryByText('已完成（没有文字回答）')).toBeNull();
     expect(groups()).toHaveLength(1);
     expect(document.querySelector('.transcript [role="group"][aria-label="界面"]')!.getAttribute('aria-live')).toBe('off');
@@ -138,7 +138,7 @@ describe('reopening a conversation', () => {
     render(<Conversations {...props(f.api)} />);
     await open('thr_a question 1');
     await waitFor(() => expect(screen.getByRole('group', { name: '金额：总收入' }).textContent).toContain('CNY 1.00'));
-    expect(screen.getByText(`数据截至 ${new Date('2026-12-03T00:30:00Z').toLocaleString()}`)).toBeTruthy();
+    expect(screen.getByText(/^数据截至/).textContent).toBe(`数据截至 ${new Date('2026-12-03T00:30:00Z').toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}`);
     expect(f.calls.map((c) => [c.run, c.after])).toEqual([['ws_1', '']]);
     expect(document.body.textContent).not.toContain('GRAPH-JSON');
   });

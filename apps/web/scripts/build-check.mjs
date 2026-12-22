@@ -2,6 +2,7 @@
 //   - the entry chunk and everything it imports statically holds nothing of the renderer (@a2ui, lit, zod, the vendored copy, the render code);
 //   - the renderer is in a chunk that is imported dynamically;
 //   - the main JavaScript has grown by at most 3 kB (gzip -9) since size-baseline.json;
+//   - the surface's look is in a stylesheet of the lazy chunk's own, and the main stylesheet has grown by at most 0.5 kB (D50);
 //   - the vendored files that are for tests only are in no file of the build.
 // Usage: node apps/web/scripts/build-check.mjs
 import { build } from 'vite';
@@ -13,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const ALLOWED_GROWTH = 3 * 1024;
+const ALLOWED_CSS_GROWTH = 512;
 const RENDERER = /node_modules\/(@a2ui|lit|lit-html|lit-element|@lit|@lit-labs|zod|zod-to-json-schema)\/|\/src\/surface\//;
 const TEST_ONLY = /\/src\/surface\/vendor\/(conformance|contract)\//;
 // words that stand in the test-only files, in case one is inlined by a way the module list does not show
@@ -58,7 +60,19 @@ try {
     for (const t of TEST_TEXT) if (body.includes(t)) problems.push(`${relative(out, f)} holds text of a test file`);
   }
 
-  const { mainGzip } = JSON.parse(readFileSync(join(root, 'scripts/size-baseline.json'), 'utf8'));
+  const { mainGzip, mainCssGzip } = JSON.parse(readFileSync(join(root, 'scripts/size-baseline.json'), 'utf8'));
+  // the stylesheets: the component classes (.sf-) only in what the renderer's chunk brings along
+  const css = (keys) => [...new Set(keys.flatMap((k) => manifest[k].css ?? []))];
+  const mainCss = css(Object.keys(manifest).filter((k) => start.has(manifest[k].file)));
+  const viewKey = Object.keys(manifest).find((k) => view && manifest[k].file === view.fileName);
+  const ownCss = viewKey ? css([viewKey]).filter((f) => !mainCss.includes(f)) : [];
+  const total = (list) => list.map(size).reduce((a, s) => ({ raw: a.raw + s.raw, gzip: a.gzip + s.gzip }), { raw: 0, gzip: 0 });
+  const m = total(mainCss), o = total(ownCss);
+  console.log(`main css: ${m.raw} bytes, ${m.gzip} gzip (baseline ${mainCssGzip}, ${m.gzip - mainCssGzip >= 0 ? '+' : ''}${m.gzip - mainCssGzip}; allowed +${ALLOWED_CSS_GROWTH})`);
+  console.log(`surface css: ${o.raw} bytes, ${o.gzip} gzip`);
+  if (m.gzip > mainCssGzip + ALLOWED_CSS_GROWTH) problems.push('the main stylesheet has grown beyond the baseline plus 0.5 kB');
+  if (!ownCss.some((f) => readFileSync(join(out, f), 'utf8').includes('.sf-'))) problems.push('the surface has no stylesheet of its own');
+  if (mainCss.some((f) => readFileSync(join(out, f), 'utf8').includes('.sf-'))) problems.push('the main stylesheet holds the styles of the components');
   console.log(`main: ${main.raw} bytes, ${main.gzip} gzip (baseline ${mainGzip}, ${main.gzip - mainGzip >= 0 ? '+' : ''}${main.gzip - mainGzip}; allowed +${ALLOWED_GROWTH})`);
   if (main.gzip > mainGzip + ALLOWED_GROWTH) problems.push('the main bundle has grown beyond the baseline plus 3 kB');
   for (const c of lazy) {

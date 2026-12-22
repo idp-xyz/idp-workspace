@@ -7,6 +7,7 @@ import type { ReactComponentImplementation } from '@a2ui/react';
 import type { SurfaceModel } from '@a2ui/web_core';
 import { checkSnapshot } from '../check.ts';
 import { SharedContext, createProcessor } from './adapter.tsx';
+import './surface.css';
 import type { SurfaceState } from '../../SurfaceBlock.tsx';
 
 class Boundary extends Component<{ onError(): void; children: ReactNode }, { failed: boolean }> {
@@ -67,7 +68,7 @@ export default function SurfaceView({ event, onState }: { event: unknown; onStat
   return (
     <Boundary onError={fail}>
       <SharedContext.Provider value={{ money: checked.money, selected, select }}>
-        <A2uiSurface surface={surface} />
+        <div className="sf-root"><A2uiSurface surface={surface} /></div>
         <Drawn then={onDrawn} />
       </SharedContext.Provider>
     </Boundary>

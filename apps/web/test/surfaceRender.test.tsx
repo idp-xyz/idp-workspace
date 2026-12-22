@@ -95,7 +95,7 @@ describe('a whole surface', () => {
     cleanup();
     show(snapshot(), '2026-12-22T01:02:03Z');
     await shown();
-    expect(screen.getByText(`数据截至 ${new Date('2026-12-22T01:02:03Z').toLocaleString()}`)).toBeTruthy();
+    expect(group().querySelector('.surface-asof')!.textContent).toBe(`数据截至 ${new Date('2026-12-22T01:02:03Z').toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}`);
   });
 
   it('without a currency shows the integers as they are and says so', async () => {
