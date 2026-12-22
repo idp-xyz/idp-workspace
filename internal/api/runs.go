@@ -1,18 +1,20 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"idp-workspace/adapters/store/postgres"
@@ -270,7 +272,7 @@ func (a *API) runEvents(w http.ResponseWriter, r *http.Request) {
 		transport.WriteJSON(w, status, out)
 		return
 	}
-	relayStream(w, r, ds, p, path)
+	a.relayStream(w, r, ds, p, run, path)
 }
 
 // relayJSON sends one request to idp-host for the member and returns idp-host's answer as the
@@ -371,22 +373,36 @@ func systemProblem(system string, status int, answer []byte) error {
 	return transport.Fail(status, code, workspace.PlainText(addressInText.ReplaceAllString(msg, "（地址已隐去）"), 500))
 }
 
-// relayStream copies idp-host's event stream to the client line by line, flushing each line so that text
-// arrives as idp-host writes it; `after` and Last-Event-ID resume from an event id. The client's departure
-// ends the upstream request through the context.
-func relayStream(w http.ResponseWriter, r *http.Request, ds *dispatch.Downstream, p authorization.Principal, path string) {
+// RelayWriteTimeout is how long one write of a relayed stream may wait for the client; tests shorten it.
+var RelayWriteTimeout = 60 * time.Second
+
+// relayStream copies idp-host's event stream to the client byte by byte and flushes what each read brought, so that text arrives as idp-host
+// writes it (D77); `after` and Last-Event-ID resume from an event id. The stream ends, as one that is over, when the token it was opened with
+// expires, when idp-host ends it or when it breaks off (the client reads on from its last event); the client's departure and a client that takes
+// nothing for RelayWriteTimeout end it too. Each of them ends the upstream request.
+func (a *API) relayStream(w http.ResponseWriter, r *http.Request, ds *dispatch.Downstream, p authorization.Principal, run, path string) {
+	unreachable := func(cause error) {
+		a.Log.Warn("a run's events cannot be relayed", "run", run, "error", cause)
+		transport.WriteProblem(w, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "the workspace could not reach idp-host"))
+	}
 	token, err := ds.Bearer(p)
 	if err != nil {
-		transport.WriteProblem(w, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error()))
+		unreachable(err)
 		return
 	}
 	u := strings.TrimRight(ds.Endpoint, "/") + path
 	if after := r.URL.Query().Get("after"); after != "" {
 		u += "?after=" + url.QueryEscape(after)
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u, nil)
+	ctx := r.Context()
+	if !p.Expires.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, p.Expires)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		transport.WriteProblem(w, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", err.Error()))
+		unreachable(err)
 		return
 	}
 	req.Header.Set("Accept", "text/event-stream")
@@ -400,6 +416,10 @@ func relayStream(w http.ResponseWriter, r *http.Request, ds *dispatch.Downstream
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) { // accepted within the verifier's leeway, or expired just now: not idp-host's failure
+			transport.WriteProblem(w, transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "the token has expired"))
+			return
+		}
 		transport.WriteProblem(w, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-host is unreachable"))
 		return
 	}
@@ -409,27 +429,48 @@ func relayStream(w http.ResponseWriter, r *http.Request, ds *dispatch.Downstream
 		transport.WriteProblem(w, hostProblem(resp.StatusCode, answer))
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) // a stream outlives the server's write timeout
+	// through the ResponseController: the tracing middleware's writer is no http.Flusher, it only unwraps
+	rc := http.NewResponseController(w)
+	// a stream outlives the server's write timeout, one write does not outlive this one; the last extension is for the end of the response
+	extend := func() { _ = rc.SetWriteDeadline(time.Now().Add(RelayWriteTimeout)) }
+	defer extend()
+	extend()
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	fl, _ := w.(http.Flusher)
-	if fl != nil {
-		fl.Flush()
+	if rc.Flush() != nil {
+		return
 	}
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
-		if _, err := w.Write(sc.Bytes()); err != nil {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			extend()
+			if _, werr := w.Write(buf[:n]); werr != nil || rc.Flush() != nil {
+				return
+			}
+		}
+		if err != nil {
+			if err != io.EOF && ctx.Err() == nil {
+				a.Log.Warn("a run's event stream broke off", "run", run, "error", breakKind(err))
+			}
 			return
 		}
-		if _, err := io.WriteString(w, "\n"); err != nil {
-			return
-		}
-		if fl != nil {
-			fl.Flush()
-		}
 	}
+}
+
+// breakKind names how a stream broke off, without the error's own text (it may hold an address).
+func breakKind(err error) string {
+	var ne net.Error
+	switch {
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected end"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection reset"
+	case errors.As(err, &ne) && ne.Timeout():
+		return "timeout"
+	}
+	return fmt.Sprintf("%T", err)
 }

@@ -25,6 +25,8 @@ function fakeApi(opts: { conversations?: Conversation[]; scripts?: Script[]; old
   const calls: Record<string, unknown[][]> = { invoke: [], runEvents: [], decide: [], cancelRun: [] };
   const scripts = [...(opts.scripts ?? [])];
   let runs = 0;
+  let decided = () => {};
+  let decision: Promise<void> = Promise.resolve();
   const started: Conversation[] = []; // what the workspace lists once an invocation is recorded
   const api = {
     workspace: async () => ({ workspace: ws, roles: ['approver'], member: true }),
@@ -45,10 +47,12 @@ function fakeApi(opts: { conversations?: Conversation[]; scripts?: Script[]; old
     runEvents: async (w: string, runId: string, after: string, onEvent: (ev: AGUIEvent, id: string) => void) => {
       calls.runEvents.push([runId, after]);
       const s = scripts.shift() ?? { events: [{ type: 'RUN_FINISHED' }], last: '1' };
+      await decision; // after an interruption idp-host's stream stays open and says nothing until the member has decided
       s.events.forEach((ev, i) => onEvent(ev, String(Number(after || 0) + i + 1)));
+      if ((s.events.at(-1)?.outcome as { type?: string } | undefined)?.type === 'interrupt') decision = new Promise((r) => { decided = r; });
       return s.last;
     },
-    decide: async (w: string, runId: string, call: string, decision: string) => { calls.decide.push([runId, call, decision]); return { toolCallId: call, state: 'CONFIRMED' }; },
+    decide: async (w: string, runId: string, call: string, decision: string) => { calls.decide.push([runId, call, decision]); decided(); return { toolCallId: call, state: 'CONFIRMED' }; },
     cancelRun: async (w: string, runId: string) => { calls.cancelRun.push([runId]); return { runId, cancelRequested: true }; },
   } as unknown as Api;
   return { api, calls };

@@ -8,6 +8,9 @@ export interface Tokens { accessToken: string; refreshToken?: string; idToken?: 
 
 export interface KV { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 
+/** the login service said no (RFC 6749 5.2: a 4xx with an error code, as invalid_grant); anything else may be better the next time (D78) */
+export class Refused extends Error {}
+
 const PENDING = 'idp-workspace.oidc.pending';
 
 function b64url(bytes: Uint8Array): string {
@@ -85,7 +88,8 @@ export class OIDC {
     const d = await this.discover();
     const r = await this.fetcher(d.token_endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok || !body.access_token) throw new Error(`token endpoint refused: ${body.error ?? r.status}`);
+    if (r.status >= 400 && r.status < 500 && r.status !== 429 && typeof body?.error === 'string') throw new Refused(`token endpoint refused: ${body.error}`);
+    if (!r.ok || !body?.access_token) throw new Error(`token endpoint failed: HTTP ${r.status}`);
     return { accessToken: body.access_token, refreshToken: body.refresh_token, idToken: body.id_token, expiresAt: Date.now() + (body.expires_in ?? 300) * 1000 };
   }
 }

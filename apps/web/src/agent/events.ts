@@ -88,10 +88,13 @@ export interface AssistantTurn {
   steps: number;
   usage?: Usage;
   error?: { code: string; message: string };
+  /** the page has lost the run (D76): what it says of it. The run may go on, so the status stays */
+  lost?: string;
   /** what the answer cites (D34): from the run.sources event or the run's representation; absent when the run has none */
   evidence?: RunEvidence;
   /** the files the member attached to this run, in the order sent (index + 1 is the position): from this page's own send, or from the run's record (D41) */
   attachments?: SentFile[];
+  /** the last event the turn holds: where its run is read on from */
   lastEventId: string;
 }
 /** a file sent with a run: its name; its id when this page sent it; withheld when idp-host held it back (its attachment:N numbers count the files it kept) */

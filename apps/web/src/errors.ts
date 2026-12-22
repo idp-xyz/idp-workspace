@@ -63,6 +63,15 @@ export function friendly(e: unknown, what = ''): string {
   }
 }
 
+/** why a run's events will not come however often they are asked for (D76), in the member's words; '' when the next try may do better */
+export function streamRefusal(e: unknown): string {
+  if (!(e instanceof ApiError) || e.status < 400 || e.status > 499 || [401, 408, 429].includes(e.status)) return '';
+  return friendly(new ApiError(e.status, e.status === 403 ? 'FORBIDDEN' : e.status === 404 ? 'NOT_FOUND' : e.code, e.message));
+}
+
+/** what a turn says whose run cannot be followed for now: it has not failed */
+export const lostWords = (e: unknown): string => (e instanceof ApiError && e.status === 401 ? '登录已失效，请重新登录' : '和服务器的连接断了，运行可能还在继续。');
+
 /** a run's failure as idp-host names it (RUN_ERROR / failureCode), in the member's words */
 export function runFailure(code: string, message: string): string {
   switch (code) {

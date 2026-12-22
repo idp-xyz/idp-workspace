@@ -12,6 +12,7 @@ interface Conn { url: string; token: string; push: (id: string, title: string) =
 function server(good: Set<string>) {
   const conns: Conn[] = [];
   const refused: string[] = [];
+  const items: ReturnType<typeof item>[] = []; // the list has what the stream brought: the page reads it again when it is connected again (D79)
   const on = { refusal: () => {} };
   const fetcher = (async (url: string, init?: RequestInit) => {
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -23,13 +24,13 @@ function server(good: Set<string>) {
       let c!: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({ start: (x) => { c = x; } });
       init?.signal?.addEventListener('abort', () => { try { c.error(new DOMException('aborted', 'AbortError')); } catch { /* it has ended */ } });
-      conns.push({ url, token, signal: init?.signal ?? undefined, end: () => c.close(), push: (id, title) => c.enqueue(new TextEncoder().encode(`id: ${id}\nevent: item\ndata: ${JSON.stringify(item(id, title))}\n\n`)) });
+      conns.push({ url, token, signal: init?.signal ?? undefined, end: () => c.close(), push: (id, title) => { items.unshift(item(id, title)); c.enqueue(new TextEncoder().encode(`id: ${id}\nevent: item\ndata: ${JSON.stringify(item(id, title))}\n\n`)); } });
       return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
     }
     if (url === '/v1/workspaces') return json({ workspaces: [{ workspaceId: 'w1', name: 'us-ops', displayName: 'US operations' }] });
     if (url === '/v1/me') return json({ subject: 'bob', tenant: 't', roles: ['ws-member'] });
     if (url.endsWith('/apps')) return json({ apps: [] });
-    return json({ items: [] });
+    return json({ items });
   }) as unknown as typeof fetch;
   return { fetcher, conns, refused, on };
 }

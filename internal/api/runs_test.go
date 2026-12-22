@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,7 +110,7 @@ func TestRelayStreamCopiesEventsAsTheyCome(t *testing.T) {
 	})
 	p := authorization.Principal{Subject: "bob", Token: "bob-token"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		relayStream(w, r, ds, p, "/v1/runs/ws_1/events")
+		(&API{Log: slog.Default()}).relayStream(w, r, ds, p, "ws_1", "/v1/runs/ws_1/events")
 	}))
 	t.Cleanup(srv.Close)
 	var release sync.Once
@@ -153,7 +154,7 @@ func TestRelayStreamTellsARefusal(t *testing.T) {
 	})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/workspaces/us-ops/runs/ws_1/events", nil)
-	relayStream(rec, req, ds, authorization.Principal{Token: "x"}, "/v1/runs/ws_1/events")
+	(&API{Log: slog.Default()}).relayStream(rec, req, ds, authorization.Principal{Token: "x"}, "ws_1", "/v1/runs/ws_1/events")
 	var body struct {
 		Error struct{ Code string } `json:"error"`
 	}

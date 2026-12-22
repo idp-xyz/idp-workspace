@@ -3,6 +3,7 @@
 import type { AuditEvent, ConversationDeletion, KbBase, KbDocument, KbDuplicate, KbImport, KbOutlineEntry, KbPassage, KbReport, Connection, ConnectionResult, Conversation, InboxItem, InstalledApp, InstallationRow, Invocation, MemberFile, MemoryItem, Me, Member, Release, Workspace, WorkContext } from './types.ts';
 import type { AGUIEvent, HostMessage, HostRun, HostToolCall } from './agent/events.ts';
 import { sseParser } from './sse.ts';
+import type { SSEEvent } from './sse.ts';
 
 /** idp-host's answer about a surface; read strictly where it is used */
 export interface SurfaceView { snapshot: AGUIEvent; bound: unknown; asOf: string }
@@ -30,6 +31,11 @@ export interface Store { getItem(k: string): string | null; setItem(k: string, v
 
 /** how often the inbox stream is refused with one token before it gives up */
 const REFUSALS = 5;
+/** how long an event stream may carry nothing: idp-host and the workspace send a keep-alive every 15 s */
+const SILENCE = 45_000;
+
+/** where the inbox stream is: the last event's id, and whether it was ever connected */
+export interface StreamPlace { last: string; opened: boolean }
 
 export class Api {
   private fetcher: typeof fetch;
@@ -241,65 +247,67 @@ export class Api {
     return this.request<{ runs: HostRun[] }>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/threads/${encodeURIComponent(threadId)}/runs`).then((r) => r.runs);
   }
   /** follow a run's events once, from after the given event id: onEvent for each until idp-host closes
-   * the stream (the run ended or stopped for a decision) or the signal aborts. Returns the last event id. */
-  async runEvents(ws: string, runId: string, after: string, onEvent: (ev: AGUIEvent, id: string) => void, signal: AbortSignal): Promise<string> {
-    const res = await this.fetcher(`/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/events${after ? `?after=${encodeURIComponent(after)}` : ''}`, {
-      headers: { Authorization: `Bearer ${this.token ?? ''}`, Accept: 'text/event-stream', ...(after ? { 'Last-Event-ID': after } : {}) }, signal,
+   * the stream (the run ended or stopped for a decision), the connection fails (it throws) or the signal aborts. onBytes: whatever arrived, keep-alives too. */
+  runEvents(ws: string, runId: string, after: string, onEvent: (ev: AGUIEvent, id: string) => void, signal: AbortSignal, onBytes?: () => void): Promise<void> {
+    return this.listen(`/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/events${after ? `?after=${encodeURIComponent(after)}` : ''}`, after ? { 'Last-Event-ID': after } : {}, signal, {
+      bytes: onBytes,
+      event: (ev) => { try { onEvent(JSON.parse(ev.data) as AGUIEvent, ev.id); } catch { /* not an event: the position stays before it */ } },
     });
-    if (!res.ok || !res.body) {
-      const text = await res.text().catch(() => '');
-      let err: { code?: string; message?: string } = {};
-      try { err = (JSON.parse(text) as { error?: typeof err }).error ?? {}; } catch { /* not a problem document */ }
-      throw new ApiError(res.status, err.code ?? `HTTP_${res.status}`, err.message ?? 'the run\'s events are not available');
-    }
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    const parse = sseParser();
-    let last = after;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      for (const ev of parse(value)) {
-        if (ev.id) last = ev.id;
-        try { onEvent(JSON.parse(ev.data) as AGUIEvent, ev.id); } catch { /* a line that is not an event */ }
-      }
-    }
-    return last;
   }
 
   /** stream the inbox: onItem for each change until the signal aborts; reconnects from the last id, with the token of the moment. The server ends
    * a stream when its token expires (ADR-0001 D75); the new token may come a little later (a page that slept), so a stream that was open once
-   * takes a few refusals of the same token before it gives up. */
-  async stream(ws: string, onItem: (item: InboxItem) => void, signal: AbortSignal): Promise<void> {
-    let last = '';
-    let opened = false;
+   * takes a few refusals of the same token before it gives up. at is where the stream is: whoever starts it again (D78) hands it on. onOpen: connected. */
+  async stream(ws: string, onItem: (item: InboxItem) => void, signal: AbortSignal, at: StreamPlace = { last: '', opened: false }, onOpen?: () => void): Promise<void> {
     let refused = 0;
     let token: string | null = null;
     while (!signal.aborted) {
       if (token !== this.token) refused = 0;
       token = this.token;
       try {
-        const res = await this.fetcher(`/v1/workspaces/${encodeURIComponent(ws)}/inbox/stream${last ? `?after=${encodeURIComponent(last)}` : ''}`, {
-          headers: { Authorization: `Bearer ${this.token ?? ''}`, Accept: 'text/event-stream' }, signal,
-        });
-        if (!res.ok || !res.body) throw new ApiError(res.status, `HTTP_${res.status}`, 'stream refused');
-        opened = true;
-        refused = 0;
-        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-        const parse = sseParser();
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          for (const ev of parse(value)) {
-            if (ev.event !== 'item') continue;
-            last = ev.id;
+        await this.listen(`/v1/workspaces/${encodeURIComponent(ws)}/inbox/stream${at.last ? `?after=${encodeURIComponent(at.last)}` : ''}`, {}, signal, {
+          open: () => { at.opened = true; refused = 0; onOpen?.(); },
+          event: (ev) => {
+            if (ev.event !== 'item') return;
+            at.last = ev.id;
             onItem(JSON.parse(ev.data) as InboxItem);
-          }
-        }
+          },
+        });
       } catch (e) {
         if (signal.aborted) return;
-        if (e instanceof ApiError && (e.status === 403 || e.status === 404 || (e.status === 401 && (!opened || ++refused > REFUSALS)))) throw e;
+        if (e instanceof ApiError && (e.status === 403 || e.status === 404 || (e.status === 401 && (!at.opened || ++refused > REFUSALS)))) throw e;
       }
       await new Promise((r) => setTimeout(r, this.retryMs));
+    }
+  }
+
+  /** reads one event stream until the server ends it. A connection that carries nothing for SILENCE may be half open - the other end gone without a
+   * word, as after a sleep - and is given up: it throws, as any broken connection does. */
+  private async listen(path: string, headers: Record<string, string>, signal: AbortSignal, on: { open?(): void; bytes?(): void; event(ev: SSEEvent): void }): Promise<void> {
+    const conn = new AbortController();
+    const stop = () => conn.abort();
+    signal.addEventListener('abort', stop);
+    if (signal.aborted) stop();
+    let watch = setTimeout(stop, SILENCE);
+    const heard = () => { clearTimeout(watch); watch = setTimeout(stop, SILENCE); };
+    try {
+      const res = await this.fetcher(path, { headers: { Authorization: `Bearer ${this.token ?? ''}`, Accept: 'text/event-stream', ...headers }, signal: conn.signal });
+      if (!res.ok || !res.body) throw await problemOf(res);
+      heard();
+      on.open?.();
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      const parse = sseParser();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        heard();
+        on.bytes?.();
+        for (const ev of parse(value)) on.event(ev);
+      }
+    } finally {
+      clearTimeout(watch);
+      signal.removeEventListener('abort', stop);
+      stop();
     }
   }
 }

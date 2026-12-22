@@ -2,9 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
 import type { Api } from './api.ts';
 import { connectionPath } from './connections.ts';
-import { friendly, isGone, runFailure } from './errors.ts';
+import { friendly, isGone, lostWords, runFailure, streamRefusal } from './errors.ts';
 import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
 import { forgetThread, launchable } from './Launcher.tsx';
+import { backoff } from './retry.ts';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
@@ -72,6 +73,11 @@ const AGENT_KEY = (ws: string) => `idp.conversation-agent/${ws}`;
 /** how many of a conversation's surfaces are read again when it is opened, the latest ones; an older one on the member's word (D47) */
 const RESTORED_SURFACES = 3;
 
+/** how many connections in a row may bring nothing before a turn says that its run is lost (D76) */
+const TRIES = 8;
+/** a connection that carried bytes for this long worked, though nothing happened in the run */
+const WORKED = 60_000;
+
 export interface ConversationsProps {
   api: Api;
   ws: Workspace;
@@ -110,7 +116,8 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   const [attached, setAttached] = useState<MemberFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const follow = useRef<AbortController | null>(null);
-  const resume = useRef<(() => void) | null>(null);
+  // ends the wait before the next connection to the run that is followed: a decision, a stop, the member's "connect again"
+  const hurry = useRef<(() => void) | null>(null);
   const skipLoad = useRef<string | null>(null);
   const turnsRef = useRef<Turn[]>([]);
   const [connTitles, setConnTitles] = useState<Record<string, string> | null>(null);
@@ -220,7 +227,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   const stopFollowing = useCallback(() => {
     follow.current?.abort();
     follow.current = null;
-    resume.current = null;
+    hurry.current = null;
   }, []);
 
   // D47, D57: the surfaces of the history are read again - the last refresh idp-host keeps, else the run's events - each with its own abort, and written
@@ -267,36 +274,56 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     put: (runId, patch) => setTurns((ts) => putSurface(ts, runId, patch)),
   }), [api, ws, restoreSurface]);
 
-  /** reads the run's events into the turn at index until the run ends; waits through a decision */
-  const followRun = useCallback((runId: string, index: number, from: string, start: AssistantTurn) => {
+  /** reads the run's events into the turn at index until the run ends, from the last event the turn holds after every interruption (D76). What the
+   * connection does is not what the run does: a turn fails here only when the run is not the member's to read, and is lost when nothing gets through. */
+  const followRun = useCallback((runId: string, thread: string, index: number, start: AssistantTurn) => {
     stopFollowing();
     const ctrl = new AbortController();
     follow.current = ctrl;
     let turn = start;
-    let last = from;
-    const show = () => { const t = turn; setTurns((ts) => ts.map((x, i) => (i === index ? t : x))); };
+    const put = (f: (t: AssistantTurn) => AssistantTurn) => setTurns((ts) => ts.map((x, i) => (i === index && x.kind === 'assistant' ? f(x) : x)));
+    const show = () => { const t = turn; put(() => t); };
+    const wait = (ms?: number) => new Promise<void>((r) => {
+      const timer = ms === undefined ? undefined : setTimeout(r, ms);
+      hurry.current = () => { clearTimeout(timer); r(); };
+    });
     (async () => {
+      let idle = 0; // connections in a row that brought nothing
       for (;;) {
+        const from = turn.lastEventId;
+        let first = 0, latest = 0;
+        let failure: unknown = null;
         try {
-          last = await api.runEvents(ws.name, runId, last, (ev, id) => { turn = applyEvent(turn, ev, id); show(); }, ctrl.signal);
+          await api.runEvents(ws.name, runId, from, (ev, id) => {
+            if (ctrl.signal.aborted) return;
+            if (ev.type === 'RUN_ERROR' && ev.code === 'ERASED') { ctrl.abort(); gone(thread); return; }
+            turn = applyEvent(turn, ev, id);
+            show();
+          }, ctrl.signal, () => { latest = Date.now(); first ||= latest; });
         } catch (e) {
-          if (ctrl.signal.aborted) return;
-          turn = { ...turn, status: 'failed', error: { code: 'STREAM', message: friendly(e) } };
-          show();
-          return;
+          failure = e;
         }
         if (ctrl.signal.aborted) return;
-        if (turn.status === 'done' || turn.status === 'failed' || turn.status === 'canceled') { void refreshList(); return; }
-        if (turn.status === 'awaiting') {
-          await new Promise<void>((r) => { resume.current = r; }); // the member decides (or cancels); then read on
-          if (ctrl.signal.aborted) return;
-          continue;
+        if (turn.status === 'done' || turn.status === 'failed' || turn.status === 'canceled') { void refreshList(); return; } // whatever became of the connection
+        if (isGone(failure)) { gone(thread); return; }
+        const refusal = streamRefusal(failure);
+        if (refusal) { turn = { ...turn, status: 'failed', error: { code: '', message: refusal } }; show(); return; }
+        const news = turn.lastEventId !== from;
+        if (news || latest - first >= WORKED) idle = 0;
+        if (news && !failure) continue; // idp-host ends the stream at an interruption, the workspace at the token's expiry
+        if (++idle < TRIES) await wait(backoff(idle));
+        else {
+          // only the mark changes on the page: what a decision made there meanwhile stands until its event comes
+          const lost = lostWords(failure);
+          put((t) => ({ ...t, lost }));
+          await wait();
+          idle = 0;
+          put((t) => ({ ...t, lost: undefined }));
         }
-        await new Promise((r) => setTimeout(r, 1500)); // the stream broke while the run goes on: back after a moment
         if (ctrl.signal.aborted) return;
       }
     })();
-  }, [api, ws, stopFollowing, refreshList]);
+  }, [api, ws, stopFollowing, refreshList, gone]);
 
   // the history of the selected conversation, and the run still going at its end
   useEffect(() => {
@@ -322,7 +349,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           setTurns(ts);
           setLoading(false);
           restoreLatest(ts);
-          followRun(lastRun.runId, ts.length - 1, '', start);
+          followRun(lastRun.runId, threadId, ts.length - 1, start);
           return;
         }
         setTurns(ts);
@@ -372,7 +399,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
       }
       const start = { ...pending, runId: res.id, status: 'running' as RunStatus };
       setTurns((ts) => ts.map((t, i) => (i === index ? start : t)));
-      followRun(res.id, index, '', start);
+      followRun(res.id, threadId ?? res.threadId ?? '', index, start);
     } catch (e) {
       if (isGone(e) && threadId) { // the conversation was deleted (in another tab): the question is kept for the new conversation this leaves
         gone(threadId);
@@ -404,7 +431,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     try {
       await api.decide(ws.name, turn.runId, call.toolCallId, decision);
       setTurns((ts) => ts.map((t) => (t === turn ? { ...t, status: 'running', blocks: t.blocks.map((b) => (b.kind === 'tool' && b.call.toolCallId === call.toolCallId ? { kind: 'tool', call: { ...b.call, state: decision === 'confirm' ? 'confirmed' : 'rejected' } } : b)) } : t)));
-      resume.current?.();
+      hurry.current?.();
     } catch (e) {
       notify(friendly(e, decision === 'confirm' ? '确认失败' : '拒绝失败'), 'error');
     }
@@ -414,7 +441,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     if (!(await confirm('停止这次运行？'))) return;
     try {
       await api.cancelRun(ws.name, turn.runId);
-      resume.current?.();
+      hurry.current?.();
       notify('已请求停止', 'info');
     } catch (e) {
       notify(friendly(e, '停止失败'), 'error');
@@ -526,7 +553,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           )}
           {turns.map((t, i) => (t.kind === 'user'
             ? <div key={`u${i}`} className="turn user"><div className="bubble">{t.text}{t.files && t.files.length > 0 && <div className="attached">{t.files.map((n, k) => <span key={k} className="file-chip">📎 {n}</span>)}</div>}</div></div>
-            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onDownload={download} surfaces={surfaces} />))}
+            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onReconnect={() => hurry.current?.()} onDownload={download} surfaces={surfaces} />))}
           {!loading && current && !shownAgent && <p className="error" role="alert">这个对话的智能体（{current.app} / {current.action}）已不在本工作空间提供，无法在这里继续；请开一个新对话。</p>}
         </div>
         <Composer agent={shownAgent} disabled={busy || !shownAgent || uploading} draft={draft} setDraft={setDraft} onSend={(text) => send(shownAgent, text, attached)}
@@ -585,23 +612,30 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
   );
 }
 
-function AssistantView({ turn, onDecide, onRetry, onCancel, onDownload, surfaces }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
+function AssistantView({ turn, onDecide, onRetry, onCancel, onReconnect, onDownload, surfaces }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onReconnect(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
   const knowledgeActions = useContext(KnowledgeContext);
   const pending = pendingConfirmations(turn);
   const ev = turn.evidence;
+  const running = turn.status === 'running' && !turn.lost;
   const cites = useMemo(() => (ev ? citeInfo(turn.runId, ev) : null), [ev, turn.runId]);
   return (
     <div className={`turn assistant status-${turn.status}`}>
       <div className="answer">
-        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={turn.status === 'running' && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} surfaces={surfaces} />)}
+        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={running && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} surfaces={surfaces} />)}
         {turn.status === 'done' && turn.blocks.length === 0 && !ev && <p className="muted">已完成（没有文字回答）</p>}
         {turn.status === 'queued' && <p className="muted thinking">正在排队…</p>}
-        {turn.status === 'running' && turn.blocks.length === 0 && <p className="muted thinking">思考中…</p>}
+        {running && turn.blocks.length === 0 && <p className="muted thinking">思考中…</p>}
         {turn.status === 'awaiting' && pending.length === 0 && <p className="muted">智能体在等待一个工作台里无法给出的输入。</p>}
         {(turn.status === 'failed' || turn.status === 'canceled') && (
           <div className={`run-end ${turn.status}`}>
             <span>{turn.status === 'canceled' ? '已取消' : runFailure(turn.error?.code ?? '', turn.error?.message ?? '')}</span>
             <button type="button" className="secondary" onClick={onRetry}>重试</button>
+          </div>
+        )}
+        {turn.lost && (
+          <div className="run-end">
+            <span>{turn.lost}</span>
+            <button type="button" className="secondary" onClick={onReconnect}>重新连接</button>
           </div>
         )}
         {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} anchor={turn.runId} knowledge={knowledgeActions} />}
@@ -621,8 +655,7 @@ function RunFooter({ turn, onCancel }: { turn: AssistantTurn; onCancel(): void }
   if (turn.status === 'done' && parts.length === 0) return null;
   return (
     <div className="run-foot muted">
-      {turn.status === 'running' && <span className="spinner" aria-hidden="true" />}
-      {turn.status === 'running' && <span>运行中</span>}
+      {turn.status === 'running' && !turn.lost && <><span className="spinner" aria-hidden="true" /><span>运行中</span></>}
       {turn.status === 'awaiting' && <span>等待你的决定</span>}
       {parts.length > 0 && <span>{parts.join(' · ')}</span>}
       {(turn.status === 'running' || turn.status === 'awaiting') && <button type="button" className="ghost" onClick={onCancel}>停止</button>}

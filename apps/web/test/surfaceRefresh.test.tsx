@@ -450,7 +450,6 @@ describe('what is offered (F20)', () => {
       on(snapshot() as AGUIEvent, '1'); on({ type: 'CUSTOM', name: 'idp.host/surface.bound', value: bound() }, '2');
       await new Promise<void>((r) => { finish = r; });
       on({ type: 'RUN_FINISHED', outcome: { type: 'success' }, timestamp: Date.parse(ENDED) }, '3');
-      return '3';
     });
     fireEvent.change(screen.getByLabelText('消息'), { target: { value: 'show me' } });
     fireEvent.click(screen.getByLabelText('发送'));

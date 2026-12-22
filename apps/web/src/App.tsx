@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Api, ApiError } from './api.ts';
-import { OIDC } from './oidc.ts';
+import type { StreamPlace } from './api.ts';
+import { OIDC, Refused } from './oidc.ts';
 import type { Tokens } from './oidc.ts';
 import { Admin } from './Admin.tsx';
 import { ConnectionCallback } from './ConnectionCallback.tsx';
@@ -19,9 +20,13 @@ import { MyKnowledge } from './MyKnowledge.tsx';
 import type { KnowledgeActions } from './Sources.tsx';
 import { LEVEL_CLASS, lookup } from './classes.ts';
 import { friendly } from './errors.ts';
+import { InboxList } from './inboxList.ts';
+import { backoff } from './retry.ts';
 import { useTheme } from './theme.ts';
 import type { ShellUI } from './bridgeHandlers.ts';
 import type { InboxItem, InstalledApp, KbBase, KbLocator, Me, Workspace } from './types.ts';
+
+const session = () => JSON.parse(sessionStorage.getItem('idp-workspace.session') ?? '{}') as { refreshToken?: string; idToken?: string; expiresAt?: number };
 
 interface Toast { id: number; message: string; level: string; source?: string }
 
@@ -89,15 +94,20 @@ export function App(props: { api?: Api }) {
   }, [api, keep]);
   useEffect(() => {
     if (!oidc || !token) return;
-    const s = JSON.parse(sessionStorage.getItem('idp-workspace.session') ?? '{}') as { refreshToken?: string; expiresAt?: number };
+    const s = session();
     if (!s.refreshToken || !s.expiresAt) return;
-    const timer = setTimeout(() => {
-      oidc.refresh(s.refreshToken!).then(keep).catch(() => { api.signOut(); setToken(null); });
-    }, Math.max(5_000, s.expiresAt - Date.now() - 60_000));
-    return () => clearTimeout(timer);
+    // only the login service's refusal ends the session (D78): a network or a server that fails is asked again
+    let on = true;
+    let failures = 0;
+    const refresh = () => oidc.refresh(s.refreshToken!).then((t) => { if (on) keep(t); }, (e) => {
+      if (!on) return;
+      if (e instanceof Refused) { api.signOut(); sessionStorage.removeItem('idp-workspace.session'); setToken(null); } else timer = setTimeout(refresh, backoff(++failures));
+    });
+    let timer = setTimeout(refresh, Math.max(5_000, s.expiresAt - Date.now() - 60_000));
+    return () => { on = false; clearTimeout(timer); };
   }, [oidc, token, api, keep]);
   const signOut = async () => {
-    const s = JSON.parse(sessionStorage.getItem('idp-workspace.session') ?? '{}') as { idToken?: string };
+    const s = session();
     api.signOut();
     sessionStorage.removeItem('idp-workspace.session');
     setToken(null);
@@ -115,22 +125,41 @@ export function App(props: { api?: Api }) {
       setWorkspaces(list);
       setWs((cur) => cur ?? list[0] ?? null);
     }).catch((e) => {
-      if (e instanceof ApiError && e.status === 401) { api.signOut(); setToken(null); }
+      if (e instanceof ApiError && e.status === 401) {
+        const s = session();
+        if (s.refreshToken && s.expiresAt && s.expiresAt <= Date.now()) return; // the token has run out while the page was away: its refresh is on the way (D78)
+        api.signOut(); setToken(null);
+      }
       setError(String(e));
     });
   }, [api, token]);
-  const signedIn = token !== null; // a refreshed token is the same session: the stream takes it when it connects again (D75)
+  const signedIn = token !== null; // a refreshed token is the same session: the list stays, only the stream starts again (D78)
+  const inbox = useRef<InboxList | null>(null);
+  const place = useRef<StreamPlace>({ last: '', opened: false });
   useEffect(() => {
     if (!ws || !signedIn) return;
-    const abort = new AbortController();
     setItems([]);
     setError(null);
     api.apps(ws.name).then(setApps).catch((e) => setError(String(e)));
     // everything the member may see, archived included (the tabs sort it out); the stream pushes changes (ADR-0001 D10)
-    api.inbox(ws.name, { status: 'all', archived: 'true', limit: '300' }).then(setItems).catch((e) => setError(String(e)));
-    api.stream(ws.name, (it) => setItems((cur) => [it, ...cur.filter((x) => x.itemId !== it.itemId)]), abort.signal).catch((e) => setError(String(e)));
-    return () => abort.abort();
+    let shown = '';
+    const list = new InboxList(() => api.inbox(ws.name, { status: 'all', archived: 'true', limit: '300' }), setItems, (e) => {
+      if (e) setError(shown = String(e));
+      else if (shown) setError((cur) => (cur === shown ? null : cur));
+    });
+    inbox.current = list;
+    place.current = { last: '', opened: false };
+    void list.load();
+    return () => list.stop();
   }, [api, ws, signedIn]);
+  // after the effect above, whose list it reports to; it goes on from its place with a new token, also when it had given up with the old one
+  useEffect(() => {
+    if (!ws || !token) return;
+    const abort = new AbortController();
+    api.stream(ws.name, (it) => { inbox.current?.changed(it.itemId); setItems((cur) => [it, ...cur.filter((x) => x.itemId !== it.itemId)]); }, abort.signal, place.current, () => inbox.current?.opened())
+      .catch((e) => setError(friendly(e)));
+    return () => abort.abort();
+  }, [api, ws, token]);
 
   // the address follows the page: the connected-services page has its own path (and a connection's own page), every other view the root
   useEffect(() => {
@@ -196,8 +225,8 @@ export function App(props: { api?: Api }) {
         <div className="page">
         {error && <p className="error" role="alert">{error}</p>}
         {oauth && <ConnectionCallback api={api} params={oauth} titleOf={connectionTitle} go={finishOAuth} />}
-        {!oauth && !ws && <p className="muted">你还不属于任何工作空间。</p>}
-        {!oauth && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x))} onOpenRun={canChat ? openConversation : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
+        {!oauth && !ws && me && <p className="muted">你还不属于任何工作空间。</p>}
+        {!oauth && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => { inbox.current?.changed(it.itemId); setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x)); }} onOpenRun={canChat ? openConversation : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
         {!oauth && ws && view === '@launch' && <Launcher api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} />}
         {!oauth && knowledgeOn && view === '@mykb' && <MyKnowledge api={api} confirm={ui.confirm} notify={notify} onOpen={(id) => { openDocument(id); setView('@kbdoc'); }} />}
         {!oauth && knowledgeOn && managed.length > 0 && view === '@kbadmin' && <KnowledgeAdmin api={api} bases={bases} confirm={ui.confirm} notify={notify} onOpen={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} />}
