@@ -33,6 +33,7 @@ func scanInvocation(row pgx.Row) (*workspace.Invocation, error) {
 		if err := json.Unmarshal(perr, v.Error); err != nil {
 			return nil, err
 		}
+		v.Error.Message = workspace.NoAddress(v.Error.Message) // D80: records of before name the target's address; every reader comes through here
 	}
 	return &v, nil
 }

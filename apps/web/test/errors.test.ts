@@ -20,6 +20,20 @@ describe('friendly', () => {
   it('says what the quota of the member\'s files is, without the server\'s words', () => {
     expect(friendly(new ApiError(409, 'QUOTA', 'your files would exceed your quota (200 files, 500 MB); delete some first'), '上传 a.pdf 失败')).toBe('上传 a.pdf 失败：你的文件已到配额上限，请等旧文件到期后再上传，或联系管理员');
   });
+  it('says a quota of the target as one: too many tasks, or the day\'s allowance; try later (D81)', () => {
+    const quota = '现在任务太多，或今天的用量已经用完，请稍后再试';
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 429 QUOTA_EXCEEDED'), '问订单助手 失败')).toBe(`问订单助手 失败：${quota}`);
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'http://idp-host:8450 answered 429 QUOTA_EXCEEDED'))).toBe(quota); // recorded before
+    // an app's backend may answer 429 for reasons of its own
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'webhook answered HTTP 429'))).toBe('目标系统拒绝了这次调用（webhook answered HTTP 429）');
+    expect(friendly(new ApiError(429, 'QUOTA_EXCEEDED', 'x'))).not.toBe(quota); // only of a target
+  });
+  it('knows a refusal by its status and code, whatever the target is called (D80)', () => {
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 403 FORBIDDEN'))).toContain('host-user');
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 409 CONFLICT'))).toContain('另一个智能体');
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 404 NOT_FOUND'))).toBe('目标系统里没有这个智能体');
+    expect(friendly(new ApiError(409, 'TARGET_REJECTED', 'idp-eer answered 422 HTTP_422'))).toBe('目标系统拒绝了这次调用（idp-eer answered 422 HTTP_422）');
+  });
   it('names a run\'s end', () => {
     expect(runFailure('RUN_TIMEOUT', '')).toBe('智能体超过了运行时限');
     expect(runFailure('CANCELED', 'canceled by the owner')).toBe('已取消');

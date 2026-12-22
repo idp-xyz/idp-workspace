@@ -1,10 +1,14 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"idp-workspace/internal/transport"
 )
 
 func write(t *testing.T, name, body string) string {
@@ -105,6 +109,23 @@ targets:
 	} {
 		if _, err := Load(write(t, "bad.yaml", bad)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// T4 (ADR-0001 D80): the name of a credential's file is for the log. Whoever is told of the failure reads a fixed sentence.
+func TestAnUnreadableCredentialDoesNotNameItsFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "token")
+	for name, read := range map[string]func() (string, error){
+		"the service token": (&Downstream{TokenFile: missing}).Token,
+		"the client secret": (&Exchange{ClientSecretFile: missing}).Secret,
+	} {
+		_, err := read()
+		if err == nil || err.Error() != "the credential could not be read" {
+			t.Errorf("%s: a caller is told %v", name, err)
+		}
+		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(transport.Cause(err), missing) {
+			t.Errorf("%s: the log is told %q", name, transport.Cause(err))
 		}
 	}
 }

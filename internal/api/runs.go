@@ -292,7 +292,7 @@ func relayTimeout(ds *dispatch.Downstream) time.Duration {
 func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any, timeout time.Duration, problem func(int, []byte) error) (int, json.RawMessage, error) {
 	token, err := ds.Bearer(p)
 	if err != nil {
-		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error())
+		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error()).Because(err)
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -303,7 +303,7 @@ func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.P
 	}
 	req, err := http.NewRequestWithContext(cctx, method, strings.TrimRight(ds.Endpoint, "/")+path, rd)
 	if err != nil {
-		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", err.Error())
+		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "the workspace could not reach idp-host").Because(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -315,7 +315,7 @@ func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.P
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-host is unreachable")
+		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-host is unreachable").Because(err)
 	}
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

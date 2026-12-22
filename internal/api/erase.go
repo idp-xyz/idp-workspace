@@ -88,7 +88,7 @@ func (a *API) conversationDelete(r *http.Request, p authorization.Principal) (in
 	token := ""
 	if ds.Auth != dispatch.AuthStatic {
 		if token, err = ds.Bearer(p); err != nil {
-			return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error())
+			return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error()).Because(err)
 		}
 	}
 	job, created, err := a.Erase.Eraser.CreateDeletion(r.Context(), p.Tenant, m.Workspace.ID, p.Subject, thread, token)

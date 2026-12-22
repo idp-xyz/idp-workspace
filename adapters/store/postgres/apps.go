@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -109,7 +110,7 @@ func (s *Store) ListReleases(ctx context.Context, tenant, name string) ([]worksp
 
 // RevokeRelease withdraws a release: installations of it stay but can no longer be used.
 func (s *Store) RevokeRelease(ctx context.Context, tenant, name, version, reason, by string) (*workspace.Release, error) {
-	if strings.TrimSpace(reason) == "" || len(reason) > 500 {
+	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 500 {
 		return nil, fail("INVALID", "reason is required (at most 500 characters)")
 	}
 	var out *workspace.Release

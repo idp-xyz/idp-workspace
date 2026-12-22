@@ -31,6 +31,7 @@ import (
 	"idp-workspace/adapters/store/postgres"
 	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/dispatch"
+	"idp-workspace/internal/transport"
 )
 
 // Worker is the background worker of both jobs.
@@ -141,7 +142,7 @@ func (w *Worker) Adopt(ctx context.Context, tenant, subject string, fresh func()
 		w.Hold(d.ID, token)
 	}
 	if _, err := w.Eraser.AdoptToken(ctx, tenant, subject, token); err != nil {
-		w.logger().Warn("a deletion job was not given a fresh credential", "error", err)
+		w.logger().Warn("a deletion job was not given a fresh credential", "error", transport.Cause(err))
 		return
 	}
 	w.Kick()

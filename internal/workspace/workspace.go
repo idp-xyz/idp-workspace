@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Name is the shape of workspace, app and action names.
@@ -139,9 +140,9 @@ func (m *Manifest) Validate() error {
 		return fmt.Errorf("name %q is not a lowercase name", m.Name)
 	case !Version.MatchString(m.Version):
 		return fmt.Errorf("version %q is not a semantic version", m.Version)
-	case strings.TrimSpace(m.Title) == "" || len(m.Title) > 200:
+	case strings.TrimSpace(m.Title) == "" || utf8.RuneCountInString(m.Title) > 200:
 		return fmt.Errorf("title is required (at most 200 characters)")
-	case strings.TrimSpace(m.Publisher) == "" || len(m.Publisher) > 200:
+	case strings.TrimSpace(m.Publisher) == "" || utf8.RuneCountInString(m.Publisher) > 200:
 		return fmt.Errorf("publisher is required (at most 200 characters)")
 	}
 	if m.Entry != nil {
@@ -486,8 +487,8 @@ func ValidEntities(es []Entity) error {
 		return fmt.Errorf("at most 32 entities")
 	}
 	for _, e := range es {
-		if !EntityType.MatchString(e.Type) || e.ID == "" || len(e.ID) > 256 {
-			return fmt.Errorf("entity %s:%s is not a valid reference", e.Type, e.ID)
+		if !EntityType.MatchString(e.Type) || e.ID == "" || utf8.RuneCountInString(e.ID) > 256 {
+			return fmt.Errorf("an entity needs a type and an id (at most 256 characters)")
 		}
 	}
 	return nil

@@ -32,16 +32,38 @@ const (
 
 // Downstream is one configured system.
 type Downstream struct {
+	// Name is what a caller is told the system is called (D80); its address is for the log.
+	Name     string
 	Endpoint string // https://host:port (no trailing slash)
 	HTTP     *http.Client
 	Auth     string
-	Token    func() (string, error) // static mode
+	Token    func() (string, error) // static mode; what its error says is told to callers (transport.Hide)
 	Exchange *Exchanger             // exchange mode
 	Timeout  time.Duration
 }
 
-// Bearer is the credential this downstream is called with on behalf of p.
+// Bearer is the credential this downstream is called with on behalf of p. Its error may be told to a caller (D80): it names no file and no address,
+// which are for transport.Cause.
 func (d *Downstream) Bearer(p authorization.Principal) (string, error) { return d.bearer(p) }
+
+// name is what a caller is told the system is called.
+func (d *Downstream) name() string {
+	if d.Name == "" {
+		return "the target system"
+	}
+	return d.Name
+}
+
+// The failures of a call to d that never got an answer. What is said names the system; why, with the address or the file, is the cause.
+func (d *Downstream) noCredential(err error) *Failure {
+	return failure("TARGET_UNAVAILABLE", 0, "no credential for %s: %v", d.name(), err).because(err)
+}
+func (d *Downstream) noRequest(err error) *Failure {
+	return failure("TARGET_UNAVAILABLE", 0, "the workspace could not reach %s", d.name()).because(err)
+}
+func (d *Downstream) unreachable(err error) *Failure {
+	return failure("TARGET_UNAVAILABLE", 0, "%s unreachable", d.name()).because(err)
+}
 
 func (d *Downstream) bearer(p authorization.Principal) (string, error) {
 	switch d.Auth {
@@ -106,12 +128,20 @@ type Failure struct {
 	Code    string
 	Message string
 	Status  int // the downstream HTTP status, 0 when it was not reached
+	// Cause is why, for the log and for nobody else: it may name an address or a file (transport.Cause). Never a token, never a body.
+	Cause error
 }
 
 func (f *Failure) Error() string { return f.Code + ": " + f.Message }
 
 func failure(code string, status int, format string, a ...any) *Failure {
 	return &Failure{Code: code, Status: status, Message: fmt.Sprintf(format, a...)}
+}
+
+// because adds why, for the log.
+func (f *Failure) because(err error) *Failure {
+	f.Cause = err
+	return f
 }
 
 // Dispatch forwards the action and returns the target's reference.
@@ -218,7 +248,7 @@ func (d *Dispatcher) fileOptions(r Request, runID string) (map[string]any, *Fail
 	for _, f := range r.Files {
 		t, err := d.Tickets.Read(p.Tenant, caller, p.Subject, f.ID, runID)
 		if err != nil {
-			return nil, failure("INTERNAL", 0, "file ticket: %v", err)
+			return nil, failure("INTERNAL", 0, "the file ticket could not be made").because(err)
 		}
 		att := map[string]any{"ref": f.ID, "name": f.Name, "mediaType": f.MediaType, "size": f.Size, "sha256": f.SHA256, "ticket": t}
 		// idp-host decides with the level whether a release that may use an external model gets the file (idp-host D43).
@@ -230,7 +260,7 @@ func (d *Dispatcher) fileOptions(r Request, runID string) (map[string]any, *Fail
 		if d.FileView && (f.MediaType == "image/png" || f.MediaType == "image/jpeg") {
 			v, err := d.Tickets.View(p.Tenant, caller, p.Subject, f.ID, runID, f.Sensitivity)
 			if err != nil {
-				return nil, failure("INTERNAL", 0, "file ticket: %v", err)
+				return nil, failure("INTERNAL", 0, "the file ticket could not be made").because(err)
 			}
 			att["viewTicket"] = v
 		}
@@ -249,7 +279,7 @@ func (d *Dispatcher) fileOptions(r Request, runID string) (map[string]any, *Fail
 	}
 	w, err := d.Tickets.Write(p.Tenant, caller, p.Subject, r.Workspace.ID, runID, n, size, highest)
 	if err != nil {
-		return nil, failure("INTERNAL", 0, "file ticket: %v", err)
+		return nil, failure("INTERNAL", 0, "the file ticket could not be made").because(err)
 	}
 	props["idp.host/delivery"] = map[string]any{"ticket": w}
 	return props, nil
@@ -384,7 +414,7 @@ func (d *Dispatcher) call(ctx context.Context, ds *Downstream, p authorization.P
 func (ds *Downstream) Do(ctx context.Context, p authorization.Principal, method, path, idempotencyKey string, body, out any) (int, *Failure) {
 	token, err := ds.bearer(p)
 	if err != nil {
-		return 0, failure("TARGET_UNAVAILABLE", 0, "%v", err)
+		return 0, ds.noCredential(err)
 	}
 	timeout := ds.Timeout
 	if timeout == 0 {
@@ -399,7 +429,7 @@ func (ds *Downstream) Do(ctx context.Context, p authorization.Principal, method,
 	}
 	req, err := http.NewRequestWithContext(cctx, method, strings.TrimRight(ds.Endpoint, "/")+path, rd)
 	if err != nil {
-		return 0, failure("TARGET_UNAVAILABLE", 0, "%v", err)
+		return 0, ds.noRequest(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -414,7 +444,7 @@ func (ds *Downstream) Do(ctx context.Context, p authorization.Principal, method,
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return 0, failure("TARGET_UNAVAILABLE", 0, "%s unreachable", ds.Endpoint)
+		return 0, ds.unreachable(err)
 	}
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -427,7 +457,9 @@ func (ds *Downstream) Do(ctx context.Context, p authorization.Principal, method,
 		if resp.StatusCode >= 500 {
 			kind = "TARGET_UNAVAILABLE"
 		}
-		return resp.StatusCode, failure(kind, resp.StatusCode, "%s answered %d %s", ds.Endpoint, resp.StatusCode, code)
+		// the page and the operator go by the status and the code (D80): they stay, only the address is a name
+		return resp.StatusCode, failure(kind, resp.StatusCode, "%s answered %d %s", ds.name(), resp.StatusCode, workspace.NoAddress(code)).
+			because(fmt.Errorf("%s answered %d %s", ds.Endpoint, resp.StatusCode, code))
 	}
 	if out != nil && len(answer) > 0 {
 		if err := json.Unmarshal(answer, out); err != nil {
@@ -460,11 +492,11 @@ func downstreamCode(raw []byte) string {
 func (ds *Downstream) Open(ctx context.Context, p authorization.Principal, method, path string, header map[string]string, body io.Reader, length int64) (*http.Response, *Failure, error) {
 	token, err := ds.bearer(p)
 	if err != nil {
-		return nil, failure("TARGET_UNAVAILABLE", 0, "%v", err), nil
+		return nil, ds.noCredential(err), nil
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(ds.Endpoint, "/")+path, body)
 	if err != nil {
-		return nil, failure("TARGET_UNAVAILABLE", 0, "%v", err), nil
+		return nil, ds.noRequest(err), nil
 	}
 	if body != nil {
 		if length == 0 {
@@ -486,7 +518,7 @@ func (ds *Downstream) Open(ctx context.Context, p authorization.Principal, metho
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, failure("TARGET_UNAVAILABLE", 0, "%s unreachable", ds.Endpoint), err
+		return nil, ds.unreachable(err), err
 	}
 	return resp, nil, nil
 }

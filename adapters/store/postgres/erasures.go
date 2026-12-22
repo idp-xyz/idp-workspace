@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -53,6 +54,10 @@ func scanErasure(row pgx.Row) (*erasureRow, error) {
 	}
 	e.Domains = map[string]workspace.ErasureDomain{}
 	_ = json.Unmarshal(dom, &e.Domains)
+	for name, d := range e.Domains { // D80: reasons recorded before name the object store's address
+		d.Error = workspace.NoAddress(d.Error)
+		e.Domains[name] = d
+	}
 	for _, d := range ErasureDomains {
 		if _, ok := e.Domains[d]; !ok {
 			e.Domains[d] = workspace.ErasureDomain{Status: "pending"}
@@ -107,7 +112,7 @@ func (e *Eraser) RequestErasure(ctx context.Context, tenant, subject, reason, by
 	if err := ValidSubject(subject); err != nil {
 		return nil, false, fail("INVALID", "%s", err)
 	}
-	if strings.TrimSpace(reason) == "" || len(reason) > 500 {
+	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 500 {
 		return nil, false, fail("INVALID", "reason is required (at most 500 characters)")
 	}
 	if !IdempotencyKeyRE.MatchString(idemKey) {
@@ -562,15 +567,20 @@ func setDomain(ctx context.Context, tx pgx.Tx, id, name string, d workspace.Eras
 	return err
 }
 
-// safeError is an error as a record keeps it: no row values (a database error can quote the row it refused).
+// safeError is an error as a record keeps it and GET /api/v1/erasures tells it: no row values (a database error can quote the row it refused), and no
+// address (D80: a request the object store did not answer names its URL; the worker's log has it).
 func safeError(err error) string {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
 		return "SQLSTATE " + pg.Code + " " + pg.ConstraintName
 	}
 	s := err.Error()
-	if len(s) > 160 {
-		s = s[:160]
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		s = strings.Replace(s, ue.Error(), "unreachable", 1)
+	}
+	if s = workspace.NoAddress(s); len(s) > 160 {
+		s = strings.ToValidUTF8(s[:160], "")
 	}
 	return s
 }

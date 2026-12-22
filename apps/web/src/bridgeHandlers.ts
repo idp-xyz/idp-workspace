@@ -5,6 +5,7 @@ import { BridgeError } from '@idp-workspace/bridge/shell';
 import type { ShellHandlers } from '@idp-workspace/bridge/shell';
 import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
+import { withoutAddresses } from './errors.ts';
 import type { AppLimits } from './appLimits.ts';
 import type { Entity, InstalledApp, Invocation, Workspace } from './types.ts';
 
@@ -18,8 +19,9 @@ export interface ShellUI {
   limits: AppLimits;
 }
 
+/** an app is a third party: what it is told of a failure names no address of the platform (D80) */
 function asBridgeError(e: unknown): never {
-  if (e instanceof ApiError) throw new BridgeError(e.code, e.message);
+  if (e instanceof ApiError) throw new BridgeError(e.code, withoutAddresses(e.message));
   throw e;
 }
 
@@ -32,6 +34,9 @@ function entities(v: unknown): Entity[] {
     return { type: (x as Entity).type, id: (x as Entity).id };
   });
 }
+
+/** a run that did not end well has a reason for its summary, not an answer: an answer is given as it is, with its links (D80) */
+const outcomeOf = (i: { title: string; summary?: string }) => (/ — (failed|result unavailable)$/.test(i.title) && i.summary ? withoutAddresses(i.summary) : i.summary);
 
 export function shellHandlers(api: Api, ws: Workspace, app: InstalledApp, ui: ShellUI): ShellHandlers {
   const tooOften = () => new BridgeError('RATE_LIMITED', 'too many requests for the attention of the member');
@@ -69,7 +74,7 @@ export function shellHandlers(api: Api, ws: Workspace, app: InstalledApp, ui: Sh
         .filter((v) => v.app === app.manifest.name && v.target?.kind === 'host.run' && typeof v.result?.id === 'string')
         .map((v) => `run:${String(v.result!.id)}`));
       return items.map((i) => ({ itemId: i.itemId, kind: i.kind, title: i.title, priority: i.priority, status: i.status, entities: i.entities,
-        ...(i.kind === 'run' && own.has(i.externalRef) ? { externalRef: i.externalRef, summary: i.summary } : {}) }));
+        ...(i.kind === 'run' && own.has(i.externalRef) ? { externalRef: i.externalRef, summary: outcomeOf(i) } : {}) }));
     },
     // D15: a token for the app's own backend, issued by the workspace - never the member's token
     identityToken: () => api.appToken(ws.name, app.manifest.name).then((t) => ({ token: t.token, expiresAt: t.expiresAt })).catch(asBridgeError),

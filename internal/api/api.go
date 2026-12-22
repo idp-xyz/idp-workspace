@@ -173,6 +173,9 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		a.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err, "trace", observability.TraceID(r.Context()))
 		pb = transport.Fail(http.StatusInternalServerError, "INTERNAL", "internal error")
 	}
+	if pb.Cause != nil { // D80: the caller is told what failed, the log where and why
+		a.Log.Warn("a call to another system failed", "method", r.Method, "path", r.URL.Path, "code", pb.Code, "cause", transport.Cause(pb.Cause), "trace", observability.TraceID(r.Context()))
+	}
 	transport.WriteProblem(w, pb)
 }
 

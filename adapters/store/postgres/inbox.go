@@ -39,10 +39,10 @@ type ItemInput struct {
 }
 
 // validate checks an item before the database does. A title and a summary are counted in characters, as the CHECKs of the columns (length()) and the
-// contract (maxLength) do.
+// contract (maxLength) do; so are the references (D83).
 func (in *ItemInput) validate() error {
 	switch {
-	case in.ExternalRef == "" || len(in.ExternalRef) > 256:
+	case in.ExternalRef == "" || utf8.RuneCountInString(in.ExternalRef) > 256:
 		return fail("INVALID", "externalRef is required (at most 256 characters)")
 	case in.Kind != workspace.ItemApproval && in.Kind != workspace.ItemTask && in.Kind != workspace.ItemRun && in.Kind != workspace.ItemNotification:
 		return fail("INVALID", "kind must be approval, task, run or notification")
@@ -50,8 +50,8 @@ func (in *ItemInput) validate() error {
 		return fail("INVALID", "title is required (at most 300 characters)")
 	case utf8.RuneCountInString(in.Summary) > 4000:
 		return fail("INVALID", "summary is at most 4000 characters")
-	case in.Ref.System == "" || in.Ref.Kind == "" || in.Ref.ID == "" || len(in.Ref.ID) > 256:
-		return fail("INVALID", "ref needs system, kind and id")
+	case in.Ref.System == "" || in.Ref.Kind == "" || in.Ref.ID == "" || utf8.RuneCountInString(in.Ref.ID) > 256:
+		return fail("INVALID", "ref needs system, kind and id (at most 256 characters)")
 	case len(in.Assignees.Subjects) > 100 || len(in.Assignees.Roles) > 20:
 		return fail("INVALID", "too many assignees")
 	case len(in.Actions) > 10:
@@ -257,10 +257,10 @@ func (s *Store) CloseItem(ctx context.Context, tenant, workspaceID, producer, re
 	if status != workspace.ItemResolved && status != workspace.ItemWithdrawn {
 		return nil, fail("INVALID", "status must be resolved or withdrawn")
 	}
-	if status == workspace.ItemResolved && (strings.TrimSpace(outcome) == "" || len(outcome) > 64) {
+	if status == workspace.ItemResolved && (strings.TrimSpace(outcome) == "" || utf8.RuneCountInString(outcome) > 64) {
 		return nil, fail("INVALID", "a resolution needs an outcome (at most 64 characters)")
 	}
-	if len(note) > 2000 {
+	if utf8.RuneCountInString(note) > 2000 {
 		return nil, fail("INVALID", "note is at most 2000 characters")
 	}
 	var out *workspace.InboxItem

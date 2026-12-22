@@ -14,6 +14,7 @@ import (
 	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/canonical"
 	"idp-workspace/internal/dispatch"
+	"idp-workspace/internal/observability"
 	"idp-workspace/internal/schema"
 	"idp-workspace/internal/transport"
 	"idp-workspace/internal/workspace"
@@ -164,6 +165,9 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		Action: *contract, Input: input, Item: item, Context: wctx, Files: attached, FileFields: schema.FileFields(contract.Input)})
 	if f != nil {
 		v.Status, v.Error = workspace.InvocationFailed, &workspace.Problem{Code: f.Code, Message: f.Message}
+		if f.Cause != nil { // D80: the record and the answer say what failed, the log where and why
+			a.Log.Warn("an action was not taken by its target", "invocation", v.ID, "target", contract.Target.Kind, "code", f.Code, "cause", transport.Cause(f.Cause), "trace", observability.TraceID(r.Context()))
+		}
 	} else {
 		v.Status, v.Result = workspace.InvocationSucceeded, result
 		for i, f := range attached { // D41: what was sent with the run, in the order of idp.host/attachments (dispatch.fileOptions)

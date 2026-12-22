@@ -172,12 +172,13 @@ func main() {
 	}
 }
 
-func downstream(d *config.Downstream) (*dispatch.Downstream, error) {
+// downstream is one configured system; name is what callers are told it is called (ADR-0001 D80).
+func downstream(name string, d *config.Downstream) (*dispatch.Downstream, error) {
 	tlsCfg, err := transport.ClientTLS(d.CAFile, "", "")
 	if err != nil {
 		return nil, err
 	}
-	out := &dispatch.Downstream{Endpoint: d.Endpoint, Auth: d.Auth, Timeout: d.Timeout, HTTP: &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: tlsCfg}}}
+	out := &dispatch.Downstream{Name: name, Endpoint: d.Endpoint, Auth: d.Auth, Timeout: d.Timeout, HTTP: &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: tlsCfg}}}
 	switch d.Auth {
 	case dispatch.AuthStatic:
 		out.Token = d.Token
@@ -228,25 +229,25 @@ func serve(log *slog.Logger) error {
 	}
 	d := &dispatch.Dispatcher{}
 	if h := cfg.Targets.Host; h != nil {
-		if d.Host, err = downstream(h); err != nil {
+		if d.Host, err = downstream("idp-host", h); err != nil {
 			return fmt.Errorf("targets.host: %w", err)
 		}
 	}
 	var cmi *dispatch.Downstream
 	if c := cfg.Targets.CMI; c != nil { // ADR-0001 D21
-		if cmi, err = downstream(c); err != nil {
+		if cmi, err = downstream("idp-cmi", c); err != nil {
 			return fmt.Errorf("targets.cmi: %w", err)
 		}
 	}
 	var bridgeAPI *dispatch.Downstream // ADR-0001 D30: idp-mcp-bridge's internal API, off when not configured
 	if c := cfg.Targets.Connections; c != nil {
-		if bridgeAPI, err = downstream(&c.Downstream); err != nil {
+		if bridgeAPI, err = downstream("idp-mcp-bridge", &c.Downstream); err != nil {
 			return fmt.Errorf("targets.connections: %w", err)
 		}
 		bridgeAPI.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse } // a redirect is an answer, never followed with the member's token
 	}
 	if e := cfg.Targets.EER; e != nil {
-		if d.EER, err = downstream(&e.Downstream); err != nil {
+		if d.EER, err = downstream("idp-eer", &e.Downstream); err != nil {
 			return fmt.Errorf("targets.eer: %w", err)
 		}
 		d.EERTenant = e.TenantID

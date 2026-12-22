@@ -143,10 +143,14 @@ func (a *API) cmiJSON(r *http.Request, p authorization.Principal, method, path s
 
 // unreachable is the problem for a request that could not be made: what is said never names idp-cmi's address.
 func unreachable(f *dispatch.Failure, err error) error {
-	if f != nil && f.Status == 0 && err == nil {
-		return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential to call idp-cmi with")
+	var why error
+	if f != nil {
+		why = f.Cause
 	}
-	return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-cmi is unreachable")
+	if f != nil && f.Status == 0 && err == nil {
+		return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential to call idp-cmi with").Because(why)
+	}
+	return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "idp-cmi is unreachable").Because(why)
 }
 
 func (a *API) knowledgeRoutes(mux *routeMux) {

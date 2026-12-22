@@ -137,8 +137,12 @@ type rounds struct {
 	active  map[Member]bool
 	last    map[Member]time.Time            // the end of the member's last round
 	retry   map[Member]map[string]time.Time // run -> not before
+	warned  map[Member]map[string]time.Time // run -> its last failure of the kind that may be idp-host's or its own (D82)
 	nowFunc func() time.Time                // tests
 }
+
+// warningAge is how long a warning counts when its run is not looked at again.
+const warningAge = time.Hour
 
 func (r *rounds) now() time.Time {
 	if r.nowFunc != nil {
@@ -165,6 +169,16 @@ func (r *rounds) begin(m Member, l Recovery) bool {
 		}
 		if len(runs) == 0 {
 			delete(r.retry, k)
+		}
+	}
+	for k, runs := range r.warned {
+		for run, t := range runs {
+			if now.Sub(t) >= warningAge {
+				delete(runs, run)
+			}
+		}
+		if len(runs) == 0 {
+			delete(r.warned, k)
 		}
 	}
 	if _, recent := r.last[m]; recent || r.active[m] || len(r.active) >= l.Rounds {
@@ -198,6 +212,31 @@ func (r *rounds) later(m Member, run string, wait time.Duration) {
 		r.retry[m] = map[string]time.Time{}
 	}
 	r.retry[m][run] = r.now().Add(wait)
+}
+
+// warn notes a failure that may be idp-host's or the run's own, and says whether the run had one before that it has not been read since (D82).
+func (r *rounds) warn(m Member, run string) (again bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.warned == nil {
+		r.warned = map[Member]map[string]time.Time{}
+	}
+	if r.warned[m] == nil {
+		r.warned[m] = map[string]time.Time{}
+	}
+	_, again = r.warned[m][run]
+	r.warned[m][run] = r.now()
+	return again
+}
+
+// read takes the run's warning back: it was read.
+func (r *rounds) read(m Member, run string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.warned[m], run)
+	if len(r.warned[m]) == 0 {
+		delete(r.warned, m)
+	}
 }
 
 // waiting are the runs of the member that are left out now.
@@ -253,19 +292,23 @@ func (f *Follower) recoverRound(m Member, l Recovery, bearer func() (string, err
 			replays--
 		}
 		if err == nil {
+			f.rounds.read(m, s.RunID)
 			continue
 		}
 		if f.Log != nil {
 			f.Log.Info("a run's item was not brought up to date", "run", r.RunID, "error", err)
 		}
-		if hostTrouble(err) {
+		// D82: a run that failed this way before is set aside and the round goes on, so that it does not end every round in front of the others.
+		// When idp-host is down, each round ends at the next run that has no warning yet, and all are looked at again within Retry of its return.
+		if hostTrouble(err) && !(mayBeTheRuns(err) && f.rounds.warn(m, s.RunID)) {
 			return
 		}
 		f.rounds.later(m, s.RunID, l.Retry)
 	}
 }
 
-// hostTrouble: the failure says something of idp-host or of the credential, not of this run, so the round is over and no run is blamed.
+// hostTrouble: the failure says something of idp-host or of the credential, not of this run, so the round is over and no run is
+// blamed (but see mayBeTheRuns).
 func hostTrouble(err error) bool {
 	var he *hostError
 	if !errors.As(err, &he) {
@@ -276,6 +319,13 @@ func hostTrouble(err error) bool {
 		return true
 	}
 	return he.status < 400 || he.status >= 500
+}
+
+// mayBeTheRuns: of the failures that end a round, a 5xx and no answer at all can be this one run's own; what is said of the credential or of a limit
+// cannot.
+func mayBeTheRuns(err error) bool {
+	var he *hostError
+	return errors.As(err, &he) && (he.status == 0 || he.status >= 500)
 }
 
 // Recover brings one item up to date with what idp-host says of its run (D73). Nothing is written when that could not be read (err), nor when the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -51,7 +52,7 @@ func (s *Store) SetContext(ctx context.Context, tenant, workspaceID, subject str
 	if in.App != "" && !workspace.Name.MatchString(in.App) {
 		return nil, fail("INVALID", "app must be an app name")
 	}
-	if len(in.Thread) > 256 {
+	if utf8.RuneCountInString(in.Thread) > 256 {
 		return nil, fail("INVALID", "thread is at most 256 characters")
 	}
 	if in.ItemID != "" && !IsUUID(in.ItemID) {

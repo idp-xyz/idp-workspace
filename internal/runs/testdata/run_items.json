@@ -77,7 +77,7 @@
   {
     "name": "failed without a code",
     "title": "问订单助手 — failed",
-    "summary": "something at https://host.internal/v1 broke"
+    "summary": "something at 目标系统 broke"
   },
   {
     "name": "failed without a word",

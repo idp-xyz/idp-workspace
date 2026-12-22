@@ -54,6 +54,8 @@ type Problem struct {
 	Status  int    `json:"-"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Cause is why, for the log only (D80): it may name an address or a file of the platform.
+	Cause error `json:"-"`
 }
 
 // Error implements error.
@@ -62,6 +64,12 @@ func (p *Problem) Error() string { return p.Code + ": " + p.Message }
 // Fail builds a Problem.
 func Fail(status int, code, message string) *Problem {
 	return &Problem{Status: status, Code: code, Message: message}
+}
+
+// Because adds why, for the log.
+func (p *Problem) Because(err error) *Problem {
+	p.Cause = err
+	return p
 }
 
 // WriteProblem writes {"error": {...}} with the problem's status; any other error is a 500 whose

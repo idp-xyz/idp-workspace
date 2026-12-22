@@ -191,6 +191,11 @@ describe('Launcher', () => {
       await waitFor(() => expect(f.notify).toHaveBeenCalledTimes(2));
       expect(f.notify).toHaveBeenLastCalledWith('审阅 失败：目标系统暂时不可用，请稍后再试', 'error');
       expect(f.chosen('a')).toEqual(['x']);
+      f.invoke.mockRejectedValueOnce(new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 429 QUOTA_EXCEEDED')); // D81
+      await waitFor(() => expect(f.start.disabled).toBe(false));
+      fireEvent.click(f.start);
+      await waitFor(() => expect(f.notify).toHaveBeenCalledTimes(3));
+      expect(f.notify).toHaveBeenLastCalledWith('审阅 失败：现在任务太多，或今天的用量已经用完，请稍后再试', 'error');
     });
   });
 

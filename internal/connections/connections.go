@@ -180,7 +180,7 @@ func bridgeProblem(status int, code, reason string) *transport.Problem {
 func (s *Service) call(ctx context.Context, p authorization.Principal, method, path string, body, out any, limit int64) error {
 	token, err := s.Bridge.Bearer(p)
 	if err != nil {
-		s.log().Warn("connected services: no credential for the bridge", "error", err)
+		s.log().Warn("connected services: no credential for the bridge", "error", transport.Cause(err))
 		return transport.Fail(502, CodeUnavailable, "connected services are not available")
 	}
 	timeout := s.Bridge.Timeout

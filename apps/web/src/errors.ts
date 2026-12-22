@@ -7,7 +7,16 @@ import { ApiError } from './api.ts';
 /** a conversation (or run) the member deleted: idp-host and the workspace answer 410 GONE for its id for good */
 export function isGone(e: unknown): boolean { return e instanceof ApiError && (e.status === 410 || e.code === 'GONE'); }
 
-const noAddress = (s: string) => s.replace(/https?:\/\/[^\s)]+/g, '目标系统').replace(/\s+/g, ' ').trim();
+// What an address is (ADR-0001 D80): the rule of internal/workspace/address.go, whose comments say why; the tests of both read the same file of cases.
+const ADDRESSES = [/[A-Za-z][A-Za-z0-9+.-]{0,30}:\/\/[!#-&(*-=?-_a-~]+/g, /\[[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[0-9A-Za-z._-]+)?\]:[0-9]{1,5}\b/g, /\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}\b/g];
+const isHost = (s: string) => /[A-Za-z]/.test(s) && /[.-]/.test(s) && !s.includes('_') && !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}$/.test(s);
+
+/** the text without its addresses; everything else stays, white space too: for what an app is given */
+export const withoutAddresses = (s: string): string => ADDRESSES.reduce((t, a) => t.replace(a, '目标系统'), s)
+  .replace(/[A-Za-z0-9_.-]{1,255}:[0-9]{2,5}\b/g, (m) => (isHost(m.slice(0, m.lastIndexOf(':'))) ? '目标系统' : m));
+
+/** the same on one line: for what the page says */
+const noAddress = (s: string) => withoutAddresses(s).replace(/\s+/g, ' ').trim();
 
 export function friendly(e: unknown, what = ''): string {
   const prefix = what ? `${what}：` : '';
@@ -15,6 +24,8 @@ export function friendly(e: unknown, what = ''): string {
   const m = e.message;
   switch (e.code) {
     case 'TARGET_REJECTED':
+      // D81: idp-host has one code for too many runs at once and for the day's allowance; a bare 429 may be an app's backend's
+      if (/\bQUOTA_EXCEEDED\b/.test(m)) return `${prefix}现在任务太多，或今天的用量已经用完，请稍后再试`;
       if (/403|FORBIDDEN|DELEGATION_REFUSED/.test(m)) return `${prefix}目标系统拒绝了你：你没有运行这个智能体的权限（需要 host-user 角色），请联系管理员`;
       if (/409|CONFLICT/.test(m)) return `${prefix}目标系统因当前状态拒绝：这条对话可能属于另一个智能体（开一个新对话），或该智能体还没有已发布的版本`;
       if (/404|NOT_FOUND/.test(m)) return `${prefix}目标系统里没有这个智能体`;

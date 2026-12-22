@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { Conversations, chatAgents, fileField } from '../src/Conversations.tsx';
+import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
 import type { AGUIEvent } from '../src/agent/events.ts';
 import type { Conversation, InstalledApp } from '../src/types.ts';
@@ -179,6 +180,18 @@ describe('Conversations', () => {
     await screen.findByText('重试');
     expect(screen.queryByText(/idp-host:8450/)).toBeNull();
     expect(calls.runEvents).toEqual([]);
+  });
+});
+
+describe('a quota of the target (D81)', () => {
+  it('is told in the conversation as in the launcher', async () => {
+    const { api } = fakeApi();
+    (api as unknown as { invoke: unknown }).invoke = async () => { throw new ApiError(409, 'TARGET_REJECTED', 'idp-host answered 429 QUOTA_EXCEEDED'); };
+    render(<Conversations {...props(api)} />);
+    await screen.findByText('还没有对话');
+    fireEvent.change(screen.getByLabelText('消息'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByLabelText('发送'));
+    await screen.findByText(/现在任务太多，或今天的用量已经用完，请稍后再试/);
   });
 });
 

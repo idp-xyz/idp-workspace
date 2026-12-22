@@ -76,6 +76,34 @@ describe('shellHandlers', () => {
     expect(list[2]).not.toHaveProperty('externalRef');
   });
 
+  it('tells an app what went wrong without an address of the platform (D80)', async () => {
+    const { api } = fakeApi();
+    const fails = async () => { throw new ApiError(502, 'TARGET_UNAVAILABLE', 'Get "http://idp-host:8450/v1/runs": dial tcp 10.0.3.4:8450: refused\n  twice'); };
+    Object.assign(api, { invoke: fails, context: fails, inbox: fails, appToken: fails });
+    const h = shellHandlers(api, ws, app, { notify: () => {}, confirm: async () => true, locale: 'en', theme: 'light', limits: appLimits() });
+    const said = { code: 'TARGET_UNAVAILABLE', message: 'Get "目标系统": dial tcp 目标系统: refused\n  twice' };
+    await expect(h.invokeAction!({ action: 'order.hold', input: {} })).rejects.toMatchObject(said);
+    await expect(h.getContext!()).rejects.toMatchObject(said);
+    await expect(h.setContext!({ entities: [] })).rejects.toMatchObject(said);
+    await expect(h.listInbox!({})).rejects.toMatchObject(said);
+    await expect(h.identityToken!({})).rejects.toMatchObject(said);
+    await expect(h.invokeAction!({ action: 'order.hold', input: {} })).rejects.toBeInstanceOf(BridgeError);
+  });
+
+  it('shows an app its failed runs without an address, and its answers as they are (D80)', async () => {
+    const { api } = fakeApi();
+    const answer = 'See http://port.example/t\n\n- one\n- two';
+    const failed = 'Files delivered: a.docx\n\nTOOL_ERROR Post "http://idp-mcp.internal:8250/mcp": dial tcp 10.0.3.4:8250: refused';
+    const item = (id: string, state: string, summary: string) => ({ itemId: id, kind: 'run', title: `Ask — ${state}`, priority: 'normal', status: 'open', entities: [], summary, producer: 'idp-workspace', externalRef: `run:${id}` });
+    Object.assign(api, {
+      inbox: async () => [item('r1', 'finished', answer), item('r2', 'failed', failed), item('r3', 'result unavailable', 'read http://idp-host:8450/v1/runs/r3: EOF'), item('r4', 'failed', '')],
+      invocations: async () => ['r1', 'r2', 'r3', 'r4'].map((id) => ({ invocationId: id, app: 'orders', action: 'order.ask', target: { kind: 'host.run' }, status: 'succeeded', result: { id } })),
+    });
+    const h = shellHandlers(api, ws, app, { notify: () => {}, confirm: async () => true, locale: 'en', theme: 'light', limits: appLimits() });
+    const list = await h.listInbox!({}) as Array<Record<string, unknown>>;
+    expect(list.map((i) => i.summary)).toEqual([answer, 'Files delivered: a.docx\n\nTOOL_ERROR Post "目标系统": dial tcp 目标系统: refused', 'read 目标系统 EOF', '']);
+  });
+
   it('asks the member before a confirm action; a decline never reaches the API', async () => {
     const { api, calls } = fakeApi();
     let asked = '';

@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"idp-workspace/internal/transport"
+	"idp-workspace/internal/workspace"
 )
 
 // AuthExchange trades the caller's token for one issued to the downstream (RFC 8693, ADR-0001 D16).
@@ -77,7 +80,7 @@ func (e *Exchanger) Exchange(ctx context.Context, subjectToken string) (string, 
 	form.Set("client_secret", secret)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", transport.Hide("token endpoint unreachable", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -87,7 +90,7 @@ func (e *Exchanger) Exchange(ctx context.Context, subjectToken string) (string, 
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", errors.New("token endpoint unreachable")
+		return "", transport.Hide("token endpoint unreachable", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -99,7 +102,7 @@ func (e *Exchanger) Exchange(ctx context.Context, subjectToken string) (string, 
 		if er.Error == "" {
 			er.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return "", fmt.Errorf("token exchange refused: %s", er.Error)
+		return "", fmt.Errorf("token exchange refused: %s", workspace.NoAddress(er.Error))
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`

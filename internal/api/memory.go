@@ -33,9 +33,9 @@ func memoryProblem(f *dispatch.Failure) error {
 	case f.Status == http.StatusForbidden:
 		return transport.Fail(http.StatusForbidden, "FORBIDDEN", "the memory store does not let you delete this")
 	case f.Code == "TARGET_REJECTED":
-		return transport.Fail(http.StatusBadGateway, "TARGET_REJECTED", f.Message)
+		return transport.Fail(http.StatusBadGateway, "TARGET_REJECTED", f.Message).Because(f.Cause)
 	}
-	return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", f.Message)
+	return transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", f.Message).Because(f.Cause)
 }
 
 func (a *API) memoryList(r *http.Request, p authorization.Principal) (int, any, error) {

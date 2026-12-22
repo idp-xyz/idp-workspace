@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"idp-workspace/internal/transport"
 )
 
 // File is the configuration file.
@@ -68,11 +70,14 @@ type Exchange struct {
 	SessionBound bool `yaml:"sessionBound"`
 }
 
+// unreadable is told to whoever made the call that needed the credential; the file's name is for the log (ADR-0001 D80).
+func unreadable(err error) error { return transport.Hide("the credential could not be read", err) }
+
 // Secret reads the client secret file (re-read on every exchange: rotation).
 func (x *Exchange) Secret() (string, error) {
 	b, err := os.ReadFile(x.ClientSecretFile)
 	if err != nil {
-		return "", err
+		return "", unreadable(err)
 	}
 	return strings.TrimSpace(string(b)), nil
 }
@@ -206,7 +211,7 @@ func (d *Downstream) check(name string) error {
 func (d *Downstream) Token() (string, error) {
 	b, err := os.ReadFile(d.TokenFile)
 	if err != nil {
-		return "", err
+		return "", unreadable(err)
 	}
 	return strings.TrimSpace(string(b)), nil
 }

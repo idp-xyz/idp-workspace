@@ -188,7 +188,8 @@ func (f *Follower) finish(r Run, out outcome, err error) {
 			f.Log.Warn("the run could not be followed", "run", r.RunID, "error", err)
 		}
 	case out.failed:
-		state, summary = stateFailed, out.message
+		// D80: idp-host's words may name an address. Only these are its own words of a failure: an answer is the agent's Markdown and keeps its links
+		state, summary = stateFailed, workspace.NoAddress(out.message)
 	case out.surface:
 		// D45: fixed words; the snapshot's graph and data, and any words beside it, are not copied into the item
 		summary = surfaceSummary

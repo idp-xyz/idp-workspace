@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,7 +30,7 @@ func (s *Store) CreateWorkspace(ctx context.Context, tenant, name, displayName, 
 		return nil, fail("INVALID", "name must be a lowercase name")
 	}
 	displayName = strings.TrimSpace(displayName)
-	if displayName == "" || len(displayName) > 200 {
+	if displayName == "" || utf8.RuneCountInString(displayName) > 200 {
 		return nil, fail("INVALID", "displayName is required (at most 200 characters)")
 	}
 	var out *workspace.Workspace
@@ -126,7 +127,7 @@ func (s *Store) MembershipOf(ctx context.Context, tenant, ref, subject string) (
 
 // PutMember adds a member or replaces its workspace roles.
 func (s *Store) PutMember(ctx context.Context, tenant, workspaceID, subject string, roles []string, by string) (*workspace.Member, error) {
-	if subject == "" || len(subject) > 256 {
+	if subject == "" || utf8.RuneCountInString(subject) > 256 {
 		return nil, fail("INVALID", "subject is required (at most 256 characters)")
 	}
 	if roles == nil {
