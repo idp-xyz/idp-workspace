@@ -1236,3 +1236,17 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **体积**：主包 JS 119724 → 120031（+307），基线 117294 不变，还剩 335 字节；样式表不变。
 
 **拿掉实验**：名字换回地址（两处）；目标的错误码不洗；凭据文件的错误原样；请求构造的错误原样；两处日志；调用记录、擦除原因读出时不洗；`safeError` 留着地址；失败的摘要不洗；回答也洗；有警告也结束这一轮；第一次就放到一边；401、429 也记警告；没有答复不记警告；警告不撤销、不过期；时间戳不排除；桥的错误、桥的摘要不洗；桥也洗回答、也压空白；不认 `QUOTA_EXCEEDED`；认裸的 429；十二处长度逐个改回字节。每一项都有用例红。
+
+## 47. D86：审批这一个操作，按 idp-eer 自己的 schema 校验（第 19 批，2026-12-22；设计在平台仓库 `docs/adr/eer-contract-registration-design.md` 第 5 节）
+
+`eer.decision` 调的 `POST /v1/executions/{id}/approval` 是 idp-eer 自己的接口（eer/v1），没有在 idp-contracts 登记；以前只有平台的 PATH B 在真实环境里验证它。只改测试，没有运行时改动，没有新依赖，镜像内容不变。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D86 | **钉住用到的这一个操作，不登记整个 eer/v1。** idp-eer 的三个 schema（`tenant-id`、`execution-approval-request`、`execution-approval-ack`）逐字节拷到 `internal/dispatch/testdata/eer-v1/`。`TestEERDecisionContract` 把 `dispatch` 实际发出的字节（批准与拒绝各一次）按请求的 schema 校验，把假 idp-eer 的回答按回执的 schema 校验，并断言发出的每个字段都在请求里、读的两个字段（`decision`、`accepted`）在回执里必填。三个文件按各自的 `$id` 注册，`$ref` 在本地解析，不上网。拷贝与原件是否相同由平台的 `tools/platform.py check`（`GOLDEN_PAIRS`）比，这里不比 | 只有一个消费方、只调一个操作；登记要先给 idp-eer 写真正的一致性测试，还要带上三十多个没人用的对象。idp-eer 改了这三个文件，平台的检查就红，与登记之后变红是同一个时刻。`internal/schema.Compile` 不接受外部引用，所以测试直接用已有的 `jsonschema/v6` |
+
+**放弃的**：公开的版本号、跨版本的兼容性检查、eer/v1 的其余对象。有了第二个消费方再登记。出错时读的 `error.code` 不在这两个 schema 里，仍只由 `TestEERDecision` 守着。
+
+**idp-eer 改了 schema 时**：把三个文件重新逐字节拷过来，跑 `go test ./internal/dispatch`，红了就改 `eerDecision`。
+
+**拿掉实验**：请求里去掉 `actor_id`，批准与拒绝两个用例都红（`missing property 'actor_id'`）。

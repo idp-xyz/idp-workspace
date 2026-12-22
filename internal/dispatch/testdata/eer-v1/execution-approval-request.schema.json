@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.idpxyz.com/eer/v1/execution-approval-request.schema.json",
+  "title": "EER Execution Approval Request v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tenant_id",
+    "decision",
+    "actor_id"
+  ],
+  "properties": {
+    "tenant_id": {
+      "$ref": "https://schemas.idpxyz.com/eer/v1/tenant-id.schema.json"
+    },
+    "decision": {
+      "enum": [
+        "approved",
+        "rejected"
+      ]
+    },
+    "actor_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

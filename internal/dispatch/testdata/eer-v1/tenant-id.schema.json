@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.idpxyz.com/eer/v1/tenant-id.schema.json",
+  "title": "EER Tenant Identifier",
+  "description": "Opaque durable ownership scope derived from trusted ingress, never from an unverified payload alone.",
+  "type": "string",
+  "pattern": "^[a-z][a-z0-9-]{0,127}$"
+}

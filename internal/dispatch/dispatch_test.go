@@ -70,7 +70,7 @@ func TestHostRun(t *testing.T) {
 
 func TestEERDecision(t *testing.T) {
 	var got seen
-	srv := fake(t, 202, `{"tenant_id":"eer-t","execution_id":"execution:9","decision":"approved","accepted":true}`, &got)
+	srv := fake(t, 202, eerAck("approved"), &got)
 	d := &Dispatcher{EER: &Downstream{Endpoint: srv.URL, Auth: AuthForward}, EERTenant: "eer-t"}
 	r := req(workspace.Target{Kind: workspace.TargetEERDecision, Decision: "approve"}, `{}`)
 	r.Item = &workspace.InboxItem{ID: "i1", Ref: workspace.Ref{System: "eer", Kind: "execution", ID: "execution:9"}}
