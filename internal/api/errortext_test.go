@@ -19,8 +19,9 @@ import (
 // T1, T4 (ADR-0001 D80): what the API says of a call that failed names no address and no file, and the log says why, once, without the credential.
 func TestWhyACallFailedIsForTheLog(t *testing.T) {
 	const file = "/run/secrets/host/token"
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
+	// an address nothing listens on. Not that of a server just closed: a fake started after it may be given the same port, and then what should
+	// not be reached is
+	down := struct{ URL string }{"http://127.0.0.1:1"}
 	unreadable := &dispatch.Downstream{Name: "idp-host", Endpoint: down.URL, Auth: dispatch.AuthStatic,
 		Token: func() (string, error) {
 			return "", transport.Hide("the credential could not be read", errors.New("open "+file+": permission denied"))

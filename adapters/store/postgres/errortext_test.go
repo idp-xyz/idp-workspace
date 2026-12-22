@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -16,8 +15,9 @@ import (
 // Section 4 item 3 of the design (ADR-0001 D80): the reason a domain of an erasure failed is handed out by GET /api/v1/erasures. That of an object
 // store that is down held its address and the object's key.
 func TestTheReasonOfAnErasureNamesNoAddress(t *testing.T) {
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
+	// an address nothing listens on. Not that of a server just closed: a fake started after it may be given the same port, and then what should
+	// not be reached is
+	down := struct{ URL string }{"http://127.0.0.1:1"}
 	at, _ := url.Parse(down.URL)
 	cause := (&blob.S3{Endpoint: at, Bucket: "files", Region: "us-east-1", AccessKey: "a", SecretKey: "s", HTTP: http.DefaultClient}).Delete(context.Background(), "tenant-1/object-1")
 	if cause == nil || !strings.Contains(cause.Error(), down.URL) {

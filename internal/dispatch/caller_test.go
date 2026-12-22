@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -18,8 +17,9 @@ func TestACallerIsToldTheSystemsNameAndNotItsAddress(t *testing.T) {
 	var got seen
 	const path = "/run/secrets/host/token"
 	answers := func(status int, body string) string { return fake(t, status, body, &got).URL }
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
+	// an address nothing listens on. Not that of a server just closed: a fake started after it may be given the same port, and then what should
+	// not be reached is
+	down := struct{ URL string }{"http://127.0.0.1:1"}
 	static := func(err error) *Downstream {
 		return &Downstream{Endpoint: "http://127.0.0.1:9", Auth: AuthStatic, Token: func() (string, error) { return "", err }}
 	}
@@ -85,8 +85,9 @@ func TestACallerIsToldTheSystemsNameAndNotItsAddress(t *testing.T) {
 
 // The app's own backend keeps its words: its address is the app's, and no address is in them.
 func TestAWebhooksFailureNamesNoAddress(t *testing.T) {
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
+	// an address nothing listens on. Not that of a server just closed: a fake started after it may be given the same port, and then what should
+	// not be reached is
+	down := struct{ URL string }{"http://127.0.0.1:1"}
 	d := &Dispatcher{WebhookSecret: []byte("0123456789abcdef0123456789abcdef")}
 	if _, f := d.Dispatch(context.Background(), req(workspace.Target{Kind: workspace.TargetWebhook, URL: down.URL}, `{}`)); f == nil || f.Message != "webhook unreachable" {
 		t.Errorf("%v", f)
