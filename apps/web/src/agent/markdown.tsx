@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { citeMark, entryId, focusEntry } from '../Sources.tsx';
+import { Bracketed, citeMark, entryId, focusEntry } from '../Sources.tsx';
 import type { CiteInfo } from '../Sources.tsx';
 
 // The Markdown an agent writes, rendered as React elements - never as HTML strings, so nothing the model
@@ -67,11 +67,17 @@ export function renderBlocks(text: string, cites?: CiteInfo): ReactNode[] {
       const rows: string[][] = [cells(line)];
       i += 2;
       while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') rows.push(cells(lines[i++]));
+      const [head, ...body] = rows;
+      // a column is set to the right when all it holds is numbers
+      const right = head.map((_, j) => { const held = body.map((row) => row[j] ?? '').filter((c) => !NO_VALUE.test(c)); return held.length > 0 && held.every(isNumber); });
+      const cell = (c: string, j: number) => `${isNumber(c) ? 'md-num' : ''} ${right[j] ? 'md-right' : ''}`.trim() || undefined;
       out.push(
-        <table key={k()}>
-          <thead><tr>{rows[0].map((c, j) => <th key={j}>{inline(c, cites)}</th>)}</tr></thead>
-          <tbody>{rows.slice(1).map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j}>{inline(c, cites)}</td>)}</tr>)}</tbody>
-        </table>,
+        <div key={k()} className="md-table">
+          <table>
+            <thead><tr>{head.map((c, j) => <th key={j} className={cell(c, j)}>{inline(c, cites)}</th>)}</tr></thead>
+            <tbody>{body.map((r, ri) => <tr key={ri}>{r.map((c, j) => <td key={j} className={cell(c, j)}>{inline(c, cites)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>,
       );
       continue;
     }
@@ -94,6 +100,17 @@ function createHeading(level: number, key: string, children: ReactNode[]) {
 function cells(row: string): string[] {
   const t = row.trim().replace(/^\|/, '').replace(/\|$/, '');
   return t.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+}
+
+// A cell is a number (D63) when, without emphasis around it and citation marks after it, it is at most 24 characters: a sign, a currency (a symbol or one
+// of these codes), digits with , and . between them, and a percent sign, 万, 亿, 元 or a currency after them; accountants' brackets may stand around it.
+// The answer chooses between two classes of this file and gives neither.
+const CODE = '(?:CNY|RMB|USD|EUR|GBP|JPY|HKD|TWD|KRW|SGD|AUD|CAD|CHF|INR|THB|VND|AED|(?:US|HK)?[$€£¥￥₩₹])';
+const NUMBER = new RegExp(`^\\(?[+\\-−±]?\\s?${CODE}?\\s?[+\\-−]?\\d[\\d,.]*\\s?(?:[%‰]|[万亿]?元?|${CODE})\\)?$`);
+const NO_VALUE = /^(?:[-–—/]*|n\/a)$/i;
+function isNumber(cell: string): boolean {
+  const t = cell.replace(/(?:\s*\[[\d, ]+\])+$/, '').replace(/^(?:\*\*|__|[*`])|(?:\*\*|__|[*`])$/g, '').trim();
+  return t.length <= 24 && NUMBER.test(t);
 }
 
 function renderList(items: { indent: number; ordered: boolean; text: string }[], from: number, k: () => string, cites?: CiteInfo): ReactNode {
@@ -191,10 +208,10 @@ function withMarks(text: string, cites: CiteInfo | undefined, key: string): Reac
       if (mark.status === 'listed' || mark.status === 'conflict') {
         out.push(
           <a key={k} className={`cite cite-${mark.status}`} data-cite={String(n)} data-status={mark.status} href={`#${id}`} aria-label={mark.label}
-            onClick={(e) => { e.preventDefault(); focusEntry(id); }}>[{n}]</a>,
+            onClick={(e) => { e.preventDefault(); focusEntry(id); }}><Bracketed n={n} /></a>,
         );
       } else {
-        out.push(<span key={k} className={`cite cite-${mark.status}`} data-cite={String(n)} data-status={mark.status} role="note" aria-label={mark.label}>[{n}]</span>);
+        out.push(<span key={k} className={`cite cite-${mark.status}`} data-cite={String(n)} data-status={mark.status} role="note" aria-label={mark.label}><Bracketed n={n} /></span>);
       }
     }
   }

@@ -107,7 +107,7 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted, an
   return (
     <section className="sources" aria-label="来源">
       {bad.length > 0 && (
-        <p className="notice" role="note">
+        <p className="notice warn" role="note">
           回答引用了 {nums(bad)}，{bad.length > 1 ? '它们不在' : '它不在'}这次运行的来源里：请先核对，再据此行事。
         </p>
       )}
@@ -129,7 +129,7 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted, an
                 {e.kind === 'knowledge' && <KnowledgeEntry k={e.knowledge} actions={knowledge} />}
                 {e.kind === 'conflict' && (
                   <>
-                    <span className="src-n">[{e.n}]</span>{' '}
+                    <span className="src-n"><Bracketed n={e.n} /></span>{' '}
                     <span className="state warn">编号冲突</span>{' '}
                     <span className="src-title">网页来源与知识库来源都用了这个编号，无法确定它指向哪一个：请不要依据它行事。</span>
                   </>
@@ -143,6 +143,9 @@ export function RunSources({ sources, knowledgeSources, unverified, unlisted, an
   );
 }
 
+/** a source's number: its brackets are in the text, for whoever copies or hears it, and not drawn (D60) */
+export const Bracketed = ({ n }: { n: number }) => <><span className="cite-bracket">[</span>{n}<span className="cite-bracket">]</span></>;
+
 function CitedState({ cited }: { cited: boolean }) {
   return <span className={`state ${cited ? 'done' : ''}`}>{cited ? '回答引用了它' : '回答没有引用'}</span>;
 }
@@ -152,7 +155,7 @@ function WebSource({ s }: { s: RunSource }) {
   const read = s.fetchedAt ? new Date(s.fetchedAt) : null;
   return (
     <>
-      <span className="src-n">[{s.n}]</span>{' '}
+      <span className="src-n"><Bracketed n={s.n} /></span>{' '}
       <span className="src-kind web" aria-label="网页来源">网页</span>{' '}
       <span className="src-title">{clip(plainTitle(s.title), 300) || '（无标题）'}</span>{' '}
       <span className="src-host">{link ? link.hostname : '（地址不可打开）'}</span>{' '}
@@ -173,7 +176,7 @@ function KnowledgeEntry({ k, actions }: { k: KnowledgeSource; actions?: Knowledg
   const source = clip(plainTitle(k.source ?? ''), 64);
   return (
     <>
-      <span className="src-n">[{k.n}]</span>{' '}
+      <span className="src-n"><Bracketed n={k.n} /></span>{' '}
       <span className="src-kind knowledge" aria-label="知识库来源">知识库</span>{' '}
       <span className="src-title">{clip(plainTitle(k.title), 300) || '（无标题）'}</span>{' '}
       <CitedState cited={!!k.cited} />

@@ -545,6 +545,8 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   );
 }
 
+const PaperClip = () => <svg width={20} height={20} viewBox="0 0 20 20" aria-hidden="true"><path d="m16.5 9.3-6.6 6.6a4 4 0 0 1-5.7-5.7l7-7a2.7 2.7 0 0 1 3.8 3.8l-6.9 6.9a1.3 1.3 0 0 1-1.9-1.9l6.2-6.1" /></svg>;
+
 interface ComposerProps {
   agent: ChatAgent | null; disabled: boolean; draft: string; setDraft(v: string): void; onSend(text: string): Promise<void>;
   attached?: MemberFile[]; uploading?: boolean; onAttach?(files: FileList | null): void; onDetach?(id: string): void;
@@ -566,23 +568,25 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
   };
   return (
     <form className="composer" onSubmit={submit}>
-      {attached.length > 0 && (
-        <div className="attached" aria-label="附件">
-          {attached.map((f) => (
-            <span key={f.id} className="file-chip">📎 {f.name} <small className="muted">{fileSize(f.size)}</small>
-              <button type="button" className="ghost" aria-label={`移除 ${f.name}`} onClick={() => onDetach?.(f.id)}>×</button></span>
-          ))}
-        </div>
-      )}
-      {agent?.files && (
-        <>
-          <input ref={picker} type="file" hidden accept={ACCEPTED_FILES} multiple={agent.files.multi} onChange={pick} aria-label="选择文件" />
-          <button type="button" className="secondary attach" disabled={disabled || uploading} onClick={() => picker.current?.click()} aria-label="附加文件">{uploading ? '上传中…' : '📎'}</button>
-        </>
-      )}
-      <textarea ref={ref} rows={1} aria-label="消息" placeholder={agent ? `问 ${agent.contract.title}…` : ''} value={draft} disabled={!agent}
-        onChange={(e) => setDraft(e.target.value)} onKeyDown={key} />
-      <button type="submit" disabled={disabled || !draft.trim()} aria-label="发送">{disabled ? '运行中…' : '发送'}</button>
+      <div className="composer-box">
+        {attached.length > 0 && (
+          <div className="attached" aria-label="附件">
+            {attached.map((f) => (
+              <span key={f.id} className="file-chip">📎 {f.name} <small className="muted">{fileSize(f.size)}</small>
+                <button type="button" className="ghost" aria-label={`移除 ${f.name}`} onClick={() => onDetach?.(f.id)}>×</button></span>
+            ))}
+          </div>
+        )}
+        {agent?.files && (
+          <>
+            <input ref={picker} type="file" hidden accept={ACCEPTED_FILES} multiple={agent.files.multi} onChange={pick} aria-label="选择文件" />
+            <button type="button" className="secondary attach" disabled={disabled || uploading} onClick={() => picker.current?.click()} aria-label="附加文件">{uploading ? '上传中…' : <PaperClip />}</button>
+          </>
+        )}
+        <textarea ref={ref} rows={1} aria-label="消息" placeholder={agent ? `问 ${agent.contract.title}…` : ''} value={draft} disabled={!agent}
+          onChange={(e) => setDraft(e.target.value)} onKeyDown={key} />
+        <button type="submit" disabled={disabled || !draft.trim()} aria-label="发送">{disabled ? '运行中…' : '发送'}</button>
+      </div>
       <small className="muted hint">Enter 发送，Shift+Enter 换行</small>
     </form>
   );

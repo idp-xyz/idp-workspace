@@ -1,6 +1,7 @@
 // Contrast of the surface (ADR-0001 D50), computed from the stylesheets and the theme's variables, in both themes: every colour the surface
 // writes text in stands at 4.5:1 or more on every background the surface paints, every graphic and control boundary at 3:1 or more on the card.
-// A colour added to a rule of the surface is judged by this without being listed here.
+// A colour added to a rule of the surface is judged by this without being listed here. The text of an answer, its citation marks, its sources and
+// the notices (D58-D63) are judged the same way, on the colours an answer paints.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -70,6 +71,28 @@ describe('contrast', () => {
     });
     it(`${theme}: graphics and control boundaries at 3:1 on the card`, () => {
       expect(graphics.flatMap(([selector, fg]) => low(fg, 'var(--card)', 3).map((m) => `${selector} ${m}`))).toEqual([]);
+    });
+  }
+});
+
+describe('contrast of an answer', () => {
+  const ofAnswer = rules(main).filter((r) => /\.md\b|\.cite|\.codeblock|\.bubble|\.sources|\.notice/.test(r.selector) && !/^:root/.test(r.selector));
+  const own = (rs: Rule[]) => Object.fromEntries(rs.flatMap((r) => r.decls).filter(([k]) => k.startsWith('--')));
+  const ofDark = rules(main).filter((r) => r.selector.startsWith(':root[data-theme="dark"] '));
+  const both = { light: { ...root(':root'), ...own(ofAnswer) }, dark: { ...root(':root'), ...root(':root[data-theme="dark"]'), ...own(ofAnswer), ...own(ofDark) } };
+  const words = ofAnswer.filter((r) => !paired(r)).flatMap((r) => value(r, 'color').map((v) => [r.selector, v]));
+  const grounds = [...new Set(['var(--card)', ...ofAnswer.filter((r) => !paired(r)).flatMap((r) => value(r, 'background'))])];
+  it('there is something to judge, and the text itself is in it', () => {
+    expect(words.filter(([s]) => s === '.md')).toHaveLength(1);
+    expect(words.length).toBeGreaterThan(5);
+    expect(grounds.length).toBeGreaterThan(2);
+    expect(ofAnswer.filter(paired).length).toBeGreaterThan(1); // the chips
+    expect(ofAnswer.filter((r) => r.decls.some(([k, v]) => ['background-color', 'background-image', 'filter'].includes(k) || (k === 'opacity' && v !== '1'))).map((r) => r.selector)).toEqual([]);
+  });
+  for (const [theme, vars] of Object.entries(both)) {
+    it(`${theme}: every text at 4.5:1 on every background of an answer, a chip's on its own`, () => {
+      const low = (s: string, fg: string, bg: string) => { const r = ratio(colour(fg, vars), colour(bg, vars)); return r >= 4.5 ? [] : [`${s} ${fg} on ${bg}: ${r.toFixed(2)}`]; };
+      expect([...words.flatMap(([s, fg]) => grounds.flatMap((bg) => low(s, fg, bg))), ...ofAnswer.filter(paired).flatMap((r) => low(r.selector, value(r, 'color')[0], value(r, 'background')[0]))]).toEqual([]);
     });
   }
 });
