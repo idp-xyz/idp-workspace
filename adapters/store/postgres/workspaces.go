@@ -33,6 +33,9 @@ func (s *Store) CreateWorkspace(ctx context.Context, tenant, name, displayName, 
 	if displayName == "" || utf8.RuneCountInString(displayName) > 200 {
 		return nil, fail("INVALID", "displayName is required (at most 200 characters)")
 	}
+	if !workspace.Storable(displayName) {
+		return nil, fail("INVALID", "displayName holds a NUL character")
+	}
 	var out *workspace.Workspace
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		id := NewUUID()
@@ -129,6 +132,9 @@ func (s *Store) MembershipOf(ctx context.Context, tenant, ref, subject string) (
 func (s *Store) PutMember(ctx context.Context, tenant, workspaceID, subject string, roles []string, by string) (*workspace.Member, error) {
 	if subject == "" || utf8.RuneCountInString(subject) > 256 {
 		return nil, fail("INVALID", "subject is required (at most 256 characters)")
+	}
+	if !workspace.Storable(subject) {
+		return nil, fail("INVALID", "subject holds a NUL character or is not UTF-8")
 	}
 	if roles == nil {
 		roles = []string{}

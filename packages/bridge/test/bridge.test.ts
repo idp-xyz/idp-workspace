@@ -163,3 +163,15 @@ test('webhook signatures: the same vector as the Go dispatcher', async () => {
   await assert.rejects(verify(secret, 't=1,v1=zz', body), /malformed/);
   await assert.rejects(verify(secret, null, body), /malformed/);
 });
+
+test('an error reaches the app with every code the contract has (ADR-0001 D95), and only those are errors', async () => {
+  for (const code of ['surface.set_invalid', 'access_denied']) {
+    const { app } = setup(['context.read'], { getContext: () => { throw new BridgeError(code, 'why'); } });
+    await assert.rejects(app.getContext(), (e: BridgeRequestError) => e.code === code && e.message === 'why');
+  }
+  const schema = JSON.parse(readFileSync(new URL('../../../api/contracts/schema.json', import.meta.url), 'utf8'));
+  const contract = new RegExp(schema.$defs.Problem.properties.code.pattern);
+  for (const code of ['surface.set_invalid', 'NOT_FOUND', 'a-b', 'A'.repeat(64), 'A'.repeat(65), '', 'a b', 'a:b', '冲突']) {
+    assert.equal(parse({ protocol: PROTOCOL, type: 'response', id: '1', error: { code, message: 'x' } }) !== null, contract.test(code), code);
+  }
+});

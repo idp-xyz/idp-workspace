@@ -111,12 +111,12 @@ func (e *Eraser) InTenant(ctx context.Context, tenantID string, fn func(tx pgx.T
 	if tenantID == "" {
 		return fail("FORBIDDEN", "tenant required")
 	}
-	return pgx.BeginFunc(ctx, e.Pool, func(tx pgx.Tx) error {
+	return notText(pgx.BeginFunc(ctx, e.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
 			return err
 		}
 		return fn(tx)
-	})
+	}))
 }
 
 // Tenants lists the tenants (the background work visits each, bound to it).

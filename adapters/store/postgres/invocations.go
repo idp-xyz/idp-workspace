@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"idp-workspace/internal/canonical"
 	"idp-workspace/internal/workspace"
 )
 
@@ -65,12 +67,18 @@ func (s *Store) PriorInvocation(ctx context.Context, tenant, subject, key string
 func (s *Store) RecordInvocation(ctx context.Context, tenant string, v workspace.Invocation, key, requestHash string) (out *workspace.Invocation, replayed bool, err error) {
 	target, _ := json.Marshal(v.Target)
 	var perr []byte
-	if v.Error != nil {
-		perr, _ = json.Marshal(v.Error)
+	if v.Error != nil { // a message may hold what the member wrote (an executionId): it is cut to what the contract's Problem holds, and what jsonb refuses goes (D92)
+		perr, _ = json.Marshal(workspace.Problem{Code: v.Error.Code, Message: workspace.Shorten(strings.ReplaceAll(v.Error.Message, "\x00", ""), 2000)})
 	}
 	var result []byte
 	if len(v.Result) > 0 {
-		result = v.Result
+		// the target has acted, so its answer is made storable and never refused (D92): written again, half a surrogate pair and what is no UTF-8
+		// become U+FFFD, and so does a NUL
+		canon, err := canonical.Canonical(v.Result)
+		if err != nil {
+			return nil, false, err
+		}
+		result = workspace.ReplaceNULs(canon)
 	}
 	var keyArg, itemArg any
 	if key != "" {

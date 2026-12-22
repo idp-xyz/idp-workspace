@@ -25,5 +25,32 @@
   {"name": "a model and its size", "in": "qwen2.5-coder:32b", "out": "qwen2.5-coder:32b"},
   {"name": "a path of the input", "in": "/message: minLength", "out": "/message: minLength"},
   {"name": "Chinese text with full-width spaces", "in": "订单　1001：等待　清关（12:30）", "out": "订单　1001：等待　清关（12:30）"},
-  {"name": "nothing", "in": "", "out": ""}
+  {"name": "nothing", "in": "", "out": ""},
+  {"name": "the strict rule (ADR-0001 D94) is the server's alone: its cases are under strict, the page has nothing to do here", "in": "", "out": "", "strict": [
+    {"name": "any scheme, whatever its case", "in": "HTTP://IDP-HOST:8450/v1 Postgres://ws:secret@db/ws amqp://mq", "out": "（地址已隐去） （地址已隐去） （地址已隐去）"},
+    {"name": "a file", "in": "open file:///run/secrets/host/token: denied", "out": "open （地址已隐去） denied"},
+    {"name": "round brackets, quotes and Chinese punctuation end an address", "in": "(http://a/b) \"http://a/b\" http://a/b，请重试", "out": "(（地址已隐去）) \"（地址已隐去）\" （地址已隐去），请重试"},
+    {"name": "an address in Chinese characters", "in": "见 http://数据库:8080/x 和 https://a.example/手册", "out": "见 （地址已隐去） 和 （地址已隐去）"},
+    {"name": "an address of a knowledge base is a name", "in": "uri must be kb://handbook/leave.md", "out": "uri must be kb://handbook/leave.md"},
+    {"name": "an address inside that of a knowledge base", "in": "kb://handbook/http://10.1.2.3/x kb://handbook/see=postgres://db/x", "out": "kb://handbook/（地址已隐去） kb://handbook/see=（地址已隐去）"},
+    {"name": "a scheme that ends in kb", "in": "xkb://handbook/leave.md", "out": "（地址已隐去）"},
+    {"name": "IPv6 with a port", "in": "dial tcp [fd00:10:96::a]:8450: no route", "out": "dial tcp （地址已隐去）: no route"},
+    {"name": "IPv4 with a port", "in": "dial tcp 10.1.2.3:443: i/o timeout", "out": "dial tcp （地址已隐去）: i/o timeout"},
+    {"name": "localhost with a port", "in": "localhost:8450 and LOCALHOST:80", "out": "（地址已隐去） and （地址已隐去）"},
+    {"name": "a host with dots and a port", "in": "cmi.idp.svc:8443 and 无法连接idp-host.internal:8450的服务", "out": "（地址已隐去） and 无法连接（地址已隐去）的服务"},
+    {"name": "a host with dots and no port", "in": "idp-host.idp-host.svc is down", "out": "idp-host.idp-host.svc is down"},
+    {"name": "a token", "in": "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJib2IifQ.c2lnbmF0dXJl was refused", "out": "token （凭据已隐去） was refused"},
+    {"name": "a token without its signature", "in": "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJib2IifQ", "out": "（凭据已隐去）"},
+    {"name": "a token in an address", "in": "https://a.example/x?t=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJib2IifQ.c2lnbmF0dXJl&u=1 failed", "out": "（地址已隐去） failed"},
+    {"name": "a bearer token", "in": "Authorization: Bearer abcdefghij0123456789 and bearer ABCDEFGHIJ-0123456789==", "out": "Authorization: Bearer （凭据已隐去） and bearer （凭据已隐去）"},
+    {"name": "bearer as a word", "in": "bearer token required", "out": "bearer token required"},
+    {"name": "an agent and a number", "in": "office-assistant:10", "out": "office-assistant:10"},
+    {"name": "an entity", "in": "order:1001", "out": "order:1001"},
+    {"name": "a time of day", "in": "12:30", "out": "12:30"},
+    {"name": "a time stamp", "in": "2026-12-22T10:20:30.5Z and 10:20:30.25", "out": "2026-12-22T10:20:30.5Z and 10:20:30.25"},
+    {"name": "a version", "in": "1.2.3:45", "out": "1.2.3:45"},
+    {"name": "a tool and a number", "in": "orders__get-status:1001 orders.get_status:1001", "out": "orders__get-status:1001 orders.get_status:1001"},
+    {"name": "accepted: one word and a port is not told from an entity", "in": "postgres:5432", "out": "postgres:5432"},
+    {"name": "accepted: a name with a dot and a number is not told from a host", "in": "doc.2:10 store.go:88", "out": "（地址已隐去） （地址已隐去）"}
+  ]}
 ]

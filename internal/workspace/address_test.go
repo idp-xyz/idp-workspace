@@ -13,7 +13,11 @@ func TestNoAddressIsTheRuleInTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []struct{ Name, In, Out string }
+	type Words struct{ Name, In, Out string }
+	var cases []struct {
+		Words
+		Strict []Words // the cases of the strict rule, which only the server has
+	}
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) < 20 {
 		t.Fatalf("%d cases, %v", len(cases), err)
 	}
@@ -23,6 +27,18 @@ func TestNoAddressIsTheRuleInTheFile(t *testing.T) {
 		}
 		if got := NoAddress(NoAddress(c.In)); got != NoAddress(c.In) {
 			t.Errorf("%s: a second time it is %q", c.Name, got)
+		}
+	}
+	strict := cases[len(cases)-1].Strict
+	if len(strict) < 20 {
+		t.Fatalf("%d cases of the strict rule", len(strict))
+	}
+	for _, c := range strict {
+		if got := Relayed(c.In, 500); got != c.Out {
+			t.Errorf("strict, %s:\n%q\n%q, want\n%q", c.Name, c.In, got, c.Out)
+		}
+		if got := Relayed(Relayed(c.In, 500), 500); got != Relayed(c.In, 500) {
+			t.Errorf("strict, %s: a second time it is %q", c.Name, got)
 		}
 	}
 }

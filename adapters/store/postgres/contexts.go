@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -61,7 +62,10 @@ func (s *Store) SetContext(ctx context.Context, tenant, workspaceID, subject str
 	if in.Entities == nil {
 		in.Entities = []workspace.Entity{}
 	}
-	raw, _ := json.Marshal(contextBody{Entities: in.Entities, App: in.App, Thread: in.Thread, ItemID: in.ItemID})
+	raw, _ := json.Marshal(contextBody{Entities: in.Entities, App: in.App, Thread: in.Thread, ItemID: strings.ToLower(in.ItemID)}) // the contract writes an id in lower case
+	if !workspace.StorableJSON(raw) {
+		return nil, fail("INVALID", "a text of the context holds a NUL character")
+	}
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		var current int
 		err := tx.QueryRow(ctx, `SELECT version FROM work_contexts WHERE workspace_id = $1 AND subject = $2 FOR UPDATE`, workspaceID, subject).Scan(&current)

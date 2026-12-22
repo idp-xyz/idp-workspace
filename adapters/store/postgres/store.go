@@ -178,12 +178,22 @@ func (s *Store) InTenant(ctx context.Context, tenantID string, fn func(tx pgx.Tx
 	if tenantID == "" {
 		return fail("FORBIDDEN", "tenant required")
 	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	return notText(pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
 			return err
 		}
 		return fn(tx)
-	})
+	}))
+}
+
+// notText turns PostgreSQL's refusal of a parameter that is no text (a NUL, or bytes that are not UTF-8) into the caller's mistake (D92). A name in a
+// path, a filter or a body that is only compared with what is stored gets here unchecked; what is stored is checked before, with words of its own.
+func notText(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "22021" { // character_not_in_repertoire
+		return fail("INVALID", "a value of the request holds a NUL character or is not UTF-8")
+	}
+	return err
 }
 
 // SeedTenant creates (or finds) a tenant as the schema owner.

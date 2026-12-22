@@ -37,7 +37,7 @@ func TestACallerIsToldTheSystemsNameAndNotItsAddress(t *testing.T) {
 		"4xx":                               {&Downstream{Endpoint: answers(403, `{"error":{"code":"FORBIDDEN"}}`)}, "TARGET_REJECTED", 403, "idp-host answered 403 FORBIDDEN", "http://127.0.0.1:"},
 		"4xx without code":                  {&Downstream{Endpoint: answers(429, `slow down`)}, "TARGET_REJECTED", 429, "idp-host answered 429 HTTP_429", "http://127.0.0.1:"},
 		"5xx":                               {&Downstream{Endpoint: answers(503, `{"code":"OVERLOADED"}`)}, "TARGET_UNAVAILABLE", 503, "idp-host answered 503 OVERLOADED", "http://127.0.0.1:"},
-		"an address where the code belongs": {&Downstream{Endpoint: answers(502, `{"code":"http://db.internal:5432"}`)}, "TARGET_UNAVAILABLE", 502, "idp-host answered 502 目标系统", "db.internal"},
+		"an address where the code belongs": {&Downstream{Endpoint: answers(502, `{"code":"http://db.internal:5432"}`)}, "TARGET_UNAVAILABLE", 502, "idp-host answered 502 HTTP_502", "db.internal"},
 		"not reached":                       {&Downstream{Endpoint: down.URL}, "TARGET_UNAVAILABLE", 0, "idp-host unreachable", "connection refused"},
 		"an endpoint that is no URL":        {&Downstream{Endpoint: "http://idp-host.internal:8450/%zz"}, "TARGET_UNAVAILABLE", 0, "the workspace could not reach idp-host", "idp-host.internal:8450/%zz"},
 		"no credential file":                {static(unreadable), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: the credential could not be read", path},

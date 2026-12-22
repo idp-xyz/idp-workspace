@@ -113,6 +113,9 @@ func (s *Store) RevokeRelease(ctx context.Context, tenant, name, version, reason
 	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 500 {
 		return nil, fail("INVALID", "reason is required (at most 500 characters)")
 	}
+	if !workspace.Storable(reason) {
+		return nil, fail("INVALID", "reason holds a NUL character")
+	}
 	var out *workspace.Release
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE app_releases SET status = 'revoked', revoked_by = $3, revoked_at = now(), revoked_reason = $4 WHERE name = $1 AND version = $2 AND status = 'published'`, name, version, by, reason)

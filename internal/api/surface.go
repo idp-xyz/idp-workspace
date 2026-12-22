@@ -142,7 +142,7 @@ func surfaceProblem(status int, answer []byte) error {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	if status >= 500 && json.Unmarshal(answer, &e) == nil && downstreamCodePattern.MatchString(e.Error.Code) {
+	if status >= 500 && json.Unmarshal(answer, &e) == nil && workspace.RelayedCode(e.Error.Code, status) == e.Error.Code {
 		return transport.Fail(status, e.Error.Code, "idp-host failed ("+strconv.Itoa(status)+")")
 	}
 	if status == http.StatusUnauthorized {

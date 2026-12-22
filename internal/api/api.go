@@ -371,6 +371,12 @@ func (a *API) Handler() http.Handler {
 		} else if string(bytes.TrimSpace(in.Config)) != "{}" {
 			return 0, nil, transport.Fail(http.StatusUnprocessableEntity, "INVALID_CONFIG", "the app declares no configuration")
 		}
+		if in.Config, err = canonical.Canonical(in.Config); err != nil { // as a manifest is: what jsonb refuses becomes U+FFFD, but for the NUL
+			return 0, nil, err
+		}
+		if !workspace.StorableJSON(in.Config) {
+			return 0, nil, transport.Fail(http.StatusUnprocessableEntity, "INVALID_CONFIG", "a text of the configuration holds a NUL character")
+		}
 		out, created, err := a.Store.Install(r.Context(), p.Tenant, w.ID, r.PathValue("app"), in.Version, in.Config, p.Subject, expected)
 		if err != nil {
 			return 0, nil, err
@@ -685,6 +691,9 @@ func parseManifest(raw []byte) (*workspace.Manifest, []byte, string, error) {
 	canon, err := canonical.Canonical(m)
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if !workspace.StorableJSON(canon) { // D92: every text of the manifest, those of its schemas too
+		return nil, nil, "", transport.Fail(http.StatusUnprocessableEntity, "INVALID_MANIFEST", "a text of the manifest holds a NUL character")
 	}
 	sum := sha256.Sum256(canon)
 	return &m, canon, "sha256:" + hex.EncodeToString(sum[:]), nil

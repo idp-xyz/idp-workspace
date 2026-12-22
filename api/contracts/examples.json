@@ -1,5 +1,5 @@
 {
-  "description": "idp.telos.workspace 1.8.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
+  "description": "idp.telos.workspace 1.9.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
   "generatedBy": "go test ./internal/workspace -run TestContract -update",
   "examples": [
     {
@@ -724,7 +724,7 @@
         "status": "failed",
         "error": {
           "code": "TARGET_UNAVAILABLE",
-          "message": "https://host.example unreachable"
+          "message": "idp-host unreachable"
         },
         "createdAt": "2026-11-04T10:00:00Z"
       }

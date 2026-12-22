@@ -56,6 +56,7 @@ describe('what the member reads', () => {
     expect(connectionError(new ApiError(400, 'CONNECTION_AUTHORIZATION_DENIED', 'access_denied'), '连接没有完成')).toBe('连接没有完成：你在对方的页面上拒绝了授权');
     expect(connectionError(new ApiError(400, 'CONNECTION_AUTHORIZATION_FAILED', 'iss_mismatch'))).toMatch(/身份与配置的不一致/);
     expect(connectionError(new ApiError(409, 'CONNECTION_REFUSED', 'pkce_unsupported'))).toMatch(/PKCE/);
+    expect(connectionError(new ApiError(409, 'surface.set_invalid', 'x'))).toMatch(/surface\.set_invalid/); // a code of the contract (D95), dots too
     expect(connectionError(new ApiError(502, 'CONNECTIONS_UNAVAILABLE', 'x'))).toMatch(/暂时不可用/);
     expect(connectionError(new ApiError(403, 'FORBIDDEN', 'x'))).toMatch(/评审账号只给运维/);
   });

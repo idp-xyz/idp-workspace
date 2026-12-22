@@ -336,14 +336,9 @@ func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.P
 // hostProblem is the workspace's problem for idp-host's refusal.
 func hostProblem(status int, answer []byte) error { return systemProblem("idp-host", status, answer) }
 
-var downstreamCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-
-// addresses in a downstream's message are never passed on: the member reads what was refused, not where
-var addressInText = regexp.MustCompile(`https?://[^\s)]+`)
-
 // systemProblem is the workspace's problem for the refusal of a system it calls for the member (idp-host, idp-cmi): the status and
 // the system's own code and message pass through for a 4xx (they describe the member's object), a 5xx is only "failed", and neither
-// carries an address.
+// carries an address or a token (workspace.Relayed, D94).
 func systemProblem(system string, status int, answer []byte) error {
 	var e struct {
 		Code    string `json:"code"`
@@ -364,13 +359,10 @@ func systemProblem(system string, status int, answer []byte) error {
 	case status == http.StatusUnauthorized:
 		return transport.Fail(http.StatusForbidden, "FORBIDDEN", system+" did not accept the workspace's credential for you")
 	}
-	if !downstreamCodePattern.MatchString(code) {
-		code = "HTTP_" + strconv.Itoa(status)
-	}
-	if msg == "" {
+	if msg = workspace.Relayed(msg, 500); msg == "" {
 		msg = system + " refused the request"
 	}
-	return transport.Fail(status, code, workspace.PlainText(addressInText.ReplaceAllString(msg, "（地址已隐去）"), 500))
+	return transport.Fail(status, workspace.RelayedCode(code, status), msg)
 }
 
 // RelayWriteTimeout is how long one write of a relayed stream may wait for the client; tests shorten it.

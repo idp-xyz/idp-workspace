@@ -5,7 +5,7 @@ info:
   description: >-
     The enterprise work entry point (ADR-0001): workspaces and members, the app registry and
     installations, the work inbox, work contexts and action invocation. Objects are defined by the
-    contract idp.telos.workspace 1.0.0 (api/contracts/schema.json); errors are {"error": Problem}.
+    contract idp.telos.workspace 1.9.0 (api/contracts/schema.json); errors are {"error": Problem}.
     Roles: ws-admin (administration; passes every role check except an action contract's roles),
     ws-member (works in the workspaces it belongs to), ws-producer (services that put items into
     inboxes and close them). {ws} is a workspace id or name; a non-member gets 404.
@@ -338,7 +338,7 @@ paths:
       responses: {'201': {description: created, content: {application/json: {schema: {$ref: '#/components/schemas/InboxItem'}}}}, '200': {description: updated}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
   /v1/workspaces/{ws}/inbox/close:
     parameters: [{$ref: '#/components/parameters/ws'}]
-    post: {summary: 'Resolve (outcome required) or withdraw an open item, by itemId or externalRef; only its producer. ws-producer', requestBody: {required: true, content: {application/json: {schema: {type: object, required: [status], properties: {itemId: {type: string}, externalRef: {type: string}, status: {type: string, enum: [resolved, withdrawn]}, outcome: {type: string}, note: {type: string}}}}}}, responses: {'200': {description: item}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
+    post: {summary: 'Resolve (outcome required) or withdraw (an empty outcome is stored as withdrawn) an open item, by itemId or externalRef; only its producer. ws-producer', requestBody: {required: true, content: {application/json: {schema: {type: object, required: [status], properties: {itemId: {type: string}, externalRef: {type: string}, status: {type: string, enum: [resolved, withdrawn]}, outcome: {type: string}, note: {type: string}}}}}}, responses: {'200': {description: item}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
   /v1/workspaces/{ws}/inbox/produced:
     parameters: [{$ref: '#/components/parameters/ws'}]
     get: {summary: 'The items the caller produced, any status (?status=). ws-producer', responses: {'200': {description: '{items}'}}}

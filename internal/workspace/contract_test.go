@@ -29,7 +29,7 @@ var update = flag.Bool("update", false, "regenerate api/contracts/examples.json 
 
 const (
 	contractDir = "../../api/contracts"
-	contractID  = "urn:idp:telos:workspace:1.8.0"
+	contractID  = "urn:idp:telos:workspace:1.9.0"
 )
 
 type noLoader struct{}
@@ -201,7 +201,7 @@ func buildExamples(t *testing.T) []byte {
 		Result: json.RawMessage(`{"accepted":true,"decision":"approved","httpStatus":202,"id":"execution:7f3a","kind":"execution","system":"eer"}`), CreatedAt: at.Add(time.Hour)})
 	add("Invocation", workspace.Invocation{ID: inv2ID, WorkspaceID: wsID, Subject: "bob", App: "orders", AppVersion: "1.2.0", Action: "order.review",
 		InputDigest: "sha256:" + strings.Repeat("1e", 32), Target: workspace.Target{Kind: workspace.TargetHostRun, Agent: "order-assistant"}, Status: workspace.InvocationFailed,
-		Error: &workspace.Problem{Code: "TARGET_UNAVAILABLE", Message: "https://host.example unreachable"}, CreatedAt: at.Add(time.Hour)})
+		Error: &workspace.Problem{Code: "TARGET_UNAVAILABLE", Message: "idp-host unreachable"}, CreatedAt: at.Add(time.Hour)})
 	add("BridgeMessage", workspace.BridgeMessage{Protocol: workspace.BridgeProtocol, ID: "1", Type: workspace.BridgeRequest, Method: "bridge.hello", Params: json.RawMessage(`{"app":"orders","version":"1.2.0"}`)})
 	add("BridgeMessage", workspace.BridgeMessage{Protocol: workspace.BridgeProtocol, ID: "1", Type: workspace.BridgeResponse,
 		Result: json.RawMessage(`{"capabilities":["context.read","actions.invoke"],"locale":"zh-CN","protocol":"idp.bridge/v1","theme":"light","workspace":{"name":"us-ops","workspaceId":"` + wsID + `"}}`)})
@@ -247,7 +247,7 @@ func buildExamples(t *testing.T) []byte {
 	add("SurfaceRefresh", workspace.SurfaceRefresh{Set: map[string]*int64{}})
 	add("SurfaceRefresh", workspace.SurfaceRefresh{Set: map[string]*int64{"/targetPct": &target}})
 	add("SurfaceRefresh", workspace.SurfaceRefresh{Set: map[string]*int64{"/targetPct": nil}})
-	f := examplesFile{Description: "idp.telos.workspace 1.8.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
+	f := examplesFile{Description: "idp.telos.workspace 1.9.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -669,6 +669,17 @@ func TestContractRejectsWhatTheConnectionsCheckRefuses(t *testing.T) {
 	for _, u := range []string{"javascript:alert(1)", "/relative", "", "data:text/html,x"} {
 		if err := k.validate("ConnectionAuthorization", []byte(`{"url":`+strconv.Quote(u)+`}`)); err == nil {
 			t.Errorf("an authorization address %q is accepted", u)
+		}
+	}
+}
+
+// TestTheContractTakesEveryCodeThatIsPassedOn (D95): the workspace's own codes and those of other systems have one shape, and the contract says it.
+func TestTheContractTakesEveryCodeThatIsPassedOn(t *testing.T) {
+	k := loadContract(t)
+	for _, code := range []string{"surface.set_invalid", "NOT_FOUND", "access_denied", "HTTP_409", strings.Repeat("A", 64), strings.Repeat("A", 65), "", "a b", "a:b", "冲突"} {
+		raw, _ := json.Marshal(workspace.Problem{Code: code, Message: "m"})
+		if takes, passed := k.validate("Problem", raw) == nil, workspace.RelayedCode(code, 409) == code; takes != passed {
+			t.Errorf("%q: the contract takes it: %v, it is passed on: %v", code, takes, passed)
 		}
 	}
 }

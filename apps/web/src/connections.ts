@@ -115,7 +115,7 @@ export function connectionError(e: unknown, what = ''): string {
     case 'FORBIDDEN': return `${prefix}你没有权限做这件事（评审账号只给运维）`;
     case 'INVALID': return `${prefix}请求无效（返回的路径必须是本站的路径）`;
     case 'UNAUTHENTICATED': return `${prefix}登录已失效，请重新登录`;
-    default: return `${prefix}出了点问题（${/^[A-Za-z0-9_]{1,64}$/.test(e.code) ? e.code : '未知'}）`;
+    default: return `${prefix}出了点问题（${/^[A-Za-z0-9_.-]{1,64}$/.test(e.code) ? e.code : '未知'}）`;
   }
 }
 

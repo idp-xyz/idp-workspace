@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -140,10 +141,16 @@ func (m *Manifest) Validate() error {
 		return fmt.Errorf("name %q is not a lowercase name", m.Name)
 	case !Version.MatchString(m.Version):
 		return fmt.Errorf("version %q is not a semantic version", m.Version)
+	case len(m.Version) > 64:
+		return fmt.Errorf("version is at most 64 characters")
 	case strings.TrimSpace(m.Title) == "" || utf8.RuneCountInString(m.Title) > 200:
 		return fmt.Errorf("title is required (at most 200 characters)")
 	case strings.TrimSpace(m.Publisher) == "" || utf8.RuneCountInString(m.Publisher) > 200:
 		return fmt.Errorf("publisher is required (at most 200 characters)")
+	case utf8.RuneCountInString(m.Description) > 2000:
+		return fmt.Errorf("description is at most 2000 characters")
+	case len(m.Actions) > 50:
+		return fmt.Errorf("at most 50 actions")
 	}
 	if m.Entry != nil {
 		if err := checkURL(m.Entry.URL); err != nil {
@@ -176,15 +183,24 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("action %q declared twice", a.Name)
 		}
 		names[a.Name] = true
-		if strings.TrimSpace(a.Title) == "" {
-			return fmt.Errorf("action %q needs a title", a.Name)
+		if strings.TrimSpace(a.Title) == "" || utf8.RuneCountInString(a.Title) > 200 {
+			return fmt.Errorf("action %q needs a title (at most 200 characters)", a.Name)
+		}
+		if utf8.RuneCountInString(a.Description) > 2000 {
+			return fmt.Errorf("action %q: description is at most 2000 characters", a.Name)
+		}
+		if len(a.Roles) > 20 {
+			return fmt.Errorf("action %q: at most 20 roles", a.Name)
 		}
 		if err := a.Target.validate(); err != nil {
 			return fmt.Errorf("action %q: %w", a.Name, err)
 		}
-		for _, r := range a.Roles {
+		for i, r := range a.Roles {
 			if !Name.MatchString(r) {
 				return fmt.Errorf("action %q: role %q is not a lowercase name", a.Name, r)
+			}
+			if slices.Contains(a.Roles[:i], r) {
+				return fmt.Errorf("action %q: role %q listed twice", a.Name, r)
 			}
 		}
 	}
@@ -220,7 +236,14 @@ func (t Target) validate() error {
 	return nil
 }
 
+// urlShape is the contract's pattern of an address (AppEntry.url, Target.url), where white space is what ECMA-262 calls so: url.Parse alone lets a space
+// in the path, an empty fragment and a scheme in upper case pass.
+var urlShape = regexp.MustCompile(`^(https://|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?/?)[^\s\v\p{Z}\x{FEFF}#]*$`)
+
 func checkURL(raw string) error {
+	if utf8.RuneCountInString(raw) > 2048 {
+		return fmt.Errorf("at most 2048 characters")
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("%q is not an absolute URL", raw)
@@ -237,6 +260,9 @@ func checkURL(raw string) error {
 		}
 	default:
 		return fmt.Errorf("%q: scheme must be https", raw)
+	}
+	if !urlShape.MatchString(raw) {
+		return fmt.Errorf("%q must begin with https:// (http:// for loopback) in lower case and hold no white space and no #", raw)
 	}
 	return nil
 }

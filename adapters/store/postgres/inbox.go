@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"idp-workspace/internal/canonical"
 	"idp-workspace/internal/workspace"
 )
 
@@ -52,6 +53,10 @@ func (in *ItemInput) validate() error {
 		return fail("INVALID", "summary is at most 4000 characters")
 	case in.Ref.System == "" || in.Ref.Kind == "" || in.Ref.ID == "" || utf8.RuneCountInString(in.Ref.ID) > 256:
 		return fail("INVALID", "ref needs system, kind and id (at most 256 characters)")
+	case utf8.RuneCountInString(in.Ref.Kind) > 64:
+		return fail("INVALID", "ref.kind is at most 64 characters")
+	case utf8.RuneCountInString(in.Ref.URL) > 2048:
+		return fail("INVALID", "ref.url is at most 2048 characters")
 	case len(in.Assignees.Subjects) > 100 || len(in.Assignees.Roles) > 20:
 		return fail("INVALID", "too many assignees")
 	case len(in.Actions) > 10:
@@ -73,15 +78,29 @@ func (in *ItemInput) validate() error {
 			return fail("INVALID", "assignee role %q is not a lowercase name", r)
 		}
 	}
-	for _, a := range in.Actions {
+	for _, s := range in.Assignees.Subjects {
+		if s == "" || utf8.RuneCountInString(s) > 256 {
+			return fail("INVALID", "an assignee is a subject of 1 to 256 characters")
+		}
+	}
+	for i, a := range in.Actions {
 		if !workspace.Name.MatchString(a.App) || !workspace.ActionName.MatchString(a.Action) {
 			return fail("INVALID", "item action %s/%s is not an app action", a.App, a.Action)
 		}
+		if utf8.RuneCountInString(a.Label) > 100 {
+			return fail("INVALID", "item action %s/%s: label is at most 100 characters", a.App, a.Action)
+		}
 		if len(a.Input) > 0 {
 			var obj map[string]any
-			if err := json.Unmarshal(a.Input, &obj); err != nil {
+			if err := json.Unmarshal(a.Input, &obj); err != nil || obj == nil { // null is no object either
 				return fail("INVALID", "item action %s/%s: preset input must be an object", a.App, a.Action)
 			}
+			// written again: half a surrogate pair or a byte that is no UTF-8 becomes U+FFFD, as in every other text; jsonb refuses them as they stand
+			canon, err := canonical.Canonical(a.Input)
+			if err != nil {
+				return fail("INVALID", "item action %s/%s: preset input must be an object", a.App, a.Action)
+			}
+			in.Actions[i].Input = canon
 		}
 	}
 	if err := workspace.ValidEntities(in.Entities); err != nil {
@@ -104,6 +123,9 @@ func (in *ItemInput) validate() error {
 	}
 	if in.Entities == nil {
 		in.Entities = []workspace.Entity{}
+	}
+	if raw, err := json.Marshal(in); err != nil || !workspace.StorableJSON(raw) { // D92: every text of the item, whatever it is in
+		return fail("INVALID", "a text of the item holds a NUL character")
 	}
 	return nil
 }
@@ -252,16 +274,22 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 	return out, created, err
 }
 
-// CloseItem resolves or withdraws an open item; only its producer may (D3).
+// CloseItem resolves or withdraws an open item; only its producer may (D3). A resolution needs an outcome; a withdrawal without one, as idp-eer's are,
+// is stored with the outcome withdrawn, because an item always says how it ended (D91).
 func (s *Store) CloseItem(ctx context.Context, tenant, workspaceID, producer, ref string, byExternalRef bool, status, outcome, note string) (*workspace.InboxItem, error) {
 	if status != workspace.ItemResolved && status != workspace.ItemWithdrawn {
 		return nil, fail("INVALID", "status must be resolved or withdrawn")
 	}
-	if status == workspace.ItemResolved && (strings.TrimSpace(outcome) == "" || utf8.RuneCountInString(outcome) > 64) {
+	if blank := strings.TrimSpace(outcome) == ""; blank && status == workspace.ItemWithdrawn {
+		outcome = workspace.ItemWithdrawn
+	} else if blank || utf8.RuneCountInString(outcome) > 64 {
 		return nil, fail("INVALID", "a resolution needs an outcome (at most 64 characters)")
 	}
 	if utf8.RuneCountInString(note) > 2000 {
 		return nil, fail("INVALID", "note is at most 2000 characters")
+	}
+	if !workspace.Storable(ref, outcome, note) {
+		return nil, fail("INVALID", "a text of the request holds a NUL character")
 	}
 	var out *workspace.InboxItem
 	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {

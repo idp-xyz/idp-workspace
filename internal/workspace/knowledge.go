@@ -38,7 +38,10 @@ type KnowledgeBaseList struct {
 
 // PlainText is s as one line of plain text: control, format (bidirectional) and line-separator characters removed, white
 // space collapsed, at most max characters.
-func PlainText(s string, max int) string {
+func PlainText(s string, max int) string { return Shorten(oneLine(s), max) }
+
+// oneLine is PlainText without its limit.
+func oneLine(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		if unicode.IsControl(r) && !unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
@@ -46,9 +49,5 @@ func PlainText(s string, max int) string {
 		}
 		b.WriteRune(r)
 	}
-	out := strings.Join(strings.Fields(b.String()), " ")
-	if rs := []rune(out); len(rs) > max {
-		out = string(rs[:max-1]) + "…"
-	}
-	return out
+	return strings.Join(strings.Fields(b.String()), " ")
 }

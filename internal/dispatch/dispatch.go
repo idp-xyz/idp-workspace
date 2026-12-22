@@ -5,6 +5,7 @@ package dispatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -534,17 +535,15 @@ func (ds *Downstream) send(ctx context.Context, token string, timeout time.Durat
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		code := downstreamCode(answer)
-		if code == "" {
-			code = "HTTP_" + strconv.Itoa(resp.StatusCode)
-		}
+		given := downstreamCode(answer)
+		code := workspace.RelayedCode(given, resp.StatusCode)
 		kind := "TARGET_REJECTED"
 		if resp.StatusCode >= 500 {
 			kind = "TARGET_UNAVAILABLE"
 		}
-		// the page and the operator go by the status and the code (D80): they stay, only the address is a name
-		f := failure(kind, resp.StatusCode, "%s answered %d %s", ds.name(), resp.StatusCode, workspace.NoAddress(code)).
-			because(fmt.Errorf("%s answered %d %s", ds.Endpoint, resp.StatusCode, code))
+		// the page and the operator go by the status and the code (D80): they stay; what is no code is its status (D93), and the log has it
+		f := failure(kind, resp.StatusCode, "%s answered %d %s", ds.name(), resp.StatusCode, code).
+			because(fmt.Errorf("%s answered %d %s", ds.Endpoint, resp.StatusCode, workspace.Shorten(cmp.Or(given, code), 200)))
 		f.said = downstreamMessage(answer)
 		return resp.StatusCode, f
 	}

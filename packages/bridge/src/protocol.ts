@@ -54,7 +54,7 @@ export interface BridgeEvent {
 export type BridgeMessage = BridgeRequest | BridgeResponse | BridgeEvent;
 
 const ID = /^[A-Za-z0-9_.:-]{1,64}$/;
-const CODE = /^[A-Za-z0-9_]{1,64}$/;
+const CODE = /^[A-Za-z0-9_.-]{1,64}$/; // Problem.code of the contract
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
