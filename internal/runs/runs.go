@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/transport"
 	"idp-workspace/internal/workspace"
 )
 
@@ -185,7 +186,7 @@ func (f *Follower) finish(r Run, out outcome, err error) {
 		// F4: the reason may name an address of the platform; it is for the log
 		state, summary = stateUnavailable, "The workspace could not follow run "+r.RunID+"."
 		if f.Log != nil {
-			f.Log.Warn("the run could not be followed", "run", r.RunID, "error", err)
+			f.Log.Warn("the run could not be followed", "run", r.RunID, "error", transport.Cause(err))
 		}
 	case out.failed:
 		// D80: idp-host's words may name an address. Only these are its own words of a failure: an answer is the agent's Markdown and keeps its links

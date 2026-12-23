@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/transport"
 	"idp-workspace/internal/workspace"
 )
 
@@ -296,7 +297,7 @@ func (f *Follower) recoverRound(m Member, l Recovery, bearer func() (string, err
 			continue
 		}
 		if f.Log != nil {
-			f.Log.Info("a run's item was not brought up to date", "run", r.RunID, "error", err)
+			f.Log.Info("a run's item was not brought up to date", "run", r.RunID, "error", transport.Cause(err))
 		}
 		// D82: a run that failed this way before is set aside and the round goes on, so that it does not end every round in front of the others.
 		// When idp-host is down, each round ends at the next run that has no warning yet, and all are looked at again within Retry of its return.

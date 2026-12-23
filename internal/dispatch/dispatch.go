@@ -68,7 +68,7 @@ func (d *Downstream) name() string {
 
 // The failures of a call to d that never got an answer. What is said names the system; why, with the address or the file, is the cause.
 func (d *Downstream) noCredential(err error) *Failure {
-	return failure("TARGET_UNAVAILABLE", 0, "no credential for %s: %v", d.name(), err).because(err)
+	return failure("TARGET_UNAVAILABLE", 0, "no credential for %s: %v", d.name(), err).because(err).ofCredential()
 }
 func (d *Downstream) noRequest(err error) *Failure {
 	return failure("TARGET_UNAVAILABLE", 0, "the workspace could not reach %s", d.name()).because(err)
@@ -154,25 +154,34 @@ type Failure struct {
 	Cause error
 	// said is the downstream's own message. It is never told: it is compared with sentences the workspace knows.
 	said string
+	// credential: there was nothing to call the target with, so the target was not called (D103). It is for Outcome; the code and the text do not say it.
+	credential bool
 }
 
 func (f *Failure) Error() string { return f.Code + ": " + f.Message }
 
-// How a dispatch ended, for the metric (ADR-0001 D99): three values and no more.
+// How a dispatch ended, for the metric and the log (ADR-0001 D99, D103): these five values and no more. It is not recorded and not told to a member.
 const (
 	OutcomeSucceeded   = "succeeded"
 	OutcomeRefused     = "refused"     // the target said no, or the workspace could not put the action to it (TARGET_UNSUPPORTED, INVALID_INPUT)
 	OutcomeUnavailable = "unavailable" // the target gave no answer, or a 5xx; an app's own 5xx too, though it is recorded as TARGET_REJECTED
+	// The target was not called:
+	OutcomeInternal   = "internal"   // the workspace itself failed: its key did not sign a run's file ticket (INTERNAL, answered 500)
+	OutcomeCredential = "credential" // no credential to call it with: the identity provider, a credential's file, the webhook secret (TARGET_UNAVAILABLE)
 )
 
 // Outcomes are the values Outcome returns.
-var Outcomes = []string{OutcomeSucceeded, OutcomeRefused, OutcomeUnavailable}
+var Outcomes = []string{OutcomeSucceeded, OutcomeRefused, OutcomeUnavailable, OutcomeInternal, OutcomeCredential}
 
-// Outcome tells a refusal from an outage; nil is a success.
+// Outcome tells a refusal from an outage, and both from what failed before the target was called; nil is a success.
 func (f *Failure) Outcome() string {
 	switch {
 	case f == nil:
 		return OutcomeSucceeded
+	case f.Code == "INTERNAL":
+		return OutcomeInternal
+	case f.credential:
+		return OutcomeCredential
 	case f.Code == "TARGET_UNAVAILABLE", f.Status >= 500:
 		return OutcomeUnavailable
 	}
@@ -186,6 +195,12 @@ func failure(code string, status int, format string, a ...any) *Failure {
 // because adds why, for the log.
 func (f *Failure) because(err error) *Failure {
 	f.Cause = err
+	return f
+}
+
+// ofCredential marks a failure as one for want of a credential (OutcomeCredential).
+func (f *Failure) ofCredential() *Failure {
+	f.credential = true
 	return f
 }
 
@@ -445,7 +460,7 @@ func (d *Dispatcher) eerDecision(ctx context.Context, r Request) (json.RawMessag
 // HMAC-SHA256 of "<t>.<body>">. The app must not trust an unsigned or stale request.
 func (d *Dispatcher) webhook(ctx context.Context, r Request) (json.RawMessage, *Failure) {
 	if len(d.WebhookSecret) == 0 {
-		return nil, failure("TARGET_UNAVAILABLE", 0, "no webhook signing secret is configured")
+		return nil, failure("TARGET_UNAVAILABLE", 0, "no webhook signing secret is configured").ofCredential() // the workspace's own, for every app
 	}
 	payload := map[string]any{
 		"invocationId": r.InvocationID, "workspace": map[string]string{"id": r.Workspace.ID, "name": r.Workspace.Name},

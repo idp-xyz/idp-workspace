@@ -24,6 +24,7 @@ tests:
       - {eval_time: 75m, alertname: IdpWorkspaceErrorBudgetBurnSlow, exp_alerts: []}
       - {eval_time: 90m, alertname: IdpWorkspaceDownstreamErrors, exp_alerts: []}
       - {eval_time: 90m, alertname: IdpWorkspaceTargetFailing, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}
       - {eval_time: 90m, alertname: IdpWorkspaceInvokeSlow, exp_alerts: []}
 
   - name: no metrics at all
@@ -73,7 +74,7 @@ tests:
           - exp_labels: {severity: critical}
             exp_annotations:
               summary: more than 7% of idp-workspace requests end in a failure of its own (burns a 30-day 99.5% budget in about 2 days)
-              description: Look at the routes with sum by (route) (rate(idp_workspace_http_requests_total{status="500"}[5m])), then at the service log ("request failed", with the trace id). If only the surface routes fail, the 500 may be idp-host's.
+              description: Look at the routes with sum by (route) (rate(idp_workspace_http_requests_total{status="500"}[5m])), then at the service log ("request failed", with the trace id; for a run whose file ticket could not be signed "an action was not taken by its target" with outcome=internal, and IdpWorkspaceSigningFailed fires too). If only the surface routes fail, the 500 may be idp-host's.
       - {eval_time: 20m, alertname: IdpWorkspaceErrorBudgetBurnSlow, exp_alerts: []}
       - eval_time: 80m
         alertname: IdpWorkspaceErrorBudgetBurnSlow
@@ -115,11 +116,11 @@ tests:
           - exp_labels: {severity: warning, route: 'POST /v1/workspaces/{ws}/actions/invoke'}
             exp_annotations:
               summary: most requests of an idp-workspace route fail at the system behind it
-              description: The workspace answered 502 on POST /v1/workspaces/{ws}/actions/invoke - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log.
+              description: The workspace answered 502 on POST /v1/workspaces/{ws}/actions/invoke - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log. On the route of actions look first at sum by (outcome) (increase(idp_workspace_invocations_total[15m])) - a high share of outcome="credential" means the identity provider or a credential of the workspace, not the target.
           - exp_labels: {severity: warning, route: 'GET /v1/workspaces/{ws}/runs/{run}'}
             exp_annotations:
               summary: most requests of an idp-workspace route fail at the system behind it
-              description: The workspace answered 502 on GET /v1/workspaces/{ws}/runs/{run} - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log.
+              description: The workspace answered 502 on GET /v1/workspaces/{ws}/runs/{run} - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log. On the route of actions look first at sum by (outcome) (increase(idp_workspace_invocations_total[15m])) - a high share of outcome="credential" means the identity provider or a credential of the workspace, not the target.
 
   - name: an app's backend is down, idp-eer refuses most of what it is asked, and idp-host has too few calls to say
     interval: 1m
@@ -137,7 +138,100 @@ tests:
           - exp_labels: {severity: warning, target: webhook}
             exp_annotations:
               summary: most actions sent to a target get no answer or a 5xx
-              description: Target webhook - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here. The service log has "an action was not taken by its target" with the cause.
+              description: Target webhook - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here, nor what never reached it (outcome="credential" and "internal"). The service log has "an action was not taken by its target" with the cause.
+
+  - name: the identity provider is down - every action fails for want of a credential, and no target is blamed
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="502"}', values: '0+6x40'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="credential"}', values: '0+3x40'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="unavailable"}', values: '1+0x40'}
+      - {series: 'idp_workspace_invocations_total{target="eer.decision",status="failed",outcome="credential"}', values: '0+3x40'}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: IdpWorkspaceTargetFailing, exp_alerts: []}
+      - {eval_time: 30m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}
+      - {eval_time: 30m, alertname: IdpWorkspaceErrorBudgetBurnFast, exp_alerts: []}
+      - eval_time: 30m
+        alertname: IdpWorkspaceDownstreamErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, route: 'POST /v1/workspaces/{ws}/actions/invoke'}
+            exp_annotations:
+              summary: most requests of an idp-workspace route fail at the system behind it
+              description: The workspace answered 502 on POST /v1/workspaces/{ws}/actions/invoke - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log. On the route of actions look first at sum by (outcome) (increase(idp_workspace_invocations_total[15m])) - a high share of outcome="credential" means the identity provider or a credential of the workspace, not the target.
+
+  - name: idp-host is down while most actions fail before they reach it - it is still seen; and three failures of idp-eer beside many of those are not an outage
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="unavailable"}', values: '0+1x40'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="credential"}', values: '0+3x40'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="internal"}', values: '0+3x40'}
+      - {series: 'idp_workspace_invocations_total{target="eer.decision",status="failed",outcome="unavailable"}', values: '0+0x7 3+0x32'}
+      - {series: 'idp_workspace_invocations_total{target="eer.decision",status="failed",outcome="credential"}', values: '0+3x40'}
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IdpWorkspaceTargetFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, target: host.run}
+            exp_annotations:
+              summary: most actions sent to a target get no answer or a 5xx
+              description: Target host.run - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here, nor what never reached it (outcome="credential" and "internal"). The service log has "an action was not taken by its target" with the cause.
+
+  # a series is there only from its first failure on, and increase() does not see the step from no series to 1
+  - name: the first run whose file ticket could not be signed since the process started, among many good requests
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_invocations_total{instance="a",target="host.run",status="failed",outcome="internal"}', values: '_x5 1x40'}
+      - {series: 'idp_workspace_invocations_total{instance="a",target="host.run",status="succeeded",outcome="succeeded"}', values: '0+2x45'}
+      - {series: 'idp_workspace_invocations_total{instance="a",target="host.run",status="failed",outcome="unavailable"}', values: '0+1x45'}
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="500"}', values: '_x5 1x40'}
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="201"}', values: '0+2x45'}
+    alert_rule_test:
+      - {eval_time: 4m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}
+      - eval_time: 7m
+        alertname: IdpWorkspaceSigningFailed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: idp-workspace could not sign a run's file ticket
+              description: The workspace failed before it reached the target - its signing key. The member got a 500 INTERNAL and idp-host was not called. The service log has "an action was not taken by its target" with outcome=internal and the cause; check the key file (IDP_WORKSPACE_SIGNING_KEY_FILE) and the Secret it comes from.
+      - {eval_time: 25m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}   # a quarter of an hour later it is over
+
+  - name: one more run whose file ticket could not be signed, in a process that had three such long before - one is enough
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="internal"}', values: '3+0x40 4+0x30'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="succeeded",outcome="succeeded"}', values: '0+2x71'}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}   # the three are older than a quarter of an hour
+      - eval_time: 45m
+        alertname: IdpWorkspaceSigningFailed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: idp-workspace could not sign a run's file ticket
+              description: The workspace failed before it reached the target - its signing key. The member got a 500 INTERNAL and idp-host was not called. The service log has "an action was not taken by its target" with outcome=internal and the cause; check the key file (IDP_WORKSPACE_SIGNING_KEY_FILE) and the Secret it comes from.
+      - {eval_time: 70m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}   # and so is the fourth by now
+
+  - name: the signing key is broken - every run is a 500 of the workspace's own, which the pages' polling hides from the budget and nothing says of the target
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="internal"}', values: '3+0x24 4+1x30'}
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="500"}', values: '3+0x24 4+1x30'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="200"}', values: '0+30x60'}
+    promql_expr_test:
+      - {expr: round(60 * idp_workspace:errors:rate5m), eval_time: 40m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 20m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}   # the three are of long before
+      - eval_time: 40m
+        alertname: IdpWorkspaceSigningFailed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: idp-workspace could not sign a run's file ticket
+              description: The workspace failed before it reached the target - its signing key. The member got a 500 INTERNAL and idp-host was not called. The service log has "an action was not taken by its target" with outcome=internal and the cause; check the key file (IDP_WORKSPACE_SIGNING_KEY_FILE) and the Secret it comes from.
+      - {eval_time: 40m, alertname: IdpWorkspaceDownstreamErrors, exp_alerts: []}
+      - {eval_time: 40m, alertname: IdpWorkspaceTargetFailing, exp_alerts: []}
+      - {eval_time: 40m, alertname: IdpWorkspaceErrorBudgetBurnFast, exp_alerts: []}
 
   - name: starting an action is slow, and other routes are not
     interval: 1m

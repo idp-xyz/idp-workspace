@@ -1,10 +1,11 @@
-# Prometheus rules for idp-workspace (ADR-0001 D97 to D100). Plain rule-file format (promtool check rules), not a CRD: wrap it in a PrometheusRule
+# Prometheus rules for idp-workspace (ADR-0001 D97 to D100, D103). Plain rule-file format (promtool check rules), not a CRD: wrap it in a PrometheusRule
 # if your Prometheus is run by the operator. Load it after the release that exports idp_workspace_info is rolled out, or IdpWorkspaceMetricsMissing
 # fires. tests/deploy checks every metric, label, route, outcome and target named here against the code; alerts_test.yaml checks that each rule fires
 # and stays quiet.
 #
-# Which 5xx is whose. 500 is the workspace's own failure. 502 is a system behind it (idp-host, idp-eer, idp-cmi, idp-mcp-bridge) that failed or did
-# not answer: it is not in the error budget, or their outage would page for this service. 503 is a part that is not configured, or /readyz while the
+# Which 5xx is whose. 500 is the workspace's own failure, a run's file ticket that its key did not sign among them. 502 is a system behind it (idp-host,
+# idp-eer, idp-cmi, idp-mcp-bridge) that failed or did not answer, or for which there was no credential (the identity provider, mostly): it is not in
+# the error budget, or their outage would page for this service. 503 is a part that is not configured, or /readyz while the
 # database is gone, which has an alert of its own. 499 is a caller who left before a 5xx could be told. One exception: the two surface routes
 # (.../runs/{run}/surface and .../surface/refresh) pass on idp-host's own 5xx, so a 500 of theirs may be idp-host's.
 #
@@ -46,7 +47,7 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: more than 7% of idp-workspace requests end in a failure of its own (burns a 30-day 99.5% budget in about 2 days)
-          description: Look at the routes with sum by (route) (rate(idp_workspace_http_requests_total{status="500"}[5m])), then at the service log ("request failed", with the trace id). If only the surface routes fail, the 500 may be idp-host's.
+          description: Look at the routes with sum by (route) (rate(idp_workspace_http_requests_total{status="500"}[5m])), then at the service log ("request failed", with the trace id; for a run whose file ticket could not be signed "an action was not taken by its target" with outcome=internal, and IdpWorkspaceSigningFailed fires too). If only the surface routes fail, the 500 may be idp-host's.
       - alert: IdpWorkspaceErrorBudgetBurnSlow
         expr: idp_workspace:availability:ratio_rate1h < 0.99 and idp_workspace:requests:rate5m > 0.05
         for: 30m
@@ -59,14 +60,23 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: most requests of an idp-workspace route fail at the system behind it
-          description: The workspace answered 502 on {{ $labels.route }} - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log.
+          description: The workspace answered 502 on {{ $labels.route }} - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log. On the route of actions look first at sum by (outcome) (increase(idp_workspace_invocations_total[15m])) - a high share of outcome="credential" means the identity provider or a credential of the workspace, not the target.
+      # Of the actions that reached the target or tried to: with the others below the line, a target that is down would be hidden by a missing credential.
       - alert: IdpWorkspaceTargetFailing
-        expr: sum by (target) (increase(idp_workspace_invocations_total{outcome="unavailable"}[15m])) / sum by (target) (increase(idp_workspace_invocations_total[15m])) > 0.5 and sum by (target) (increase(idp_workspace_invocations_total[15m])) >= 5
+        expr: sum by (target) (increase(idp_workspace_invocations_total{outcome="unavailable"}[15m])) / sum by (target) (increase(idp_workspace_invocations_total{outcome!~"internal|credential"}[15m])) > 0.5 and sum by (target) (increase(idp_workspace_invocations_total{outcome!~"internal|credential"}[15m])) >= 5
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: most actions sent to a target get no answer or a 5xx
-          description: Target {{ $labels.target }} - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here. The service log has "an action was not taken by its target" with the cause.
+          description: Target {{ $labels.target }} - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here, nor what never reached it (outcome="credential" and "internal"). The service log has "an action was not taken by its target" with the cause.
+      # One is enough, and the budget does not see it among the pages' polling. The second half is for the first failure of a process: its series is only
+      # there from then on, and increase() is 0 for a series that starts at 1.
+      - alert: IdpWorkspaceSigningFailed
+        expr: sum(increase(idp_workspace_invocations_total{outcome="internal"}[15m])) > 0 or sum(idp_workspace_invocations_total{outcome="internal"} unless idp_workspace_invocations_total{outcome="internal"} offset 15m) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: idp-workspace could not sign a run's file ticket
+          description: The workspace failed before it reached the target - its signing key. The member got a 500 INTERNAL and idp-host was not called. The service log has "an action was not taken by its target" with outcome=internal and the cause; check the key file (IDP_WORKSPACE_SIGNING_KEY_FILE) and the Secret it comes from.
       - alert: IdpWorkspaceInvokeSlow
         expr: idp_workspace:invoke_latency_p95:15m > 5 and sum(increase(idp_workspace_http_request_duration_seconds_count{route="POST /v1/workspaces/{ws}/actions/invoke"}[15m])) >= 10
         for: 15m

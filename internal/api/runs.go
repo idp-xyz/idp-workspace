@@ -374,7 +374,7 @@ var RelayWriteTimeout = 60 * time.Second
 // nothing for RelayWriteTimeout end it too. Each of them ends the upstream request.
 func (a *API) relayStream(w http.ResponseWriter, r *http.Request, ds *dispatch.Downstream, p authorization.Principal, run, path string) {
 	unreachable := func(cause error) {
-		a.Log.Warn("a run's events cannot be relayed", "run", run, "error", cause)
+		a.Log.Warn("a run's events cannot be relayed", "run", run, "error", transport.Cause(cause))
 		transport.WriteProblem(w, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "the workspace could not reach idp-host"))
 	}
 	token, err := ds.Bearer(p)

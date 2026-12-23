@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -167,6 +168,7 @@ func (a *API) role(h handler, roles ...string) http.HandlerFunc {
 }
 
 func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	route := cmp.Or(r.Pattern, "unmatched") // as in /metrics; never the path, which holds ids of members, runs and files (D104)
 	var se *postgres.Error
 	var pb *transport.Problem
 	switch {
@@ -178,11 +180,11 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		pb = transport.Fail(status, se.Code, se.Message)
 	default:
-		a.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err, "trace", observability.TraceID(r.Context()))
+		a.Log.Error("request failed", "method", r.Method, "route", route, "error", transport.Cause(err), "trace", observability.TraceID(r.Context()))
 		pb = transport.Fail(http.StatusInternalServerError, "INTERNAL", "internal error")
 	}
 	if pb.Cause != nil { // D80: the caller is told what failed, the log where and why
-		a.Log.Warn("a call to another system failed", "method", r.Method, "path", r.URL.Path, "code", pb.Code, "cause", transport.Cause(pb.Cause), "trace", observability.TraceID(r.Context()))
+		a.Log.Warn("a call to another system failed", "method", r.Method, "route", route, "code", pb.Code, "cause", transport.Cause(pb.Cause), "trace", observability.TraceID(r.Context()))
 	}
 	transport.WriteProblem(w, pb)
 }
@@ -678,7 +680,7 @@ func (a *API) registerMetrics() {
 	if a.Metrics == nil {
 		return
 	}
-	a.invocations = a.Metrics.Counter("idp_workspace_invocations_total", "Action invocations by target kind, recorded status, and outcome: succeeded, refused (the target or the workspace said no) or unavailable (no answer, or a 5xx).", "target", "status", "outcome")
+	a.invocations = a.Metrics.Counter("idp_workspace_invocations_total", "Action invocations by target kind, recorded status, and outcome: succeeded, refused (the target or the workspace said no), unavailable (no answer, or a 5xx), internal (the workspace failed before it called the target) or credential (it had none to call the target with).", "target", "status", "outcome")
 	one := func(v float64, labels ...string) []observability.LabeledValue {
 		return []observability.LabeledValue{{Labels: labels, Value: v}}
 	}

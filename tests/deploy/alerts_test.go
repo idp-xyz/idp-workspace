@@ -180,7 +180,7 @@ func TestAlertRulesReadWhatTheServiceExports(t *testing.T) {
 			t.Errorf("%s: fires in a case: %v, stays quiet in one: %v", r.Alert, fires[r.Alert], quiet[r.Alert])
 		}
 	}
-	if alerts != 7 {
-		t.Errorf("%d alerts, want the seven of D100", alerts)
+	if alerts != 8 {
+		t.Errorf("%d alerts, want the seven of D100 and the one of D103", alerts)
 	}
 }

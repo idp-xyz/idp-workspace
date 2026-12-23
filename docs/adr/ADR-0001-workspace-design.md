@@ -1309,7 +1309,7 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 |---|---|---|
 | D96 | **span 的名字与属性只带路由的模板，从不带路径。** span 一开始就叫 `<方法> (unmatched)`，匹配到路由后改成模板（处理函数 panic 时也改）；认证中间件在处理之后把拷贝上的 `Pattern` 写回原请求，与 idp-cmi 的 D98 同一做法。属性仍只有方法与状态码。没到路由的请求（没有令牌的 401、只收擦除凭据的 403、405、没有这个路由）保留 `<方法> (unmatched)`（**D97 起**：401 与那个 403 改用它们所请求的路由的模板）；壳的页面与静态文件、以及没有对应路由的 GET，都是 `GET /` | 路径里有成员、文件、会话、运行的标识；主体擦除（D37）清不到追踪系统里的数据，所以不能让标识进去。认证是追踪与路由之间唯一交出拷贝的一层，写回一行就够，不必像 idp-host 那样在上下文里放一个容器；以后再加这样的一层而忘了写回，名字只会退回 `(unmatched)`，不会漏出路径，`TestEveryRoutesSpanIsNamedAfterItsPattern` 也会红 |
 
-**知道并接受的**：以前已经导出的 span 不会改，要靠追踪系统自己的保留期或在那里删除。按原始路径写的追踪查询要改成按模板。日志不在这一条里：请求失败与下游失败的两条日志（`writeError`）仍带路径。
+**知道并接受的**：以前已经导出的 span 不会改，要靠追踪系统自己的保留期或在那里删除。按原始路径写的追踪查询要改成按模板。日志不在这一条里：请求失败与下游失败的两条日志（`writeError`）当时仍带路径，**D104 起**也只有路由的模板。
 
 **红**：`TestEveryRoutesSpanIsNamedAfterItsPattern`（逐个走过注册的每一条路由）、`TestARequestWithoutARouteHasASpanWithoutItsPath`、集成测试 `TestExportedSpansHoldNoIdentifierOfThePath`（假的 OTLP 收集端，查导出的整段 JSON）都先在改之前的代码上红过。
 
@@ -1321,14 +1321,14 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 |---|---|---|
 | D97 | **每个请求按路由的模板计数与计时**，在 `API.Handler()` 里，追踪之内、认证之外：`idp_workspace_http_requests_total{route,status}`、`idp_workspace_http_request_duration_seconds{route}`。没有路由的是 `unmatched`；`/v1/` 下未知的 GET 是 `GET /`（壳接住所有 GET），未知的 POST 答 405、记 `unmatched`。**认证拒绝的请求（两处 401、擦除凭据的 403）记在它所请求的路由上**：只向 mux 问模板（`mux.Handler(r)`），不调用它一并返回的处理函数；span 的名字跟着变。另有 `idp_workspace_http_in_flight_requests`、`idp_workspace_http_open_streams`、`idp_workspace_info{version}`（恒为 1）、`idp_workspace_db_up`（每次抓取时 ping，2 秒为限）。**输出时先在锁里拷贝登记表**：指标监听比 `Handler()` 先起，早到的抓取会一边遍历 map 一边被写，进程直接退出 | 放在 `main.go` 里，测试就看不到它；放在追踪外面，拿不到模板。401 若都是 `unmatched`，就和真的没有这个路由混在一起 |
 | D98 | **状态记的是这个请求怎么了，不一定是写出去的那个数。** 处理函数 panic：500，不 recover（照旧由 net/http 断开连接）。**调用方已经离开（请求的上下文被取消）而状态 ≥500：499**；panic 优先于 499，因为那是程序的毛病，与谁走了无关。**事件流只计数、不计时**：响应头写出时 `Content-Type` 是 `text/event-stream` 的；同一条路由按 JSON 读时照常计时。**401 只计数、不计时** | 重现过：成员在查询之前或途中关掉页面，处理函数答的是 500；在等 idp-host 时是 502；在等应用后端时是 500——都没有人收到，却会算成本服务的错。事件流的时长是"开了多久"，会把分位数拉进最大的桶；401 很快，会把慢的动作冲淡 |
-| D99 | **`idp_workspace_invocations_total` 多一个标签 `outcome`**，只有三个值：`succeeded`；`unavailable`（`TARGET_UNAVAILABLE`，或目标答了 5xx）；其余的失败都是 `refused`。应用后端的 5xx 记录里是 `TARGET_REJECTED`、对成员是 409，这里是 `unavailable`。`target` 与 `status` 不变 | `status="failed"` 里有正常的拒绝（没有权限、已经批过），按它告警分不清"对方不同意"和"对方挂了" |
-| D100 | **七条告警**（`deploy/observability/`）：两条错误预算只算 500，三个探针路由不在分子也不在分母；`IdpWorkspaceDownstreamErrors` 看 502 的占比，按路由分；`IdpWorkspaceTargetFailing` 看 `outcome="unavailable"`；`IdpWorkspaceInvokeSlow` 要 15 分钟里至少 10 次；`IdpWorkspaceDatabaseDown`；`IdpWorkspaceMetricsMissing`。promtool 对每条规则跑"会响"和"不响"两种序列，进 CI；`tests/deploy` 把规则与测试序列里的每个指标名、标签、`route`、`outcome`、`target` 与装配起来的服务对上 | 下游挂了是 502：不能为它半夜叫醒看 Workspace 的人。探针每个副本每几秒一次，会让流量下限永远成立，又把安静的服务的错误冲淡。Prometheus 接受任何名字，写错的规则只是永远不响 |
+| D99 | **`idp_workspace_invocations_total` 多一个标签 `outcome`**，有三个值（**D103 起五个**：目标没有被调到的失败另记 `internal` 与 `credential`）：`succeeded`；`unavailable`（`TARGET_UNAVAILABLE`，或目标答了 5xx）；其余的失败都是 `refused`。应用后端的 5xx 记录里是 `TARGET_REJECTED`、对成员是 409，这里是 `unavailable`。`target` 与 `status` 不变 | `status="failed"` 里有正常的拒绝（没有权限、已经批过），按它告警分不清"对方不同意"和"对方挂了" |
+| D100 | **七条告警**（`deploy/observability/`；**D103 起八条**）：两条错误预算只算 500，三个探针路由不在分子也不在分母；`IdpWorkspaceDownstreamErrors` 看 502 的占比，按路由分；`IdpWorkspaceTargetFailing` 看 `outcome="unavailable"`；`IdpWorkspaceInvokeSlow` 要 15 分钟里至少 10 次；`IdpWorkspaceDatabaseDown`；`IdpWorkspaceMetricsMissing`。promtool 对每条规则跑"会响"和"不响"两种序列，进 CI；`tests/deploy` 把规则与测试序列里的每个指标名、标签、`route`、`outcome`、`target` 与装配起来的服务对上 | 下游挂了是 502：不能为它半夜叫醒看 Workspace 的人。探针每个副本每几秒一次，会让流量下限永远成立，又把安静的服务的错误冲淡。Prometheus 接受任何名字，写错的规则只是永远不响 |
 
 **知道并接受的**：
 - 本服务自己卡住（例如库很慢）而调用方都先走了，记下的是 499 而不是 500，两条预算告警不响；`idp_workspace_db_up` 与 499 的增长看得出来。
 - 成员在等应用后端或 idp-eer 时离开，这次调用的 `outcome` 是 `unavailable`（调用失败的代码就是 `TARGET_UNAVAILABLE`）。要占到一半以上才会响。创建运行的请求已经发出的不受影响：会按运行号找回来（D88）。
 - 界面数据的两个路由会把 idp-host 自己的 5xx 原样转出来（D53），其中的 500 会算进本服务的预算；规则的说明里写了。
-- 给运行签文件票据失败（`INTERNAL`，签名密钥坏了才会）答的是 502，算在下游头上；`outcome` 是 `refused`。
+- 给运行签文件票据失败（`INTERNAL`，签名密钥坏了才会）当时答的是 502，算在下游头上，`outcome` 是 `refused`。**D103 起**答 500，`outcome` 是 `internal`。
 - 追踪里的状态码仍是处理函数答的那个（调用方离开时是 500 或 502），499 只在指标里。
 - 内部的文件端点（D23）是另一个 mux，没有这些指标。进程退出时还开着的事件流不会被计数。
 
@@ -1354,3 +1354,24 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **升级与回滚**：先升 idp-host 到认识 1.23.0 的版本，再升本服务，最后打开开关；开关关着时请求与以前逐字节相同。回滚 idp-host 之前先关掉开关。契约副本换成 `tests/contracts/idp.telos.host/1.23.0`（1.21.0 的副本由 git 改名而来，取自 idp-host 尚未提交的工作区，提交后要逐字节比对）。
 
 **红与拿掉实验**：`TestHostContractPin…` 钉住新的键与 `EarlierImage` 的两个字段；`TestEarlierImagesAreOfferedOnlyWithTheirOwnSwitch`、`TestTheSwitchesOfTheViewTickets`、集成测试 `TestAFollowUpCarriesTheImagesOfTheConversation`、`TestTheEarlierImagesNeedTheirOwnSwitch`（PostgreSQL）先于实现写成，编译不过。逐个拿掉都有用例红：派发处的开关、开关要求查看票据、交付的级别、只开第二个开关、文件的属主、过期、被扣下、只要图、只这个会话、最新在前、重复的文件算最后一次、至多 4 张、现在的敏感级别。调用记录里的属主拿掉**不红**：文件的属主挡在后面，留着作第二层。
+
+## 53. D103–D104：自己的失败不记在下游头上，失败日志里没有路径（第 32 批，2026-12-23 决策人委托维护方决定；设计在平台仓库 `docs/adr/small-leftovers-design.md` 第 2 节与第 6.2 节，后者优先）
+
+签名密钥坏了，给运行签不出文件票据：idp-host 根本没有被调到，成员得到的却是 502，指标算成下游的失败。换不到令牌也一样：坏的是身份提供方，`IdpWorkspaceTargetFailing` 却说目标在失败。另外，失败日志里有原始路径，下游连不上时 `cause` 里还有下游的完整地址，带着运行号与 `owner=<某人>` 这样的查询串。没有迁移，没有新依赖，契约不变（`outcome` 只在指标与日志里，不入库、不进应答，页面不读它）。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D103 | **在调到目标之前就失败的，`outcome` 单独记，不再算目标的。**<br>**`internal`**：Workspace 自己失败了。来源恰好三处，都是给运行签文件票据（读、看、写），代码 `INTERNAL`；应答从 502 改成 **500**（`invocationStatus` 里加一行，缺省的 502 不动），因此进错误预算。<br>**`credential`**：没有凭据去调目标——换令牌失败、读不到静态凭据或客户端密钥、没有可转发的令牌，以及没有配 webhook 的签名密钥（那是整个 Workspace 的，不是某个应用的）。对成员的应答不变：502、`TARGET_UNAVAILABLE`、同样的文字；只是 `Failure` 上一个不导出的记号，`Outcome()` 先看它。<br>**仍是 `unavailable`**：没有配 idp-host 或 idp-eer、按配置的地址造不出请求（`noRequest`）、应用清单里的 webhook 地址不合法。<br>**告警**：`IdpWorkspaceTargetFailing` 的两个分母（占比的、最少次数的）都排除这两个值；新的第八条 `IdpWorkspaceSigningFailed`，15 分钟内有一次 `internal` 就响（warning）；`IdpWorkspaceDownstreamErrors` 与 `IdpWorkspaceErrorBudgetBurnFast` 的说明里写了各看什么。`an action was not taken by its target` 这条日志多一个字段 `outcome` | 看告警的人要去对的地方：签名密钥、身份提供方、目标是三个地方。分母不排除的话，凭据在失败时，一个真的挂了的目标会被冲淡到响不了；最少次数不排除，三次失败配上许多次没有凭据就会误报。500 之后 502 的那条不会再为坏掉的签名密钥响，而预算那条要全部请求的 7%，页面的轮询一冲就到不了，所以要有自己的一条。这条规则有后半句（`unless … offset 15m`），因为一个进程的计数序列从第一次失败才出现，`increase()` 对从 1 开始的序列给 0 |
+| D104 | **`writeError` 的两条日志记路由的模板，不记路径**：字段 `path` 改成 `route`，与指标、追踪里的名字一致，没有模板时是 `unmatched`。**`transport.Cause` 遇到 `*url.Error` 只说 `操作 协议://主机: 原因`**，去掉路径、查询串与地址里的用户名密码；包了几层、合在一起的几个、解析不了的地址都一样；别的错误（数据库的，例如）原文不变。**凡是可能带着这种地址的日志都经过它**：两条通用日志（`request failed` 的 `error`、下游失败的 `cause`）、调用动作失败、连接服务的凭据、运行的事件转发不了、运行跟不下去、运行的事项没有补上、擦除没有完成、对象没有删掉、每小时清理过期文件失败 | 路径与查询串里有成员、运行、文件的标识；日志不在擦除的承诺之内，所以不该顺带记下它们。地址要留着，它说明是哪个系统、连的是哪里。对象存储的地址以租户与文件的 id 结尾，列对象时租户在查询串里；擦除失败的那条尤其不该写下被擦除的人的文件 |
+
+**知道并接受的**：
+- **这两条通用的日志与追踪都不说是哪个对象**（D96 已经把标识从 span 里去掉了）。要查是哪个对象，看本来就按字段记了标识的日志：调用（`an action was not taken by its target` 的 `invocation`）、运行（`a run's events cannot be relayed`、`a run's event stream broke off` 的 `run`）、文件（`file ticket refused` 的 `run`、`file view refused` 的 `file` 与 `run`）。
+- 启动失败的那条与 OpenTelemetry 自己报的导出失败仍是完整的地址：是运营方配置的固定地址（存储桶、收集端），里面没有标识。
+- 这里说的是日志。删除会话的作业在重试期间，`thread_deletions.last_error` 里仍是没有去掉路径的原文（至多 200 个字符；对象删不掉时可能有文件的 id），没有接口给出它，步骤完成就清空。
+- **重放**：应答的状态按存下的代码算。升级之前记下的 `INTERNAL` 当时答 502，升级之后重放是 500。密钥修好之后，带同一个 `Idempotency-Key` 重试仍然得到 500，每次都算进预算；换一个键就好。密钥在启动时校验过，很难走到这里。
+- 没有配 webhook 的签名密钥时没有这条日志（没有原因可记），应答与调用记录里写着。
+- Prometheus 里的数据断了 15 分钟以上再接上时，`IdpWorkspaceSigningFailed` 会为以前的计数响一次，15 分钟后自己停。
+
+**升级与回滚**：没有迁移。按 `outcome="unavailable"` 看凭据失败的查询、按 502 看签名失败的查询、按 `path` 查这两条日志的，都要改。告警规则在新版本上线之后装；先装也不会误报，只是 `IdpWorkspaceSigningFailed` 不会响。
+
+**红与拿掉实验**：`TestTheCauseOfACallNamesTheAddressAndNotThePath`、`TestAFailureBeforeTheTargetIsNotTheTargets`、`TestAFailedRequestIsLoggedUnderItsRoute`、`TestWhyARunsEventsAreNotRelayedNamesNoPath`、`TestARunThatCannotBeReadIsLoggedWithoutTheAddressesPath`、`TestThePurgesLogNamesNoTenant`，集成测试 `TestAFileTicketThatIsNotSignedIsTheWorkspacesFailure`、`TestAMissingCredentialIsNotTheTargetsFailure`、`TestAFailedRequestAboutARunIsLoggedWithoutTheRun`、`TestAFileThatCannotBeReadIsLoggedWithoutTheFile`、`TestAnErasuresLogNamesNoFile`（PostgreSQL），以及 promtool 里"目标真的挂了而凭据也在失败"与新告警的两个用例，都先在改之前的代码或规则上红过；"只有凭据失败时不怪目标"在旧规则上本来就绿，是护栏。`TestACallerIsToldTheSystemsNameAndNotItsAddress` 里两行原来找的是解析不了的地址的路径（`/%zz`），改成只找主机。逐个拿掉都有用例红：状态表里的 `INTERNAL`；`noCredential` 与 webhook 密钥两处的记号；`Outcome()` 里的 `INTERNAL`；两个分母各自的排除；新规则的前后两半；两条日志各自的模板；`unmatched`；`*url.Error` 的写法；每一条日志里的 `transport.Cause`；日志里的 `outcome`；`Outcomes` 里的两个新值。

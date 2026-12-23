@@ -39,10 +39,10 @@ func TestACallerIsToldTheSystemsNameAndNotItsAddress(t *testing.T) {
 		"5xx":                               {&Downstream{Endpoint: answers(503, `{"code":"OVERLOADED"}`)}, "TARGET_UNAVAILABLE", 503, "idp-host answered 503 OVERLOADED", "http://127.0.0.1:"},
 		"an address where the code belongs": {&Downstream{Endpoint: answers(502, `{"code":"http://db.internal:5432"}`)}, "TARGET_UNAVAILABLE", 502, "idp-host answered 502 HTTP_502", "db.internal"},
 		"not reached":                       {&Downstream{Endpoint: down.URL}, "TARGET_UNAVAILABLE", 0, "idp-host unreachable", "connection refused"},
-		"an endpoint that is no URL":        {&Downstream{Endpoint: "http://idp-host.internal:8450/%zz"}, "TARGET_UNAVAILABLE", 0, "the workspace could not reach idp-host", "idp-host.internal:8450/%zz"},
+		"an endpoint that is no URL":        {&Downstream{Endpoint: "http://idp-host.internal:8450/%zz"}, "TARGET_UNAVAILABLE", 0, "the workspace could not reach idp-host", "parse http://idp-host.internal:8450: invalid URL escape"},
 		"no credential file":                {static(unreadable), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: the credential could not be read", path},
 		"no client secret":                  {exchange("http://sts.internal:7080/token", unreadable), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: client secret: the credential could not be read", path},
-		"token endpoint that is none":       {exchange("http://sts.internal:7080/%zz", nil), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: token endpoint unreachable", "sts.internal:7080/%zz"},
+		"token endpoint that is none":       {exchange("http://sts.internal:7080/%zz", nil), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: token endpoint unreachable", "parse http://sts.internal:7080: invalid URL escape"},
 		"token endpoint not reached":        {exchange(down.URL+"/token", nil), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: token endpoint unreachable", "connection refused"},
 		"exchange refused":                  {exchange(answers(400, `{"error":"invalid_token"}`), nil), "TARGET_UNAVAILABLE", 0, "no credential for idp-host: token exchange refused: invalid_token", "invalid_token"},
 	} {
@@ -62,7 +62,7 @@ func TestACallerIsToldTheSystemsNameAndNotItsAddress(t *testing.T) {
 			if !strings.Contains(why, c.cause) {
 				t.Errorf("%s, %s: the log does not get why: %q", name, how, why)
 			}
-			for _, secret := range []string{"user-token", "s3cret", "the question"} {
+			for _, secret := range []string{"user-token", "s3cret", "the question", "/v1/x"} { // and not what was asked for (D104)
 				if strings.Contains(why, secret) {
 					t.Errorf("%s, %s: the log gets %q", name, how, secret)
 				}

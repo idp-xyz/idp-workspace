@@ -245,8 +245,10 @@ func (w *Worker) prune(ctx context.Context, tenants []string) {
 	}
 }
 
+// postgresSafe is an error of the store as the log gets it: short, and of an object that could not be deleted the store's address without the object's
+// key, which is the tenant's id and the file's (D104).
 func postgresSafe(err error) string {
-	s := err.Error()
+	s := transport.Cause(err)
 	if len(s) > 200 {
 		s = s[:200]
 	}

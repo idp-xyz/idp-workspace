@@ -60,7 +60,8 @@ func TestWhyACallFailedIsForTheLog(t *testing.T) {
 		if w.Code != http.StatusBadGateway || out.Error["message"] != c.said || len(out.Error) != 2 {
 			t.Errorf("%s: %d %s, want %q", name, w.Code, w.Body, c.said)
 		}
-		if strings.Count(log.String(), "\n") != 1 || !strings.Contains(log.String(), c.cause) || strings.Contains(log.String(), "bob-token") {
+		// the request came through no mux here, so it has no pattern: the log says so, and not the path (D104)
+		if strings.Count(log.String(), "\n") != 1 || !strings.Contains(log.String(), " route=unmatched ") || !strings.Contains(log.String(), c.cause) || strings.Contains(log.String(), "bob-token") {
 			t.Errorf("%s: the log: %s", name, log.String())
 		}
 	}

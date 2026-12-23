@@ -176,6 +176,15 @@ func main() {
 	}
 }
 
+// purgeExpired is one round of the purge of expired files.
+func purgeExpired(ctx context.Context, log *slog.Logger, purge func(context.Context) (int64, error)) {
+	if n, err := purge(ctx); err != nil {
+		log.Warn("purging expired files failed", "error", transport.Cause(err)) // the listing of the objects has the tenant's id in its address (D104)
+	} else if n > 0 {
+		log.Info("purged expired files", "n", n)
+	}
+}
+
 // downstream is one configured system; name is what callers are told it is called (ADR-0001 D80).
 func downstream(name string, d *config.Downstream) (*dispatch.Downstream, error) {
 	tlsCfg, err := transport.ClientTLS(d.CAFile, "", "")
@@ -406,11 +415,7 @@ func serve(log *slog.Logger) error {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
 		for {
-			if n, err := store.PurgeExpiredFiles(ctx); err != nil {
-				log.Warn("purging expired files failed", "error", err)
-			} else if n > 0 {
-				log.Info("purged expired files", "n", n)
-			}
+			purgeExpired(ctx, log, store.PurgeExpiredFiles)
 			select {
 			case <-ctx.Done():
 				return

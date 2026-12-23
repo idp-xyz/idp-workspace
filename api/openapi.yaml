@@ -240,12 +240,13 @@ paths:
         Then forwarded: host.run -> idp-host POST /v1/agents/{agent}/runs; eer.decision -> idp-eer POST
         /v1/executions/{id}/approval (the item's execution or input executionId); webhook -> the app's
         backend, signed (Idp-Signature: t=,v1= HMAC-SHA256). The attempt is recorded; a failure answers
-        with {error, invocation} (409 TARGET_REJECTED, 502 TARGET_UNAVAILABLE). Idempotency-Key replays
-        the recorded invocation (Idempotent-Replayed: true); the same key with another body is 409. The
-        inbox item is not changed: its producer closes it. ws-member
+        with {error, invocation} (409 TARGET_REJECTED, 502 TARGET_UNAVAILABLE, 500 INTERNAL when the
+        workspace itself failed before it called the target). Idempotency-Key replays the recorded
+        invocation (Idempotent-Replayed: true), a failed one too; the same key with another body is 409.
+        The inbox item is not changed: its producer closes it. ws-member
       parameters: [{name: Idempotency-Key, in: header, schema: {type: string, maxLength: 200}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [app, action], properties: {app: {type: string}, action: {type: string}, input: {type: object}, itemId: {type: string}, threadId: {type: string, pattern: '^[A-Za-z0-9_.-]{1,64}$', description: 'continue this idp-host conversation (host.run only): the run joins the thread; the result of an earlier host.run names it'}}}}}}
-      responses: {'201': {description: forwarded, content: {application/json: {schema: {$ref: '#/components/schemas/Invocation'}}}}, '200': {description: replayed}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {description: 'refused before forwarding, or by the target ({error, invocation})'}, '422': {$ref: '#/components/responses/Error'}, '502': {description: 'target unavailable ({error, invocation})'}}
+      responses: {'201': {description: forwarded, content: {application/json: {schema: {$ref: '#/components/schemas/Invocation'}}}}, '200': {description: replayed}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {description: 'refused before forwarding, or by the target ({error, invocation})'}, '422': {$ref: '#/components/responses/Error'}, '500': {description: 'the workspace failed before it called the target: code INTERNAL ({error, invocation}); or it failed otherwise ({error})'}, '502': {description: 'target unavailable ({error, invocation})'}}
   /v1/workspaces/{ws}/invocations:
     parameters: [{$ref: '#/components/parameters/ws'}]
     get: {summary: 'The caller''s invocations. ws-member', responses: {'200': {description: '{invocations}'}}}

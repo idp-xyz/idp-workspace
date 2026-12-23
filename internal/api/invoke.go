@@ -22,12 +22,14 @@ import (
 	"idp-workspace/internal/workspace"
 )
 
-// invocationStatus maps a recorded failure to the HTTP status of the answer (stable on replay).
+// invocationStatus maps the code of a recorded failure to the HTTP status of the answer. A replay is answered from the record by the same table, so it
+// has the status of the first answer as long as the table is the same: an INTERNAL recorded before D103 was answered 502 and is replayed as 500.
 var invocationStatus = map[string]int{
 	"INVALID_INPUT":      http.StatusUnprocessableEntity,
 	"TARGET_REJECTED":    http.StatusConflict,
 	"TARGET_UNAVAILABLE": http.StatusBadGateway,
 	"TARGET_UNSUPPORTED": http.StatusBadGateway,
+	"INTERNAL":           http.StatusInternalServerError, // the workspace failed before it called the target (D103)
 }
 
 // invoke runs an action (ADR-0001 D4): the member, the installed and still published app release,
@@ -173,7 +175,7 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 	if f != nil {
 		v.Status, v.Error = workspace.InvocationFailed, &workspace.Problem{Code: f.Code, Message: f.Message}
 		if f.Cause != nil { // D80: the record and the answer say what failed, the log where and why
-			a.Log.Warn("an action was not taken by its target", "invocation", v.ID, "target", contract.Target.Kind, "code", f.Code, "cause", transport.Cause(f.Cause), "trace", observability.TraceID(r.Context()))
+			a.Log.Warn("an action was not taken by its target", "invocation", v.ID, "target", contract.Target.Kind, "code", f.Code, "outcome", f.Outcome(), "cause", transport.Cause(f.Cause), "trace", observability.TraceID(r.Context()))
 		}
 	} else {
 		v.Status, v.Result = workspace.InvocationSucceeded, result
