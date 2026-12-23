@@ -1,0 +1,170 @@
+# promtool test rules alerts_test.yaml: every rule on series where it fires and on series where it stays quiet
+rule_files: [alerts.yaml]
+evaluation_interval: 1m
+tests:
+  - name: a healthy service - nothing fires
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_info{instance="a",version="1"}', values: '1+0x90'}
+      - {series: 'idp_workspace_db_up{instance="a"}', values: '1+0x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="200"}', values: '0+60x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="500"}', values: '0+0x20 1+0x69'}   # one 500 in the hour
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="201"}', values: '0+10x90'}
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="502"}', values: '0+1x90'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="1"}', values: '0+10x90'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="5"}', values: '0+11x90'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="+Inf"}', values: '0+11x90'}
+      - {series: 'idp_workspace_http_request_duration_seconds_count{route="POST /v1/workspaces/{ws}/actions/invoke"}', values: '0+11x90'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="succeeded",outcome="succeeded"}', values: '0+10x90'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="unavailable"}', values: '0+1x90'}
+    alert_rule_test:
+      - {eval_time: 90m, alertname: IdpWorkspaceMetricsMissing, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceDatabaseDown, exp_alerts: []}
+      - {eval_time: 25m, alertname: IdpWorkspaceErrorBudgetBurnFast, exp_alerts: []}
+      - {eval_time: 75m, alertname: IdpWorkspaceErrorBudgetBurnSlow, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceDownstreamErrors, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceTargetFailing, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceInvokeSlow, exp_alerts: []}
+
+  - name: no metrics at all
+    interval: 1m
+    input_series:
+      - {series: 'up{job="x"}', values: '1+0x15'}
+    alert_rule_test:
+      - {eval_time: 4m, alertname: IdpWorkspaceMetricsMissing, exp_alerts: []}   # a rollout
+      - eval_time: 7m
+        alertname: IdpWorkspaceMetricsMissing
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: no idp-workspace is there
+              description: No process of idp-workspace is being scraped - down, or the metrics listener (IDP_METRICS_LISTEN) or the scrape config is broken. No other rule of this file can fire until it is back.
+
+  - name: a database that stops answering one of two replicas pages after two minutes, for that one
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_db_up{instance="a"}', values: '1 1 0 0 0 0 0'}
+      - {series: 'idp_workspace_db_up{instance="b"}', values: '1 1 1 1 1 1 1'}
+    alert_rule_test:
+      - {eval_time: 3m, alertname: IdpWorkspaceDatabaseDown, exp_alerts: []}
+      - eval_time: 6m
+        alertname: IdpWorkspaceDatabaseDown
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: a}
+            exp_annotations:
+              summary: an idp-workspace replica cannot reach PostgreSQL
+              description: /readyz fails on that replica and it is out of rotation. Check PostgreSQL first, then the NetworkPolicy and the credentials Secret.
+
+  - name: 10% of the workspace's own requests fail, on a service where the probes are most of the traffic
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="200"}', values: '0+9x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="500"}', values: '0+1x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /readyz",status="200"}', values: '0+120x90'}   # with them it would be 0.8%
+      - {series: 'idp_workspace_http_requests_total{route="GET /healthz",status="200"}', values: '0+30x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /version",status="200"}', values: '0+30x90'}
+    promql_expr_test:
+      - {expr: idp_workspace:availability:ratio_rate1h, eval_time: 80m, exp_samples: [{labels: 'idp_workspace:availability:ratio_rate1h', value: 9.0E-01}]}
+    alert_rule_test:
+      - {eval_time: 4m, alertname: IdpWorkspaceErrorBudgetBurnFast, exp_alerts: []}
+      - eval_time: 15m
+        alertname: IdpWorkspaceErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: more than 7% of idp-workspace requests end in a failure of its own (burns a 30-day 99.5% budget in about 2 days)
+              description: Look at the routes with sum by (route) (rate(idp_workspace_http_requests_total{status="500"}[5m])), then at the service log ("request failed", with the trace id). If only the surface routes fail, the 500 may be idp-host's.
+      - {eval_time: 20m, alertname: IdpWorkspaceErrorBudgetBurnSlow, exp_alerts: []}
+      - eval_time: 80m
+        alertname: IdpWorkspaceErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: idp-workspace availability below 99% for the last hour
+
+  - name: probes alone do not make traffic - two requests a minute, each a 500, are below the floor
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="500"}', values: '0+2x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /readyz",status="200"}', values: '0+12x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /healthz",status="200"}', values: '0+3x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /version",status="200"}', values: '0+1x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /version",status="500"}', values: '0+1x90'}
+    promql_expr_test:
+      - {expr: round(60 * idp_workspace:requests:rate5m), eval_time: 30m, exp_samples: [{labels: '{}', value: 2}]}
+      - {expr: round(60 * idp_workspace:errors:rate5m), eval_time: 30m, exp_samples: [{labels: '{}', value: 2}]}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: IdpWorkspaceErrorBudgetBurnFast, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceErrorBudgetBurnSlow, exp_alerts: []}
+
+  - name: idp-host is down - a warning for each route that needs it, and no page for the workspace
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="502"}', values: '0+6x90'}
+      - {series: 'idp_workspace_http_requests_total{route="POST /v1/workspaces/{ws}/actions/invoke",status="201"}', values: '0+0x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/runs/{run}",status="502"}', values: '0+30x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="200"}', values: '0+30x90'}
+      - {series: 'idp_workspace_http_requests_total{route="GET /v1/me/memory",status="502"}', values: '0+0x7 3+0x82'}   # three are not an outage
+    alert_rule_test:
+      - {eval_time: 30m, alertname: IdpWorkspaceErrorBudgetBurnFast, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceErrorBudgetBurnSlow, exp_alerts: []}
+      - {eval_time: 5m, alertname: IdpWorkspaceDownstreamErrors, exp_alerts: []}
+      - eval_time: 20m
+        alertname: IdpWorkspaceDownstreamErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, route: 'POST /v1/workspaces/{ws}/actions/invoke'}
+            exp_annotations:
+              summary: most requests of an idp-workspace route fail at the system behind it
+              description: The workspace answered 502 on POST /v1/workspaces/{ws}/actions/invoke - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log.
+          - exp_labels: {severity: warning, route: 'GET /v1/workspaces/{ws}/runs/{run}'}
+            exp_annotations:
+              summary: most requests of an idp-workspace route fail at the system behind it
+              description: The workspace answered 502 on GET /v1/workspaces/{ws}/runs/{run} - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log.
+
+  - name: an app's backend is down, idp-eer refuses most of what it is asked, and idp-host has too few calls to say
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_invocations_total{target="webhook",status="succeeded",outcome="succeeded"}', values: '0+1x40'}
+      - {series: 'idp_workspace_invocations_total{target="webhook",status="failed",outcome="unavailable"}', values: '0+3x40'}
+      - {series: 'idp_workspace_invocations_total{target="eer.decision",status="succeeded",outcome="succeeded"}', values: '0+1x40'}
+      - {series: 'idp_workspace_invocations_total{target="eer.decision",status="failed",outcome="refused"}', values: '0+3x40'}
+      - {series: 'idp_workspace_invocations_total{target="host.run",status="failed",outcome="unavailable"}', values: '0+0x7 3+0x32'}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: IdpWorkspaceTargetFailing, exp_alerts: []}
+      - eval_time: 20m
+        alertname: IdpWorkspaceTargetFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, target: webhook}
+            exp_annotations:
+              summary: most actions sent to a target get no answer or a 5xx
+              description: Target webhook - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here. The service log has "an action was not taken by its target" with the cause.
+
+  - name: starting an action is slow, and other routes are not
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="5"}', values: '0+8x50'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="10"}', values: '0+10x50'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="+Inf"}', values: '0+10x50'}
+      - {series: 'idp_workspace_http_request_duration_seconds_count{route="POST /v1/workspaces/{ws}/actions/invoke"}', values: '0+10x50'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="GET /readyz",le="5"}', values: '0+6000x50'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="GET /readyz",le="+Inf"}', values: '0+6000x50'}
+      - {series: 'idp_workspace_http_request_duration_seconds_count{route="GET /readyz"}', values: '0+6000x50'}
+    alert_rule_test:
+      - {eval_time: 10m, alertname: IdpWorkspaceInvokeSlow, exp_alerts: []}
+      - eval_time: 30m
+        alertname: IdpWorkspaceInvokeSlow
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: p95 of starting an action above 5 s
+              description: Usually under 1 s. The time is the target's - idp-host making a run (it may take 30 s before the workspace gives up), idp-eer, or an app's backend. Compare with idp-host's own latency of POST /v1/agents/{ref}/runs.
+
+  - name: three slow actions in a quarter of an hour are not a trend
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="5"}', values: '0+0x60'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="10"}', values: '0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5 6 6 6 6 6 7 7 7 7 7 8 8 8 8 8 9'}
+      - {series: 'idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke",le="+Inf"}', values: '0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5 6 6 6 6 6 7 7 7 7 7 8 8 8 8 8 9'}
+      - {series: 'idp_workspace_http_request_duration_seconds_count{route="POST /v1/workspaces/{ws}/actions/invoke"}', values: '0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5 6 6 6 6 6 7 7 7 7 7 8 8 8 8 8 9'}
+    alert_rule_test:
+      - {eval_time: 44m, alertname: IdpWorkspaceInvokeSlow, exp_alerts: []}

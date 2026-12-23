@@ -188,7 +188,7 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		}
 	}
 	if a.invocations != nil {
-		a.invocations.Inc(contract.Target.Kind, v.Status)
+		a.invocations.Inc(contract.Target.Kind, v.Status, f.Outcome())
 	}
 	out, replayed, err := a.Store.RecordInvocation(kctx, p.Tenant, v, key, requestHash)
 	if err != nil {

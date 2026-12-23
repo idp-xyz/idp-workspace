@@ -91,33 +91,39 @@ func isAPI(path string) bool {
 	return strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/v1/")
 }
 
-func (a *API) authenticate(next http.Handler) http.Handler {
+func (a *API) authenticate(mux *routeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if open[r.URL.Path] || !isAPI(r.URL.Path) {
-			next.ServeHTTP(w, r)
+			mux.ServeHTTP(w, r)
 			return
+		}
+		// D97: a request refused here is counted and traced under the route it asked for. The mux is asked for the pattern only: the handler it returns
+		// with it is not called.
+		refuse := func(pb *transport.Problem) {
+			_, r.Pattern = mux.Handler(r)
+			transport.WriteProblem(w, pb)
 		}
 		tok, err := identity.Bearer(r)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			transport.WriteProblem(w, transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "bearer token required"))
+			refuse(transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "bearer token required"))
 			return
 		}
 		p, err := a.Auth.Verify(r.Context(), tok)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			transport.WriteProblem(w, transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "invalid token"))
+			refuse(transport.Fail(http.StatusUnauthorized, "UNAUTHENTICATED", "invalid token"))
 			return
 		}
 		// H6: a token that holds only ws-eraser reaches the erasure routes and nothing else, whatever a route checks (a route added without a
 		// role check fails closed)
 		if eraserOnly(p) && r.URL.Path != "/api/v1/erasures" && !strings.HasPrefix(r.URL.Path, "/api/v1/erasures/") {
-			transport.WriteProblem(w, transport.Fail(http.StatusForbidden, "FORBIDDEN", "this credential is for erasures only"))
+			refuse(transport.Fail(http.StatusForbidden, "FORBIDDEN", "this credential is for erasures only"))
 			return
 		}
 		in := r.WithContext(context.WithValue(r.Context(), principalKey, p))
-		defer func() { r.Pattern = in.Pattern }() // D96: the mux notes the route on the copy; the span outside is named after it
-		next.ServeHTTP(w, in)
+		defer func() { r.Pattern = in.Pattern }() // D96: the mux notes the route on the copy; the count and the span outside are named after it
+		mux.ServeHTTP(w, in)
 	})
 }
 
@@ -243,9 +249,7 @@ func (a *API) Handler() http.Handler {
 		a.Log = slog.Default()
 	}
 	a.Files.defaults()
-	if a.Metrics != nil {
-		a.invocations = a.Metrics.Counter("idp_workspace_invocations_total", "Action invocations by target kind and status.", "target", "status")
-	}
+	a.registerMetrics()
 	mux := &routeMux{ServeMux: http.NewServeMux(), patterns: &a.routes}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -662,7 +666,33 @@ func (a *API) Handler() http.Handler {
 	a.connectionRoutes(mux)
 	a.eraseRoutes(mux)
 	mux.HandleFunc("GET /", a.web)
-	return a.authenticate(mux)
+	h := a.authenticate(mux)
+	if a.Metrics != nil {
+		h = observability.HTTPMetrics(a.Metrics, "idp_workspace", h) // inside the tracing, so that both read the pattern authenticate notes
+	}
+	return h
+}
+
+// registerMetrics: what the service says of itself besides its requests (ADR-0001 D97 to D99).
+func (a *API) registerMetrics() {
+	if a.Metrics == nil {
+		return
+	}
+	a.invocations = a.Metrics.Counter("idp_workspace_invocations_total", "Action invocations by target kind, recorded status, and outcome: succeeded, refused (the target or the workspace said no) or unavailable (no answer, or a 5xx).", "target", "status", "outcome")
+	one := func(v float64, labels ...string) []observability.LabeledValue {
+		return []observability.LabeledValue{{Labels: labels, Value: v}}
+	}
+	a.Metrics.GaugeFunc("idp_workspace_info", "1, labelled with the version that runs.", []string{"version"}, func() []observability.LabeledValue { return one(1, a.Version) })
+	if a.Store != nil {
+		a.Metrics.GaugeFunc("idp_workspace_db_up", "1 when the database answers, 0 when it does not.", nil, func() []observability.LabeledValue {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if a.Store.Pool.Ping(ctx) != nil {
+				return one(0)
+			}
+			return one(1)
+		})
+	}
 }
 
 // parseManifest decodes and checks a manifest, returning it with its canonical form and digest.

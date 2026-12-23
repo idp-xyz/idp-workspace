@@ -152,6 +152,27 @@ type Failure struct {
 
 func (f *Failure) Error() string { return f.Code + ": " + f.Message }
 
+// How a dispatch ended, for the metric (ADR-0001 D99): three values and no more.
+const (
+	OutcomeSucceeded   = "succeeded"
+	OutcomeRefused     = "refused"     // the target said no, or the workspace could not put the action to it (TARGET_UNSUPPORTED, INVALID_INPUT)
+	OutcomeUnavailable = "unavailable" // the target gave no answer, or a 5xx; an app's own 5xx too, though it is recorded as TARGET_REJECTED
+)
+
+// Outcomes are the values Outcome returns.
+var Outcomes = []string{OutcomeSucceeded, OutcomeRefused, OutcomeUnavailable}
+
+// Outcome tells a refusal from an outage; nil is a success.
+func (f *Failure) Outcome() string {
+	switch {
+	case f == nil:
+		return OutcomeSucceeded
+	case f.Code == "TARGET_UNAVAILABLE", f.Status >= 500:
+		return OutcomeUnavailable
+	}
+	return OutcomeRefused
+}
+
 func failure(code string, status int, format string, a ...any) *Failure {
 	return &Failure{Code: code, Status: status, Message: fmt.Sprintf(format, a...)}
 }

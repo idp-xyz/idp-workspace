@@ -1,0 +1,76 @@
+# Prometheus rules for idp-workspace (ADR-0001 D97 to D100). Plain rule-file format (promtool check rules), not a CRD: wrap it in a PrometheusRule
+# if your Prometheus is run by the operator. Load it after the release that exports idp_workspace_info is rolled out, or IdpWorkspaceMetricsMissing
+# fires. tests/deploy checks every metric, label, route, outcome and target named here against the code; alerts_test.yaml checks that each rule fires
+# and stays quiet.
+#
+# Which 5xx is whose. 500 is the workspace's own failure. 502 is a system behind it (idp-host, idp-eer, idp-cmi, idp-mcp-bridge) that failed or did
+# not answer: it is not in the error budget, or their outage would page for this service. 503 is a part that is not configured, or /readyz while the
+# database is gone, which has an alert of its own. 499 is a caller who left before a 5xx could be told. One exception: the two surface routes
+# (.../runs/{run}/surface and .../surface/refresh) pass on idp-host's own 5xx, so a 500 of theirs may be idp-host's.
+#
+# The probes (healthz, readyz, version) are in neither side of the budget: at one every few seconds they would dilute the errors of a quiet service
+# and always meet the traffic floor.
+groups:
+  - name: idp-workspace-slo
+    rules:
+      # SLI: share of requests that did not end in a failure of the workspace. Objective: 99.5% over 30 days.
+      - record: idp_workspace:requests:rate5m
+        expr: sum(rate(idp_workspace_http_requests_total{route!~"GET /healthz|GET /readyz|GET /version"}[5m]))
+      - record: idp_workspace:errors:rate5m
+        expr: sum(rate(idp_workspace_http_requests_total{status="500",route!~"GET /healthz|GET /readyz|GET /version"}[5m]))
+      - record: idp_workspace:availability:ratio_rate1h
+        expr: 1 - (sum(rate(idp_workspace_http_requests_total{status="500",route!~"GET /healthz|GET /readyz|GET /version"}[1h])) / clamp_min(sum(rate(idp_workspace_http_requests_total{route!~"GET /healthz|GET /readyz|GET /version"}[1h])), 1e-9))
+      # SLI: how long starting an action takes. 401s are not timed. Objective: p95 under 5 s over 30 days.
+      - record: idp_workspace:invoke_latency_p95:15m
+        expr: histogram_quantile(0.95, sum by (le) (rate(idp_workspace_http_request_duration_seconds_bucket{route="POST /v1/workspaces/{ws}/actions/invoke"}[15m])))
+
+  - name: idp-workspace-alerts
+    rules:
+      - alert: IdpWorkspaceMetricsMissing
+        expr: absent(idp_workspace_info)
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: no idp-workspace is there
+          description: No process of idp-workspace is being scraped - down, or the metrics listener (IDP_METRICS_LISTEN) or the scrape config is broken. No other rule of this file can fire until it is back.
+      - alert: IdpWorkspaceDatabaseDown
+        expr: idp_workspace_db_up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: an idp-workspace replica cannot reach PostgreSQL
+          description: /readyz fails on that replica and it is out of rotation. Check PostgreSQL first, then the NetworkPolicy and the credentials Secret.
+      - alert: IdpWorkspaceErrorBudgetBurnFast
+        expr: (idp_workspace:errors:rate5m / clamp_min(idp_workspace:requests:rate5m, 1e-9)) > 0.07 and idp_workspace:requests:rate5m > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: more than 7% of idp-workspace requests end in a failure of its own (burns a 30-day 99.5% budget in about 2 days)
+          description: Look at the routes with sum by (route) (rate(idp_workspace_http_requests_total{status="500"}[5m])), then at the service log ("request failed", with the trace id). If only the surface routes fail, the 500 may be idp-host's.
+      - alert: IdpWorkspaceErrorBudgetBurnSlow
+        expr: idp_workspace:availability:ratio_rate1h < 0.99 and idp_workspace:requests:rate5m > 0.05
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: idp-workspace availability below 99% for the last hour
+      - alert: IdpWorkspaceDownstreamErrors
+        expr: sum by (route) (increase(idp_workspace_http_requests_total{status="502"}[15m])) / sum by (route) (increase(idp_workspace_http_requests_total[15m])) > 0.5 and sum by (route) (increase(idp_workspace_http_requests_total{status="502"}[15m])) >= 5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: most requests of an idp-workspace route fail at the system behind it
+          description: The workspace answered 502 on {{ $labels.route }} - idp-host for actions, runs and conversations (idp-eer for approvals), idp-cmi for /v1/knowledge and /v1/me/memory, idp-mcp-bridge for /v1/me/connections. The workspace itself works. Its log has the cause when the system was not reached ("a call to another system failed") or an action failed ("an action was not taken by its target"); a 5xx of the system is in that system's log.
+      - alert: IdpWorkspaceTargetFailing
+        expr: sum by (target) (increase(idp_workspace_invocations_total{outcome="unavailable"}[15m])) / sum by (target) (increase(idp_workspace_invocations_total[15m])) > 0.5 and sum by (target) (increase(idp_workspace_invocations_total[15m])) >= 5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: most actions sent to a target get no answer or a 5xx
+          description: Target {{ $labels.target }} - host.run is idp-host, eer.decision is idp-eer, webhook is an app's own backend (whose 5xx the member sees as a 409). What a target refuses is not counted here. The service log has "an action was not taken by its target" with the cause.
+      - alert: IdpWorkspaceInvokeSlow
+        expr: idp_workspace:invoke_latency_p95:15m > 5 and sum(increase(idp_workspace_http_request_duration_seconds_count{route="POST /v1/workspaces/{ws}/actions/invoke"}[15m])) >= 10
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: p95 of starting an action above 5 s
+          description: Usually under 1 s. The time is the target's - idp-host making a run (it may take 30 s before the workspace gives up), idp-eer, or an app's backend. Compare with idp-host's own latency of POST /v1/agents/{ref}/runs.

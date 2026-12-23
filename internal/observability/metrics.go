@@ -1,8 +1,12 @@
 package observability
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"mime"
 	"net/http"
 	"os"
 	"runtime"
@@ -10,13 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Metrics (M5): counters, histograms and gauge callbacks exposed in the Prometheus text format on a
 // separate listener (IDP_METRICS_LISTEN), never on the data plane port. Written by hand: the
 // exposition format is a few dozen lines and keeps the client library out of the supply chain.
-// Label values never carry subjects, tokens, arguments or URIs (targets, methods and outcomes only).
+// Label values never carry subjects, tokens, arguments or URIs (targets, route patterns, statuses and outcomes only).
 
 // Metrics is a registry of instruments.
 type Metrics struct {
@@ -177,7 +182,7 @@ func fmtFloat(v float64) string {
 // Write renders the exposition.
 func (m *Metrics) Write(w *strings.Builder) {
 	m.mu.Lock()
-	counters, hists, gauges := m.counters, m.histograms, m.gauges
+	counters, hists, gauges := maps.Clone(m.counters), maps.Clone(m.histograms), maps.Clone(m.gauges) // a scrape may come while the start still registers
 	m.mu.Unlock()
 	names := make([]string, 0, len(counters)+len(hists)+len(gauges))
 	for n := range counters {
@@ -248,21 +253,67 @@ func (m *Metrics) Handler() http.Handler {
 	})
 }
 
-// HTTPMetrics counts requests by route pattern and status and observes their latency.
+// StatusCallerLeft is what a request is counted as when its caller had left and the answer nobody read was a 5xx: a query or a call that ends with the
+// request's context fails, and that is not the server's failure. It is a value of the metric only, never an answer.
+const StatusCallerLeft = 499
+
+// HTTPMetrics counts requests by route pattern and status, observes their latency and says how many are open. It reads the pattern from the request it
+// was given, so what stands between it and the mux has to note it there, as for HTTPMiddleware.
+//
+// What a request is counted as, on every way out of next (ADR-0001 D98): a panic is a 500, and goes on to net/http; a 5xx whose caller has left is
+// StatusCallerLeft. Not timed: an event stream, whose time is how long somebody listened, and a 401, which is quick whatever the route is.
 func HTTPMetrics(m *Metrics, prefix string, next http.Handler) http.Handler {
-	total := m.Counter(prefix+"_http_requests_total", "HTTP requests by route and status.", "route", "status")
-	dur := m.Histogram(prefix+"_http_request_duration_seconds", "HTTP request latency by route.", DurationBuckets, "route")
+	total := m.Counter(prefix+"_http_requests_total", "HTTP requests by route and status (499: the caller left before a 5xx could be told).", "route", "status")
+	dur := m.Histogram(prefix+"_http_request_duration_seconds", "HTTP request latency by route, without event streams and 401s.", DurationBuckets, "route")
+	var inFlight, streams atomic.Int64
+	open := func(name, help string, n *atomic.Int64) {
+		m.GaugeFunc(prefix+name, help, nil, func() []LabeledValue { return []LabeledValue{{Value: float64(n.Load())}} })
+	}
+	open("_http_in_flight_requests", "HTTP requests being answered now, open event streams among them.", &inFlight)
+	open("_http_open_streams", "Event streams open now; each is counted as a request when it ends.", &streams)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
-		route := r.Pattern
-		if route == "" {
-			route = "unmatched"
-		}
-		total.Inc(route, strconv.Itoa(sw.status))
-		dur.Observe(time.Since(start).Seconds(), route)
+		mw := &meteredWriter{statusWriter: statusWriter{ResponseWriter: w, status: http.StatusOK}, streams: &streams}
+		inFlight.Add(1)
+		returned := false
+		defer func() {
+			inFlight.Add(-1)
+			if mw.stream {
+				streams.Add(-1)
+			}
+			status := mw.status
+			if !returned {
+				status = http.StatusInternalServerError
+			} else if status >= 500 && errors.Is(r.Context().Err(), context.Canceled) {
+				status = StatusCallerLeft
+			}
+			route := r.Pattern
+			if route == "" {
+				route = "unmatched"
+			}
+			total.Inc(route, strconv.Itoa(status))
+			if !mw.stream && status != http.StatusUnauthorized {
+				dur.Observe(time.Since(start).Seconds(), route)
+			}
+		}()
+		next.ServeHTTP(mw, r)
+		returned = true
 	})
+}
+
+// meteredWriter notes that the answer is an event stream when its head is written, which is when the stream opens.
+type meteredWriter struct {
+	statusWriter
+	streams *atomic.Int64
+	stream  bool
+}
+
+func (w *meteredWriter) WriteHeader(code int) {
+	if media, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type")); media == "text/event-stream" && !w.stream {
+		w.stream = true
+		w.streams.Add(1)
+	}
+	w.statusWriter.WriteHeader(code)
 }
 
 // ServeMetrics starts a listener for /metrics (and /healthz) on addr; "" disables it.

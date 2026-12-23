@@ -1307,8 +1307,31 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 
 | # | 决策 | 理由 |
 |---|---|---|
-| D96 | **span 的名字与属性只带路由的模板，从不带路径。** span 一开始就叫 `<方法> (unmatched)`，匹配到路由后改成模板（处理函数 panic 时也改）；认证中间件在处理之后把拷贝上的 `Pattern` 写回原请求，与 idp-cmi 的 D98 同一做法。属性仍只有方法与状态码。没到路由的请求（没有令牌的 401、只收擦除凭据的 403、405、没有这个路由）保留 `<方法> (unmatched)`；壳的页面与静态文件、以及没有对应路由的 GET，都是 `GET /` | 路径里有成员、文件、会话、运行的标识；主体擦除（D37）清不到追踪系统里的数据，所以不能让标识进去。认证是追踪与路由之间唯一交出拷贝的一层，写回一行就够，不必像 idp-host 那样在上下文里放一个容器；以后再加这样的一层而忘了写回，名字只会退回 `(unmatched)`，不会漏出路径，`TestEveryRoutesSpanIsNamedAfterItsPattern` 也会红 |
+| D96 | **span 的名字与属性只带路由的模板，从不带路径。** span 一开始就叫 `<方法> (unmatched)`，匹配到路由后改成模板（处理函数 panic 时也改）；认证中间件在处理之后把拷贝上的 `Pattern` 写回原请求，与 idp-cmi 的 D98 同一做法。属性仍只有方法与状态码。没到路由的请求（没有令牌的 401、只收擦除凭据的 403、405、没有这个路由）保留 `<方法> (unmatched)`（**D97 起**：401 与那个 403 改用它们所请求的路由的模板）；壳的页面与静态文件、以及没有对应路由的 GET，都是 `GET /` | 路径里有成员、文件、会话、运行的标识；主体擦除（D37）清不到追踪系统里的数据，所以不能让标识进去。认证是追踪与路由之间唯一交出拷贝的一层，写回一行就够，不必像 idp-host 那样在上下文里放一个容器；以后再加这样的一层而忘了写回，名字只会退回 `(unmatched)`，不会漏出路径，`TestEveryRoutesSpanIsNamedAfterItsPattern` 也会红 |
 
 **知道并接受的**：以前已经导出的 span 不会改，要靠追踪系统自己的保留期或在那里删除。按原始路径写的追踪查询要改成按模板。日志不在这一条里：请求失败与下游失败的两条日志（`writeError`）仍带路径。
 
 **红**：`TestEveryRoutesSpanIsNamedAfterItsPattern`（逐个走过注册的每一条路由）、`TestARequestWithoutARouteHasASpanWithoutItsPath`、集成测试 `TestExportedSpansHoldNoIdentifierOfThePath`（假的 OTLP 收集端，查导出的整段 JSON）都先在改之前的代码上红过。
+
+## 51. D97–D100：请求指标与告警（第 25 批，2026-12-23；设计在平台仓库 `docs/adr/workspace-request-metrics-design.md`，以它的第 3 节为准）
+
+指标里原来只有调用计数、启动时间与协程数：哪条路由在出错、慢不慢、库连不连得上，都看不到；`HTTPMetrics` 写好了，只有它自己的测试在用。没有迁移，没有新依赖，契约与接口的回答不变。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D97 | **每个请求按路由的模板计数与计时**，在 `API.Handler()` 里，追踪之内、认证之外：`idp_workspace_http_requests_total{route,status}`、`idp_workspace_http_request_duration_seconds{route}`。没有路由的是 `unmatched`；`/v1/` 下未知的 GET 是 `GET /`（壳接住所有 GET），未知的 POST 答 405、记 `unmatched`。**认证拒绝的请求（两处 401、擦除凭据的 403）记在它所请求的路由上**：只向 mux 问模板（`mux.Handler(r)`），不调用它一并返回的处理函数；span 的名字跟着变。另有 `idp_workspace_http_in_flight_requests`、`idp_workspace_http_open_streams`、`idp_workspace_info{version}`（恒为 1）、`idp_workspace_db_up`（每次抓取时 ping，2 秒为限）。**输出时先在锁里拷贝登记表**：指标监听比 `Handler()` 先起，早到的抓取会一边遍历 map 一边被写，进程直接退出 | 放在 `main.go` 里，测试就看不到它；放在追踪外面，拿不到模板。401 若都是 `unmatched`，就和真的没有这个路由混在一起 |
+| D98 | **状态记的是这个请求怎么了，不一定是写出去的那个数。** 处理函数 panic：500，不 recover（照旧由 net/http 断开连接）。**调用方已经离开（请求的上下文被取消）而状态 ≥500：499**；panic 优先于 499，因为那是程序的毛病，与谁走了无关。**事件流只计数、不计时**：响应头写出时 `Content-Type` 是 `text/event-stream` 的；同一条路由按 JSON 读时照常计时。**401 只计数、不计时** | 重现过：成员在查询之前或途中关掉页面，处理函数答的是 500；在等 idp-host 时是 502；在等应用后端时是 500——都没有人收到，却会算成本服务的错。事件流的时长是"开了多久"，会把分位数拉进最大的桶；401 很快，会把慢的动作冲淡 |
+| D99 | **`idp_workspace_invocations_total` 多一个标签 `outcome`**，只有三个值：`succeeded`；`unavailable`（`TARGET_UNAVAILABLE`，或目标答了 5xx）；其余的失败都是 `refused`。应用后端的 5xx 记录里是 `TARGET_REJECTED`、对成员是 409，这里是 `unavailable`。`target` 与 `status` 不变 | `status="failed"` 里有正常的拒绝（没有权限、已经批过），按它告警分不清"对方不同意"和"对方挂了" |
+| D100 | **七条告警**（`deploy/observability/`）：两条错误预算只算 500，三个探针路由不在分子也不在分母；`IdpWorkspaceDownstreamErrors` 看 502 的占比，按路由分；`IdpWorkspaceTargetFailing` 看 `outcome="unavailable"`；`IdpWorkspaceInvokeSlow` 要 15 分钟里至少 10 次；`IdpWorkspaceDatabaseDown`；`IdpWorkspaceMetricsMissing`。promtool 对每条规则跑"会响"和"不响"两种序列，进 CI；`tests/deploy` 把规则与测试序列里的每个指标名、标签、`route`、`outcome`、`target` 与装配起来的服务对上 | 下游挂了是 502：不能为它半夜叫醒看 Workspace 的人。探针每个副本每几秒一次，会让流量下限永远成立，又把安静的服务的错误冲淡。Prometheus 接受任何名字，写错的规则只是永远不响 |
+
+**知道并接受的**：
+- 本服务自己卡住（例如库很慢）而调用方都先走了，记下的是 499 而不是 500，两条预算告警不响；`idp_workspace_db_up` 与 499 的增长看得出来。
+- 成员在等应用后端或 idp-eer 时离开，这次调用的 `outcome` 是 `unavailable`（调用失败的代码就是 `TARGET_UNAVAILABLE`）。要占到一半以上才会响。创建运行的请求已经发出的不受影响：会按运行号找回来（D88）。
+- 界面数据的两个路由会把 idp-host 自己的 5xx 原样转出来（D53），其中的 500 会算进本服务的预算；规则的说明里写了。
+- 给运行签文件票据失败（`INTERNAL`，签名密钥坏了才会）答的是 502，算在下游头上；`outcome` 是 `refused`。
+- 追踪里的状态码仍是处理函数答的那个（调用方离开时是 500 或 502），499 只在指标里。
+- 内部的文件端点（D23）是另一个 mux，没有这些指标。进程退出时还开着的事件流不会被计数。
+
+**升级与回滚**：按 `idp_workspace_invocations_total{target,status}` 写的查询要按 `sum by` 聚合，否则一条变成几条。告警规则在新版本上线之后装，回滚之前先撤。追踪里 401 的 span 名从 `<方法> (unmatched)` 变成模板。
+
+**红与拿掉实验**：`internal/api/metrics_test.go`、`internal/observability`（每一种离开处理函数的方式；边登记边抓取，`-race`）、`tests/integration/metrics_test.go`（真实的库与事件流、离开的调用方、三种目标乘三种结局）都先在改之前的代码上红过。逐个拿掉都有用例红：被拒绝的请求的模板、调用 mux 返回的处理函数、事件流计时、401 计时、499、499 不看状态、panic 的标志、两个量规的减、登记表的拷贝、认证写回模板、`outcome` 不看状态码、`db_up` 不 ping；规则里：探针进分母、进分子、进流量下限，5xx 都算自己的，拒绝算失败，三处最少次数，写错的路由、结局、指标名、标签。

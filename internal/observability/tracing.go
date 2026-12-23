@@ -277,7 +277,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // HTTPMiddleware starts a server span per request, named after the matched route pattern once the
 // mux has resolved it, and records the response status. Incoming trace context is continued.
 //
-// The path never reaches the span: it holds members' and objects' ids (D96). A request that reaches no route
+// The path never reaches the span: it holds members' and objects' ids (D96). A request for which there is no route
 // keeps the name it starts with. The mux notes the pattern on the request it is handed, so a middleware between
 // this one and the mux that hands on a copy has to set r.Pattern from the copy.
 func HTTPMiddleware(tp trace.TracerProvider, scope string, next http.Handler) http.Handler {

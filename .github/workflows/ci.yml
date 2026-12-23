@@ -1,6 +1,6 @@
 name: CI
 
-# The merge gate of idp-workspace: formatting and vet, unit and contract tests (race detector on), the
+# The merge gate of idp-workspace: formatting and vet, unit and contract tests (race detector on), the alert rules (promtool), the
 # integration suite against a throwaway PostgreSQL (the Makefile starts it in Docker), the frontend
 # (bridge SDK and web shell: type check, tests, the build check and npm audit), and the compose end-to-end of the image with the
 # web shell driven in a real Chromium. The joint run with idp-host (HOST=1) needs the idp-host images
@@ -38,6 +38,12 @@ jobs:
           cache: npm
       - name: Formatting, vet, unit and contract tests
         run: make test
+      - name: Alert rules (promtool 3.14.0, pinned by digest; each rule fires and stays quiet on its test series)
+        run: |
+          # pulled first, with retries: anonymous pulls are limited per source address and the runners share theirs
+          bash deploy/pull-image.sh ghcr.io/idp-xyz/mirror:docker.io__prom__prometheus__v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0
+          docker run --rm -v "$PWD/deploy/observability:/r:ro" -w /r --entrypoint promtool \
+            ghcr.io/idp-xyz/mirror:docker.io__prom__prometheus__v3.14.0@sha256:5ce7540c3c00ef4ab0c9d2c995c6a5b9c421f44b4a115d97a2c7af3b1c21cbb0 test rules alerts_test.yaml
       - name: Integration tests (PostgreSQL in Docker)
         run: make test-integration
       - name: Frontend (bridge SDK and web shell)

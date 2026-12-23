@@ -137,7 +137,9 @@ curl -sf --noproxy '*' -D .local/shell.headers -o .local/shell.html "$WS/w/us-op
 grep -q '<div id="root">' .local/shell.html && grep -qi "content-security-policy: default-src 'self'" .local/shell.headers || { echo "FAIL: web shell" >&2; exit 1; }
 ASSET="$(grep -o '/assets/[^"]*\.js' .local/shell.html | head -1)"
 curl -sf --noproxy '*' -o /dev/null "$WS$ASSET" || { echo "FAIL: shell asset $ASSET" >&2; exit 1; }
-curl -sf --noproxy '*' http://127.0.0.1:9566/metrics | grep -q 'idp_workspace' || { echo "FAIL: metrics" >&2; exit 1; }
+curl -sf --noproxy '*' -o .local/metrics.txt http://127.0.0.1:9566/metrics   # to a file: piped into grep -q, curl fails (23) when grep has found it before the last byte
+grep -q '^idp_workspace_info{version=' .local/metrics.txt && grep -qF 'idp_workspace_http_requests_total{route="GET /v1/workspaces/{ws}/inbox",status="200"}' .local/metrics.txt \
+  && ! grep -q 'us-ops' .local/metrics.txt || { echo "FAIL: metrics" >&2; exit 1; }
 
 if [[ "$HOST" == 1 ]]; then
   # an agent on the HOST, approved (four eyes), then an app whose action runs it

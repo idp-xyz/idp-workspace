@@ -79,11 +79,12 @@ func TestEveryRoutesSpanIsNamedAfterItsPattern(t *testing.T) {
 	}
 }
 
-func TestARequestWithoutARouteHasASpanWithoutItsPath(t *testing.T) {
+func TestARequestWithoutAHandlerHasASpanWithoutItsPath(t *testing.T) {
 	a, h := spanAPI(t)
 	member := "/api/v1/workspaces/us-ops/members/" + spanMarker
 	for _, c := range []struct{ what, method, path, token, name string }{
-		{"no token: refused before the mux", "DELETE", member, "", "DELETE (unmatched)"},
+		{"no token: refused before the mux, named after the route it asked for", "DELETE", member, "", "DELETE /api/v1/workspaces/{ws}/members/{subject}"},
+		{"no token and no such route", "POST", "/v1/nowhere/" + spanMarker, "", "POST (unmatched)"},
 		{"a method the route does not have", "PATCH", member, "x", "PATCH (unmatched)"},
 		{"no such route", "POST", "/v1/nowhere/" + spanMarker, "x", "POST (unmatched)"},
 		{"no such route, GET: the shell's catch-all", "GET", "/v1/nowhere/" + spanMarker, "x", "GET /"},
