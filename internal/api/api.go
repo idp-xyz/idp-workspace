@@ -115,7 +115,9 @@ func (a *API) authenticate(next http.Handler) http.Handler {
 			transport.WriteProblem(w, transport.Fail(http.StatusForbidden, "FORBIDDEN", "this credential is for erasures only"))
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey, p)))
+		in := r.WithContext(context.WithValue(r.Context(), principalKey, p))
+		defer func() { r.Pattern = in.Pattern }() // D96: the mux notes the route on the copy; the span outside is named after it
+		next.ServeHTTP(w, in)
 	})
 }
 

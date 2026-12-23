@@ -31,7 +31,8 @@ import (
 // Standard environment: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (full URL) or OTEL_EXPORTER_OTLP_ENDPOINT
 // (base; /v1/traces appended), OTEL_EXPORTER_OTLP_HEADERS ("k=v,k2=v2"), OTEL_EXPORTER_OTLP_CERTIFICATE
 // (CA file), OTEL_SERVICE_NAME. Without an endpoint spans are still created - trace ids correlate
-// audit records and logs - but nothing is exported. Spans never carry arguments, tokens or subjects.
+// audit records and logs - but nothing is exported. Spans never carry arguments, tokens, subjects or the
+// path of a request (ADR-0001 D96).
 
 // OTLPExporter exports spans as OTLP/HTTP JSON.
 type OTLPExporter struct {
@@ -275,19 +276,25 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // HTTPMiddleware starts a server span per request, named after the matched route pattern once the
 // mux has resolved it, and records the response status. Incoming trace context is continued.
+//
+// The path never reaches the span: it holds members' and objects' ids (D96). A request that reaches no route
+// keeps the name it starts with. The mux notes the pattern on the request it is handed, so a middleware between
+// this one and the mux that hands on a copy has to set r.Pattern from the copy.
 func HTTPMiddleware(tp trace.TracerProvider, scope string, next http.Handler) http.Handler {
 	tracer := tp.Tracer(scope)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := Propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		ctx, span := tracer.Start(ctx, r.Method+" "+r.URL.Path, trace.WithSpanKind(trace.SpanKindServer),
+		ctx, span := tracer.Start(ctx, r.Method+" (unmatched)", trace.WithSpanKind(trace.SpanKindServer),
 			trace.WithAttributes(attribute.String("http.request.method", r.Method)))
 		defer span.End()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		r = r.WithContext(ctx)
+		defer func() { // also when the handler panics
+			if r.Pattern != "" {
+				span.SetName(r.Pattern)
+			}
+		}()
 		next.ServeHTTP(sw, r)
-		if r.Pattern != "" {
-			span.SetName(r.Pattern)
-		}
 		span.SetAttributes(attribute.Int("http.response.status_code", sw.status))
 		if sw.status >= 500 {
 			span.SetStatus(codes.Error, http.StatusText(sw.status))
