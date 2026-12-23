@@ -166,8 +166,9 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 	if a.Dispatcher == nil {
 		a.Dispatcher = &dispatch.Dispatcher{}
 	}
+	earlier := a.earlierImages(r.Context(), p, m.Workspace.ID, contract.Target.Kind, wctx, v.ID)
 	result, f := a.Dispatcher.Dispatch(r.Context(), dispatch.Request{InvocationID: v.ID, Principal: p, Workspace: m.Workspace, App: inst.App, AppVersion: inst.Version,
-		Action: *contract, Input: input, Item: item, Context: wctx, Files: attached, FileFields: schema.FileFields(contract.Input)})
+		Action: *contract, Input: input, Item: item, Context: wctx, Files: attached, FileFields: schema.FileFields(contract.Input), Earlier: earlier})
 	kctx := r.Context()
 	if f != nil {
 		v.Status, v.Error = workspace.InvocationFailed, &workspace.Problem{Code: f.Code, Message: f.Message}
@@ -195,6 +196,29 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		return 0, nil, err
 	}
 	return a.answer(out, replayed)
+}
+
+const (
+	maxEarlierImages    = 4               // idp.telos.host 1.23.0 takes at most this many; idp-host shows two and keeps the others for the ones it cannot show
+	earlierImagesWithin = 2 * time.Second // the lookup is a help: it does not hold the question up
+)
+
+// earlierImages are the images of the conversation that the run about to start may show again (D101): the member's own, that earlier runs of this
+// conversation were sent. None without the switch, for another kind of target or for a conversation that is only starting. A lookup that fails is
+// logged and gives none: the question is asked all the same, and the assistant reads that there was a picture, as it did before.
+func (a *API) earlierImages(ctx context.Context, p authorization.Principal, workspaceID, target string, wctx *workspace.WorkContext, invocation string) []workspace.MemberFile {
+	thread := wctxThread(wctx)
+	if a.Dispatcher == nil || !a.Dispatcher.EarlierImages || !a.Dispatcher.FileView || a.Dispatcher.Tickets == nil || target != workspace.TargetHostRun || thread == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, earlierImagesWithin)
+	defer cancel()
+	out, err := a.Store.EarlierImages(ctx, p.Tenant, workspaceID, p.Subject, thread, maxEarlierImages)
+	if err != nil {
+		a.Log.Warn("the earlier images of the conversation could not be looked up: the run is started without them", "invocation", invocation, "error", err, "trace", observability.TraceID(ctx))
+		return nil
+	}
+	return out
 }
 
 // actionOpen is what lets the member use an app's action now: the app is installed here, its installed release is still published, and it has the

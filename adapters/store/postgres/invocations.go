@@ -302,6 +302,40 @@ func (s *Store) MarkRunFiles(ctx context.Context, tenant, run string, withheld [
 	return found, err
 }
 
+// EarlierImages are the images the subject's runs of a conversation of the workspace were sent, newest run first and within one in the order sent, each
+// file once, at most limit (D101): from the invocations that made the runs to what was sent with each (run_files) to the files as they are now, so that
+// one that was deleted or has expired, or that idp-host held back, is not among them. PNG and JPEG only: idp-host shows no other.
+func (s *Store) EarlierImages(ctx context.Context, tenant, workspaceID, subject, threadID string, limit int) ([]workspace.MemberFile, error) {
+	if threadID == "" || limit <= 0 {
+		return nil, nil
+	}
+	var out []workspace.MemberFile
+	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		// target->>'kind' = 'host.run' with the workspace, the subject and the thread is the index action_invocations_host_thread
+		rows, err := tx.Query(ctx, `SELECT `+fileCols+` FROM (
+				SELECT DISTINCT ON (r.file_id) r.file_id, i.created_at AS asked, r.position
+				FROM action_invocations i JOIN run_files r ON r.tenant_id = i.tenant_id AND r.run = i.result->>'id' AND r.workspace_id = i.workspace_id AND r.subject = i.subject
+				WHERE i.workspace_id = $1 AND i.subject = $2 AND i.status = 'succeeded' AND i.target->>'kind' = 'host.run' AND i.result->>'threadId' = $3 AND NOT r.withheld
+				ORDER BY r.file_id, i.created_at DESC, r.position) sent
+			JOIN member_files f ON f.id = sent.file_id JOIN workspaces w ON w.id = f.workspace_id
+			WHERE f.workspace_id = $1 AND f.owner = $2 AND f.expires_at > now() AND f.media_type IN ('image/png', 'image/jpeg')
+			ORDER BY sent.asked DESC, sent.position LIMIT $4`, workspaceID, subject, threadID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			f, err := scanFile(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, *f)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 // RunFilesOf are the files of the subject's runs of the workspace, by run, in the order sent (D41). Only the subject's own rows of that workspace are read.
 func (s *Store) RunFilesOf(ctx context.Context, tenant, workspaceID, subject string, runs []string) (map[string][]workspace.RunFile, error) {
 	out := map[string][]workspace.RunFile{}

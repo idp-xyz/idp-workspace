@@ -116,7 +116,7 @@ describe('what the host says of a surface', () => {
     for (const b of [undefined, null, 'x', [], READ_ONLY, { ...READ_ONLY, refresh: true }, { ...READ_ONLY, inputs: INPUTS }, { ...bound(), refresh: 'true' }, { ...bound(), inputs: {} }]) expect(boundOf(b), JSON.stringify(b)).toBeNull();
   });
   it('is read as idp-host\'s pinned contract publishes it', () => {
-    const published = JSON.parse(readFileSync(`${import.meta.dirname}/../../../tests/contracts/idp.telos.host/1.21.0/examples.json`, 'utf8')) as { examples: { definition: string; value: { bound: unknown } }[] };
+    const published = JSON.parse(readFileSync(`${import.meta.dirname}/../../../tests/contracts/idp.telos.host/1.23.0/examples.json`, 'utf8')) as { examples: { definition: string; value: { bound: unknown } }[] };
     const views = published.examples.filter((e) => e.definition === 'SurfaceView');
     expect(views.length).toBeGreaterThan(0);
     for (const v of views) expect([...boundOf(v.value.bound)!]).toEqual([['/targetPct', { min: 0, max: 50 }]]);

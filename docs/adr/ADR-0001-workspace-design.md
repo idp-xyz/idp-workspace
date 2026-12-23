@@ -1335,3 +1335,22 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **升级与回滚**：按 `idp_workspace_invocations_total{target,status}` 写的查询要按 `sum by` 聚合，否则一条变成几条。告警规则在新版本上线之后装，回滚之前先撤。追踪里 401 的 span 名从 `<方法> (unmatched)` 变成模板。
 
 **红与拿掉实验**：`internal/api/metrics_test.go`、`internal/observability`（每一种离开处理函数的方式；边登记边抓取，`-race`）、`tests/integration/metrics_test.go`（真实的库与事件流、离开的调用方、三种目标乘三种结局）都先在改之前的代码上红过。逐个拿掉都有用例红：被拒绝的请求的模板、调用 mux 返回的处理函数、事件流计时、401 计时、499、499 不看状态、panic 的标志、两个量规的减、登记表的拷贝、认证写回模板、`outcome` 不看状态码、`db_up` 不 ping；规则里：探针进分母、进分子、进流量下限，5xx 都算自己的，拒绝算失败，三处最少次数，写错的路由、结局、指标名、标签。
+
+## 52. D101–D102：后续轮次再给模型看以前的图（第 27 批，2026-12-23；设计在平台仓库 `docs/adr/vision-followups-design.md` 第三版第 2 节与第 7 节，后者优先；idp-host D339–D342，契约 idp.telos.host 1.23.0）
+
+成员问"图里是什么"，助手答了；再问"那它是什么颜色"，助手只读得到一行"那里附过一张图，你现在看不到"。idp-host 不存图，图在这里，所以由 Workspace 在后续的提问里给以前的图重新签查看票据。没有迁移，没有新依赖，本服务自己的契约不变。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D101 | **`IDP_WORKSPACE_FILE_VIEW_EARLIER=on`（缺省关，单独的开关，要求 `IDP_WORKSPACE_FILE_VIEW=on`，否则启动失败）。** 开着、目标是 `host.run`、这次调用有会话（请求自己给的 `threadId`，或成员的工作上下文里的）时，`Store.EarlierImages` 从这个成员在这个工作空间、这个会话里成功的调用找到运行，再到 `run_files`（没被 idp-host 扣下的），再到 `member_files`（还在、还是他的、没过期、PNG 或 JPEG）：最新的运行在前，一次运行之内按发送的顺序，同一个文件只算一次、算最后一次，至多 4 张。`dispatch` 给每张签一张 `kind: view` 的票据，绑着**新的**运行，带文件**现在的**敏感级别，放进 `idp.host/earlierImages`；只有引用与票据，图是什么 idp-host 自己有当时的记录。**查找失败、超过 2 秒或某一张签不出来，都不影响这次提问**：记日志，不带就是了。这次又附上的文件不排除：idp-host 会算在这次的里面，而且要靠它知道旧消息里那一行不必再说 | 不与 D40 的开关共用：不认识这个键的 idp-host 对整个请求答 422，而 D40 的开关在现有部署里已经开着——先升 Workspace 或回滚 HOST 时，带图会话里的每次追问都会失败。4 张而不是 2 张：哪张被提供方拒绝过、哪张被现在的筛查扣下只有 idp-host 知道，多给的用来补上 |
+| D102 | **交付物的敏感级别把以前的图也算进去（修订 D28）。** 写票据的级别是这次运行"读到的"文件里最高的；会再看一遍的图也是读到的。开关关着时不变 | 不算的话，追问里照着一张机密的图做出来的文件会标成 `internal`。代价是会话里有过机密的图，之后交付的文件都按机密，偏严 |
+
+**知道并接受的**：
+- 跟随者标上"被扣下"是在运行结束之后，这之前就追问的，那张会被一起送去；idp-host 没有给那次运行看过它，会忽略，不会取。
+- 比 `IDP_WORKSPACE_FILE_VIEW_MB` 大的图也可能占 4 张里的一张，idp-host 不显示它，换下一张。
+- 每次追问多一次查询，图多取一次；`file.viewed` 的日志因此每次追问、每张图多一条。
+- 成员删掉文件之后，之前的回答里提到的内容还在会话里，那是会话的内容。
+
+**升级与回滚**：先升 idp-host 到认识 1.23.0 的版本，再升本服务，最后打开开关；开关关着时请求与以前逐字节相同。回滚 idp-host 之前先关掉开关。契约副本换成 `tests/contracts/idp.telos.host/1.23.0`（1.21.0 的副本由 git 改名而来，取自 idp-host 尚未提交的工作区，提交后要逐字节比对）。
+
+**红与拿掉实验**：`TestHostContractPin…` 钉住新的键与 `EarlierImage` 的两个字段；`TestEarlierImagesAreOfferedOnlyWithTheirOwnSwitch`、`TestTheSwitchesOfTheViewTickets`、集成测试 `TestAFollowUpCarriesTheImagesOfTheConversation`、`TestTheEarlierImagesNeedTheirOwnSwitch`（PostgreSQL）先于实现写成，编译不过。逐个拿掉都有用例红：派发处的开关、开关要求查看票据、交付的级别、只开第二个开关、文件的属主、过期、被扣下、只要图、只这个会话、最新在前、重复的文件算最后一次、至多 4 张、现在的敏感级别。调用记录里的属主拿掉**不红**：文件的属主挡在后面，留着作第二层。

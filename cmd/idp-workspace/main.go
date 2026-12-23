@@ -40,6 +40,9 @@
 //	IDP_WORKSPACE_FILE_TICKET_READS (1)  how often one read ticket may be presented: an attachment is fetched once (D27)
 //	IDP_WORKSPACE_FILE_VIEW (off)  on: png and jpeg attachments also get a view ticket, for idp-host to show the image to a model (D40);
 //	                             turn it on after idp-host knows idp.telos.host 1.17.0, off before idp-host is rolled back
+//	IDP_WORKSPACE_FILE_VIEW_EARLIER (off)  on (needs FILE_VIEW=on): a question in a conversation also carries view tickets for the images of its earlier
+//	                             questions, so that the model can look at them again (D101); turn it on after idp-host knows idp.telos.host 1.23.0, off
+//	                             before idp-host is rolled back: an older one answers 422 to every question in a conversation that has an image
 //	IDP_WORKSPACE_FILE_VIEW_TTL_MIN (= FILE_TICKET_MIN) IDP_WORKSPACE_FILE_VIEW_MB (5; idp-host images.maxBytes must be the same)
 //	IDP_WORKSPACE_FILE_VIEW_READS (64)   how often one view ticket may be presented (not a security control: the bounds are its lifetime and the end of the run)
 //	IDP_WORKSPACE_FILE_STORE     postgres (default) or s3: where file contents live (ADR-0001 D24); s3 takes
@@ -378,13 +381,9 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	var fileView bool
-	switch v := strings.ToLower(env("IDP_WORKSPACE_FILE_VIEW", "off")); v {
-	case "on":
-		fileView = true
-	case "off":
-	default:
-		return errors.New("IDP_WORKSPACE_FILE_VIEW must be on or off")
+	fileView, earlierImages, err := fileViews(env)
+	if err != nil {
+		return err
 	}
 	lifetimes := &files.Ticketer{TTL: time.Duration(ticketMin) * time.Minute, ViewTTL: time.Duration(viewMin) * time.Minute}
 	a.Files = api.FileConfig{MaxBytes: fileMB << 20, QuotaBytes: quotaMB << 20, QuotaFiles: int(quotaFiles), Retention: time.Duration(days) * 24 * time.Hour, RunFiles: int(runFiles), TicketReads: int(ticketReads),
@@ -396,7 +395,7 @@ func serve(log *slog.Logger) error {
 		}
 		lifetimes.Signer = a.AppTokens
 		a.Files.Tickets = lifetimes
-		d.Tickets, d.DeliverFiles, d.DeliverBytes, d.FileView = a.Files.Tickets, int(runFiles), fileMB<<20, fileView
+		d.Tickets, d.DeliverFiles, d.DeliverBytes, d.FileView, d.EarlierImages = a.Files.Tickets, int(runFiles), fileMB<<20, fileView, earlierImages
 		internal = &http.Server{Addr: addr, Handler: a.InternalHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 120 * time.Second}
 	}
 	if eraseWorker != nil {
@@ -453,4 +452,25 @@ func serve(log *slog.Logger) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)
+}
+
+// fileViews reads the two switches of the view tickets (ADR-0001 D40, D101): for the images attached to a question, and for those of the earlier
+// questions of its conversation. Both are off by default; the second without the first is a mistake.
+func fileViews(env func(key, def string) string) (view, earlier bool, err error) {
+	for _, x := range []struct {
+		key string
+		dst *bool
+	}{{"IDP_WORKSPACE_FILE_VIEW", &view}, {"IDP_WORKSPACE_FILE_VIEW_EARLIER", &earlier}} {
+		switch strings.ToLower(env(x.key, "off")) {
+		case "on":
+			*x.dst = true
+		case "off":
+		default:
+			return false, false, errors.New(x.key + " must be on or off")
+		}
+	}
+	if earlier && !view {
+		return false, false, errors.New("IDP_WORKSPACE_FILE_VIEW_EARLIER=on needs IDP_WORKSPACE_FILE_VIEW=on")
+	}
+	return view, earlier, nil
 }

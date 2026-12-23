@@ -64,7 +64,7 @@ func TestHostRunGivesTheFilesWithTickets(t *testing.T) {
 		t.Fatalf("%+v %v", write, err)
 	}
 	// what the workspace sends is RunOptions of the contract it pins
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.21.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestHostRunSaysHowTheFilesAreClassified(t *testing.T) {
 	if err != nil || write.Sensitivity != "confidential" {
 		t.Fatalf("what the run delivers is classified %q: %v", write.Sensitivity, err)
 	}
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.21.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,23 +214,23 @@ func TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn(t *testing.T) {
 		}
 	}
 	// the contract of the pinned idp.telos.host accepts what is sent
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.21.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc, _ := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("urn:idp:telos:host:1.21.0", doc); err != nil {
+	if err := c.AddResource("urn:idp:telos:host:1.23.0", doc); err != nil {
 		t.Fatal(err)
 	}
-	s, err := c.Compile("urn:idp:telos:host:1.21.0#/$defs/RunOptions")
+	s, err := c.Compile("urn:idp:telos:host:1.23.0#/$defs/RunOptions")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(props)
 	v, _ := jsonschema.UnmarshalJSON(bytes.NewReader(b))
 	if err := s.Validate(v); err != nil {
-		t.Fatalf("the options are not RunOptions of idp.telos.host 1.21.0: %v", err)
+		t.Fatalf("the options are not RunOptions of idp.telos.host 1.23.0: %v", err)
 	}
 
 	// switched off: byte-identical to what was sent before the switch existed (tickets masked: they are random)
@@ -246,5 +246,81 @@ func TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn(t *testing.T) {
 		`"idp.host/delivery":{"ticket":"T"}}`
 	if masked != want {
 		t.Fatalf("with the switch off the options changed:\n got %s\nwant %s", masked, want)
+	}
+}
+
+// ADR-0001 D101: with its own switch on, a run of a conversation is also told which images of the earlier runs it may show again, each with a view
+// ticket for this run and no read ticket; off, nothing of them is sent, whatever the view tickets of new attachments do.
+func TestEarlierImagesAreOfferedOnlyWithTheirOwnSwitch(t *testing.T) {
+	h := strings.Repeat("3b", 32)
+	mk := func(view, earlier bool, files []workspace.MemberFile, past ...workspace.MemberFile) (map[string]any, *Dispatcher) {
+		var got seen
+		srv := fake(t, 202, `{"runId":"ws_11111111222243338444555555555555","threadId":"thr_1","status":"QUEUED"}`, &got)
+		tk := ticketer(t)
+		tk.ViewTTL = 4 * time.Hour
+		d := &Dispatcher{Host: &Downstream{Endpoint: srv.URL, Auth: AuthForward}, Tickets: tk, DeliverFiles: 3, DeliverBytes: 1 << 20, FileView: view, EarlierImages: earlier}
+		r := req(workspace.Target{Kind: workspace.TargetHostRun, Agent: "office-assistant"}, `{"message":"and now?"}`)
+		r.Files, r.Earlier = files, past
+		if _, f := d.Dispatch(context.Background(), r); f != nil {
+			t.Fatal(f)
+		}
+		return got.body["forwardedProps"].(map[string]any), d
+	}
+	past := []workspace.MemberFile{{ID: "p1", Name: "new.png", MediaType: "image/png", Size: 10, SHA256: h, Sensitivity: "confidential"}, {ID: "p2", Name: "old.jpg", MediaType: "image/jpeg", Size: 10, SHA256: h}}
+	props, d := mk(true, true, nil, past...)
+	list, _ := props["idp.host/earlierImages"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("%v", props)
+	}
+	for i, x := range list {
+		m := x.(map[string]any)
+		v, err := d.Tickets.Open(m["viewTicket"].(string))
+		if err != nil || len(m) != 2 || m["ref"] != past[i].ID || v.Kind != files.KindView || v.File != past[i].ID || v.Run != "ws_11111111222243338444555555555555" || v.Owner != "alice" || v.Sensitivity != map[int]string{0: "confidential", 1: ""}[i] {
+			t.Fatalf("image %d: %v %+v %v", i, m, v, err)
+		}
+	}
+	if props["idp.host/attachments"] != nil {
+		t.Fatalf("an earlier image is not an attachment of this run: %v", props)
+	}
+	// D28: what the run delivers is classified like the highest of what it was given to look at
+	w, err := d.Tickets.Open(props["idp.host/delivery"].(map[string]any)["ticket"].(string))
+	if err != nil || w.Sensitivity != "confidential" {
+		t.Fatalf("the delivery of a run that is shown a confidential image is %q: %v", w.Sensitivity, err)
+	}
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("urn:idp:telos:host:1.23.0", doc); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Compile("urn:idp:telos:host:1.23.0#/$defs/RunOptions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(props)
+	v, _ := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+	if err := s.Validate(v); err != nil {
+		t.Fatalf("the options are not RunOptions of idp.telos.host 1.23.0: %v", err)
+	}
+	// A5: a host that does not know the key answers 422 to it: it is not sent with the switch off, with the view tickets off, or when there is nothing
+	mask := func(p map[string]any) string {
+		b, _ := json.Marshal(p)
+		return regexp.MustCompile(`"ticket":"[^"]*"`).ReplaceAllString(string(b), `"ticket":"T"`)
+	}
+	const bare = `{"idp.host/delivery":{"ticket":"T"}}`
+	for name, c := range map[string]struct {
+		view, earlier bool
+		past          []workspace.MemberFile
+	}{"its switch off": {true, false, past}, "view tickets off": {false, true, past}, "none": {true, true, nil}} {
+		p, d := mk(c.view, c.earlier, nil, c.past...)
+		if got := mask(p); got != bare {
+			t.Errorf("%s: %s", name, got)
+		}
+		if w, _ := d.Tickets.Open(p["idp.host/delivery"].(map[string]any)["ticket"].(string)); w.Sensitivity != "" {
+			t.Errorf("%s: the delivery is %q for images that are not shown", name, w.Sensitivity)
+		}
 	}
 }

@@ -121,6 +121,10 @@ type Dispatcher struct {
 	// FileView: attachments that are png or jpeg also get a view ticket, for idp-host to show the image to a model that can
 	// see (D40; IDP_WORKSPACE_FILE_VIEW=on). Off, the options are what they were before.
 	FileView bool
+	// EarlierImages: a run of a conversation is also told which images of its earlier runs it may show again, each with a view ticket of its own (D101;
+	// IDP_WORKSPACE_FILE_VIEW_EARLIER=on). It needs FileView. A switch of its own, off by default: an idp-host that does not know the option (before
+	// idp.telos.host 1.23.0) refuses the whole request, and every question in a conversation with an image would fail.
+	EarlierImages bool
 }
 
 // Request is one action to forward.
@@ -137,6 +141,8 @@ type Request struct {
 	// Files are the member's files the input names (D23), in order; FileFields the input fields that name them.
 	Files      []workspace.MemberFile
 	FileFields map[string]bool
+	// Earlier are images of the member's that earlier runs of this conversation were sent, newest first (D101). They are sent on only with EarlierImages.
+	Earlier []workspace.MemberFile
 }
 
 // Failure is a dispatch that did not succeed: a stable code and a safe message.
@@ -367,6 +373,21 @@ func (d *Dispatcher) fileOptions(r Request, runID string) (map[string]any, *Fail
 	}
 	if len(atts) > 0 {
 		props["idp.host/attachments"] = atts
+	}
+	if d.FileView && d.EarlierImages { // D101: a reference and a ticket each; what the file is, idp-host has from the run that was sent it
+		var earlier []map[string]any
+		for _, f := range r.Earlier {
+			v, err := d.Tickets.View(p.Tenant, caller, p.Subject, f.ID, runID, f.Sensitivity)
+			if err != nil { // a picture of before is a help, never a condition
+				d.log().Warn("an earlier image is not offered: its view ticket could not be made", "run", runID, "file", f.ID, "cause", err.Error())
+				continue
+			}
+			highest = files.HigherSensitivity(highest, f.Sensitivity) // the run may look at it again, so what it delivers is classified like it (D28)
+			earlier = append(earlier, map[string]any{"ref": f.ID, "viewTicket": v})
+		}
+		if len(earlier) > 0 {
+			props["idp.host/earlierImages"] = earlier
+		}
 	}
 	n, size := d.DeliverFiles, d.DeliverBytes
 	if n <= 0 {

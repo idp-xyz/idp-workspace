@@ -122,7 +122,8 @@ type h6Host struct {
 	postStatus  int // when set, a run is refused with this status
 	// extra, when set, gives the AG-UI events (SSE data lines, each ending in a blank line) a run's stream holds before its answer
 	extra    func(run string, files []string) string
-	attached map[string][]string // the refs of the attachments each run was created with
+	attached map[string][]string                   // the refs of the attachments each run was created with
+	options  map[string]map[string]json.RawMessage // the idp.host/ options each run was created with
 }
 
 type h6Del struct{ Thread, Auth string }
@@ -150,7 +151,12 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 				} `json:"idp.host/attachments"`
 			} `json:"forwardedProps"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		var all struct {
+			Props map[string]json.RawMessage `json:"forwardedProps"`
+		}
+		_ = json.Unmarshal(raw, &all)
 		h.mu.Lock()
 		if h.postStatus != 0 {
 			st := h.postStatus
@@ -170,8 +176,9 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		h.runThread[body.RunID] = thread
 		if h.attached == nil {
-			h.attached = map[string][]string{}
+			h.attached, h.options = map[string][]string{}, map[string]map[string]json.RawMessage{}
 		}
+		h.options[body.RunID] = all.Props
 		for _, a := range body.Props.Attachments {
 			h.attached[body.RunID] = append(h.attached[body.RunID], a.Ref)
 		}

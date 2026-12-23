@@ -10,13 +10,13 @@ import (
 	"idp-workspace/internal/workspace"
 )
 
-// (pinned at 1.21.0; 1.17.0 added FileAttachment.viewTicket, 1.14.0 the knowledge sources' locator, idp-host D101.)
+// (pinned at 1.23.0, which added RunOptions earlierImages (idp-workspace D101); 1.17.0 added FileAttachment.viewTicket, 1.14.0 the knowledge sources' locator, idp-host D101.)
 // TestHostContractPin is the consumer side of idp.telos.host (idp-telos-go ADR-0001 T3): the copy in
 // tests/contracts/idp.telos.host/<version> is byte-identical to the registered one (checked by
 // tools/platform.py matrix), every field the workspace reads of an AgentRun is required there, and
 // the published examples decode into what the workspace reads.
 func TestHostContractPin(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.21.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.23.0/"
 	var schema struct {
 		Defs map[string]struct {
 			Required   []string                   `json:"required"`
@@ -85,7 +85,7 @@ func TestHostContractPin(t *testing.T) {
 // idp.telos.host 1.14.0 (KnowledgeSource, SourceLocator), and the published examples with a locator are kept whole by the
 // workspace's reader.
 func TestHostContractPinKnowledgeLocator(t *testing.T) {
-	dir := "../../tests/contracts/idp.telos.host/1.21.0/"
+	dir := "../../tests/contracts/idp.telos.host/1.23.0/"
 	raw, err := os.ReadFile(dir + "schema.json")
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestHostContractPinKnowledgeLocator(t *testing.T) {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatal(err)
 	}
-	if schema.ID != "urn:idp:telos:host:1.21.0" {
+	if schema.ID != "urn:idp:telos:host:1.23.0" {
 		t.Fatalf("the pin is %s", schema.ID)
 	}
 	// 1.17.0 (idp-workspace D40): the attachment's view ticket is a field of the contract
@@ -111,6 +111,13 @@ func TestHostContractPinKnowledgeLocator(t *testing.T) {
 	_ = json.Unmarshal(raw, &att)
 	if _, ok := att.Defs["FileAttachment"].Properties["viewTicket"]; !ok {
 		t.Error("FileAttachment.viewTicket is not in the pinned contract")
+	}
+	// 1.23.0 (idp-workspace D101): the images of earlier runs are an option of a run, each a reference and a view ticket
+	if _, ok := att.Defs["RunOptions"].Properties["idp.host/earlierImages"]; !ok {
+		t.Error("RunOptions idp.host/earlierImages is not in the pinned contract")
+	}
+	if p := att.Defs["EarlierImage"].Properties; len(p) != 2 || p["ref"] == nil || p["viewTicket"] == nil {
+		t.Errorf("EarlierImage is not {ref, viewTicket} in the pinned contract: %v", p)
 	}
 	fields := func(v any) (out []string) {
 		rt := reflect.TypeOf(v)
