@@ -1,13 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
+import { BrowseCard } from './BrowseCard.tsx';
 import { connectionPath } from './connections.ts';
 import { friendly, isGone, lostWords, notTaken, runFailure, streamRefusal } from './errors.ts';
 import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
 import { forgetThread, launchable } from './Launcher.tsx';
 import { TRIES, backoff } from './retry.ts';
 import { sourcesReader } from './sourcesReader.ts';
+import { opensAddress, readOpening } from './agent/browse.ts';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
@@ -772,6 +774,7 @@ function ToolCard({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
   const [open, setOpen] = useState(call.state === 'pending');
   useEffect(() => { if (call.state === 'pending') setOpen(true); }, [call.state]);
   const args = pretty(call.args);
+  const shown = call.state === 'pending' && opensAddress(call.tool); // by the card that asks, where no character of the address takes effect (D107)
   return (
     <div className={`tool state-${call.state}`}>
       {call.connection !== undefined && <ConnectPrompt id={call.connection} />}
@@ -783,7 +786,7 @@ function ToolCard({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
       </button>
       {open && (
         <div className="tool-body">
-          {call.args && <div className="tool-section"><span className="label">参数</span><pre className="mono">{args}</pre></div>}
+          {call.args && !shown && <div className="tool-section"><span className="label">参数</span><pre className="mono">{args}</pre></div>}
           {call.reason && <div className="tool-section"><span className="label">原因</span><span>{call.reason}</span></div>}
           {call.result !== undefined && <Result text={call.result} />}
           {call.state === 'pending' && <Approval call={call} onDecide={onDecide} />}
@@ -826,11 +829,15 @@ function Approval({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
   const left = call.expiresAt ? Math.max(0, Math.floor((new Date(call.expiresAt).getTime() - now) / 1000)) : null;
   const mmss = left === null ? '' : `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
   const go = (d: 'confirm' | 'reject') => { setBusy(d); onDecide(call, d); };
+  // D105: undefined for a tool that opens no address; null when the address cannot be told, and then there is nothing to allow (D109)
+  const opening = useMemo(() => (opensAddress(call.tool) ? readOpening(call.asked) : undefined), [call]);
+  const id = useId();
   return (
     <div className="approval" role="group" aria-label="需要你的确认">
-      <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> 允许它执行吗？{left !== null && (left > 0 ? ` 请求将在 ${mmss} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
+      <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> {opening === null ? '看不出它要打开哪个地址，只能拒绝。' : '允许它执行吗？'}{left !== null && (left > 0 ? ` 请求将在 ${mmss} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
+      {opening && <BrowseCard opening={opening} id={id} />}
       <div className="actions">
-        <button type="button" disabled={busy !== null || left === 0} onClick={() => go('confirm')}>允许</button>
+        {opening !== null && <button type="button" aria-describedby={opening && `${opening.parts ? `${id}w ` : ''}${id}h`} disabled={busy !== null || left === 0} onClick={() => go('confirm')}>允许</button>}
         <button type="button" className="secondary" disabled={busy !== null || left === 0} onClick={() => go('reject')}>拒绝</button>
       </div>
     </div>

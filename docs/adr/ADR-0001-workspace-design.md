@@ -1397,3 +1397,64 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **升级与回滚**：先升 Workspace，再升 idp-host：旧的 Workspace 会在成员从别处插话时把等确认的条目错标成运行中，还会把历史里插的话当成新的一轮。反过来先升 Workspace 没有害处：按"插话"得到"当前版本还不支持"，草稿还在。回滚本服务不需要数据库；idp-host 先回滚。
 
 **红与拿掉实验**：`TestRelayJSONPassesTheKeyOnlyWhereThereIsOne`、`TestAMessageToARunIsReadStrictly`、`TestAMessageToAWaitingRunLeavesItsItemWaiting`，集成测试 `TestAMemberSaysSomethingToTheirRun`（PostgreSQL），页面的 `apps/web/test/steering.test.tsx`。每一处控制都逐个拿掉过，都有用例红；第一轮有八处不红（换了运行或收到别的标签页的话时的键、迟到的应答、拒绝之后接着读、焦点、别的会话里的输入框、已有的草稿、停在半路的来源读取），各补了用例。`TestTheLastAnswerAndTheLastSourcesOfARunCount` 本来就绿，是护栏。改了两处旧断言（`Conversations.test.tsx`、`runStream.test.tsx`）：运行中按钮叫"插话"，不再是停用的"发送"。
+
+## 55. D105–D109：让浏览器打开一个地址之前，成员看到的卡片（L2-4b 批，2026-12-24；设计在平台仓库 `docs/adr/browser-layer2-design.md` 第 6.3、7、8c.1 节，以 8c.1 为准；idp-host 的一半是它的 D355、D356）
+
+运行读过内部数据之后，经由浏览器，数据要到达网页只有一条路：写在成员允许的那个地址里。智能体读过的网页可能已经说动它把数据拼进去了，所以成员在卡片上看的这一眼就是控制，卡片上的东西不能比将要打开的短、好看或不一样。原来的卡片显示的是模型流式写出来的参数，不是 idp-host 会执行的那一份。只动前端：没有迁移，没有新依赖，契约不变；`internalDataRead` 与 `addressOrigin` 两个字段经过转发时原样到页面（`relayStream` 逐字节转，不看内容），服务端不用改。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D105 | **卡片上的地址取自 `confirmation.required` 的 `arguments`，不取流式的参数；用哪张卡片也看这个事件里的工具名。** 只对 `browser__browser_open` 与 `browser__browser_navigate`，按全名；别的工具的卡片逐字节不变（仍是先取流式的）。事件的值原样存在 `ToolStep.asked`，画的时候才读。等待期间不再另外显示"参数"一栏；决定之后照旧有这一栏，里面是被确认的那一份。以中断结束的 `RUN_FINISHED` 只在没有收到过那个事件时顶替它 | 两份不一样时，成员确认的必须是会被打开的。"参数"一栏是没有转义的 JSON，方向控制字符在那里会生效，而且有固定高度 |
+| D106 | **主机名单独一行，由浏览器的 `URL` 解析得出**，punycode 照原样，非缺省的端口带上，`http:` 旁边写"不加密"。**完整地址另起一行，是参数里的原文**，不是解析之后重写的。主机名、地址、逐项的内容都不截断、不省略、没有"展开"，也没有高度：在任何一处换行，卡片有多长就多长，按钮在最下面 | `https://bank.example@evil.example/` 去的是 `evil.example`；带数据的正好是最后那一段。390 宽的手机上，2,000 个字符的地址是 63 行，带警告时逐项列出又是八十几行（量过），成员要翻过它们才到"允许" |
+| D107 | **看不见的字符与会改变旁边样子的字符写成转义 `\u{202E}`**：控制、格式、私用、未分配的字符，字体不画的（`Default_Ignorable_Code_Point`），一切不是普通空格的空白；普通空格只有单独夹在两个字中间时照样显示；叠在三个附加符号之上的附加符号。每一段文字是 `<bdi dir="ltr">`，只当文字。**百分号编码解一次，一个字符一个字符地解**：解不开的那几个字节照原样，别的照解；`+` 不当成空格 | `%E2%80%AE` 能把后面的字倒过来，标签字符整段看不见，一千个空格能把后面的推走，叠起来的附加符号能盖住上一行。整段一起解的话，末尾加一个 `%FF`，前面的"张三"就全都不解了 |
+| D108 | **说明的话随"读过没有"变**：没读过——打开这个网站并翻页，至多 60 分钟；读过——只打开这一页；两种后面都接着令牌的那一句。**读过、而且地址是 `internal` 或 `agent` 的**：最上面是警告，它下面依次是主机名、完整地址、逐项列出的内容（第一项是主机名，与上面那一行同一个写法，然后是地址里的用户信息、路径的每一段、每个参数、片段）、共几项几个字符。空的段与空的参数也列出来，写"（空）"；末尾的 `/` 不算一段。字符数是解码之后的，参数名也算。警告是文字，并且连同主机名一起是"允许"按钮的说明（`aria-describedby`） | 警告说"下面每一项"，而数据也可以写在子域名里：主机名要在警告下面，也要算一项。不算的话，`https://客户号.a.example/` 的警告下面写着"共 0 项"。只用读屏软件、直接跳到按钮的成员也要听到警告 |
+| D109 | **取不到就按最要小心的来。** `internalDataRead` 不是 `false` 就算读过；`addressOrigin` 不是 `member` 或 `page` 就算智能体写的。`arguments` 不是对象、没有 `url`、有两个只差大小写的 `url`、`url` 不是文字、解析不了、不是 http(s)：卡片写"看不出它要打开哪个地址，只能拒绝。"，没有"允许"，只有"拒绝"。只从中断重建出来的卡片没有那两个字段，所以带着警告 | 刷新、重连之后的卡片不能比原来的更放心。idp-browser 自己也拒绝这些参数，但成员不该被请去允许一个谁也说不清的东西 |
+
+**别处能确认的地方**：没有。收件箱的事项只说智能体要调用哪个工具，"在对话中打开后可以允许或拒绝"；应用桥没有决定工具调用的消息，应用令牌进不了那个路由。
+
+**设计没说、这里定的**：D107 的转义写法、空白与附加符号的规则、逐个字符解码、`+` 不变；D108 的次序、用户信息一项、"（空）"、字符怎么数、`aria-describedby`；看不出地址时"允许它执行吗？"换成那句话；等待期间不显示"参数"一栏。
+
+**知道并接受的**：
+- 逐项列出的是解析之后会发出去的部分：被 `..` 抵消掉的段只在完整地址里看得到。
+- 编码过的数据（base64、分散在许多参数里）照原样列出来，成员看得到它在，看不懂它是什么。
+- `url` 与 `session` 之外的参数不显示。idp-browser 遇到不认识的参数就拒绝整个调用。
+- idp-host 旧于契约 1.24.0，或没有配 `guardedTools` 时，两个字段都没有，每张卡片都带警告，而那句话未必是真的。
+- 决定之后的"参数"一栏与别的工具一样是 JSON 原文，不转义。
+- 主包大了 1490 字节（gzip；`922b944` 是 123473，加上这一批是 124963），记进 `size-baseline.json`；样式表大了 201 字节，在允许的范围之内。
+
+**升级与回滚**：先升本服务，再登记浏览器工具。反过来，旧的页面会用通用的卡片显示流式的参数，没有警告。回滚本服务之前先撤下这两个工具。
+
+**红与拿掉实验**：`apps/web/test/browseCard.test.tsx` 71 个用例，先于实现写成，在改之前的代码上红 63 个；绿的 8 个是"别的工具的卡片逐字节不变"的 7 个（对照的文字是从改之前的代码抄下来的）与"重放事件得到同一张卡片"（后来加了一句，要求卡片上有警告）。`surfaceContrast.test.ts` 多一组：卡片上的字在两套主题里都到 4.5:1。下表是逐处去掉的结果，共 68 处，都真的做过（临时副本里改一处、跑测试、改回来），每一处都有用例红；红指测试失败，不是编译不过。
+
+| 控制 | 去掉什么 | 红的用例 |
+|---|---|---|
+| D105 地址取自请求 | 先读流式的参数 | `the arguments of the request, not those that were streamed` 等 27 个 |
+| D105 决定之后的参数 | 留着流式的 | `also once it was allowed…`、`and the other way round…` |
+| D105 用请求里的工具名 | 用流式的名字；流式的是浏览器工具而请求不是时不改 | `which card it is goes by the name in the request…`；`and the other way round…` |
+| D105 哪两个工具 | 按前缀认；`browser__` 开头的都算；只认 `browser_open` | `every other tool's card…` 的 `browser_open_all`；`browser_submit`、`browser_follow`；`both tools have the card` |
+| D105 别的工具照旧 | 别的工具也改成先取请求的 | `every other tool's card…` 7 个等 8 个 |
+| D106 主机名由 `URL` 解析 | 自己按 `/` 切；不带端口 | `https://bank.example@evil.example/login` 等 8 个；`https://EVIL.example:8443/` 等 3 个 |
+| D106 不加密 | 不写 | `http says that it is not encrypted…` |
+| D106 地址是原文 | 显示 `url.href` | `https:\\evil.example\@bank.example/` 等 7 个 |
+| D106 不截断 | 超过 500 个字符截掉；只列前 20 项 | `at the end of 2,000 characters`；`in the fortieth parameter`、`the fortieth parameter is the fortieth of the list` |
+| D106 样式不截断 | 给地址一个最大高度；去掉 `break-all` | `the stylesheet cuts nothing on the card…` |
+| D107 转义 | 不转义；等待时仍显示"参数"一栏 | `escapes for what is not seen…`、`while it waits, the address is on the card once…`；后者 |
+| D107 哪些字符转义 | 逐个去掉：控制到未分配（`\p{C}`，以及只留控制与格式）、行与段分隔符、字体不画的、盲文空格、别的空白、首尾的空格、成排的空格、叠起来的附加符号 | `every character the shared list calls not shown…`、`a space between words stays…`、`letters and their marks stay…` |
+| D107 方向与空白 | 去掉 `dir`；样式里去掉 `isolate`、`break-spaces` | `escapes for what is not seen…`；`the stylesheet cuts nothing on the card…` |
+| D107 逐个字符解码 | 整段一起解；不解 | `percent-encoding is undone once…`；连同 `markup is text` 等 5 个 |
+| D108 警告与逐项列出 | 不写警告；不列 | `read, and the address is the agent's…` 等 6 个；8 个 |
+| D108 什么时候警告 | 没读过也警告；不看来历；`internal` 算可信；`agent` 算可信 | `no internal data read…`；`read, and the address is the member's…`；`read, and the address is the agent's…`（两处） |
+| D108 说明的话 | 总说"这个网站"；总说"这一页"；去掉令牌那句 | `read, and the address is the member's…`；`no internal data read…`；两者 |
+| D108 按钮的说明 | 去掉 `aria-describedby` | `the warning belongs to the button for a screen reader…` |
+| D108 每一项都在 | 不列网站；不列用户信息；跳过空的段；跳过空的参数；值只取到第二个 `=`；不列片段；末尾的 `/` 算一段 | `data in a subdomain…` 等；`no part is passed over…`（前四处）；`read, and the address is the agent's…`；`markup is text` 等 4 个 |
+| D108 共几项几个字符 | 不写；参数名不算 | `an address that is only a host…`；`read, and the address is the agent's…` |
+| D109 不能允许 | 看不出地址时仍有"允许"；不写那句话 | `what cannot be read is not allowed` 的 21 个等 22 个，两处都是 |
+| D109 参数的形状 | 读字符串里的 JSON；读数组；不管 `null`；`URL` 也算；两个名字取一个；不是文字也算 | 同一组里对应的那一个：`a string`、`a list`、`null` 与 `nothing`、`the name in capitals`、`two names that differ by case`、`no text` |
+| D109 解析与协议 | 解析不了时按本页的地址补全；什么协议都行 | `words` 等 3 个；`javascript:` 等 6 个 |
+| D109 缺了或不认识 | 没有 `internalDataRead` 算没读过；`0`、`null` 算没读过；不认识的来历算可信；没有来历算可信 | `what idp-host did not say…`（四处） |
+| D109 从中断重建 | 中断覆盖请求；不读中断；中断算没读过 | `the interrupt that ends the stream does not take away…` 等 4 个；`from the interrupt alone…`（两处） |
+| D106 对比度 | 小字改用 `--muted` | `surfaceContrast.test.ts` 的 `light: every text at 4.5:1` |
+
+第一轮有一处不红：单独判断 `arguments` 是不是对象、是不是数组。去掉它，字符串与数组照样没有 `url` 这个名字；是多余的代码，删掉了，用例留着。
+
+**在真实浏览器里看过**：`conversation-gallery.mjs` 多六组（`browse-*`），两套主题、1280 与 390 两种宽度。它现在还量卡片里每一行文字是否都在外面每一层的框里：去掉 `word-break`，或给地址一个最大高度，都会报出来。

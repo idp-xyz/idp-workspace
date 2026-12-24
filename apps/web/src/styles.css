@@ -385,6 +385,20 @@ button.tool-head:hover { background: color-mix(in srgb, var(--muted) 12%, var(--
 .tool-section pre { margin: 0; padding: 8px 10px; background: var(--code); border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; font-size: 12.5px; }
 .approval { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, var(--card)); border-radius: 8px; padding: 10px 12px; }
 .approval p { margin: 0 0 8px; }
+/* the address the browser would open (D106-D108): all of it. What the agent wrote stands on a ground of its own, apart from the card's words, each string a
+   paragraph of its own direction; a line ends where the edge is, and nothing has a height, for what is out of sight is what the member did not see */
+.browse { display: grid; gap: 10px; margin-bottom: 10px; }
+.browse :is(p, dl, dd, ul) { margin: 0; padding: 0; }
+.browse :is(dt, .browse-where) { font-size: 12px; line-height: 20px; color: var(--quiet); }
+.browse :is(dd, ul) { padding: 6px 10px; background: var(--card); border-radius: 6px; }
+.browse dd + dt { margin-top: 6px; }
+.browse bdi { font-family: ui-monospace, Consolas, "SF Mono", monospace; font-size: 12.5px; line-height: 20px; font-variant-ligatures: none; white-space: break-spaces; word-break: break-all; unicode-bidi: isolate; }
+.browse-host bdi { font-size: 15px; font-weight: 600; }
+.browse-warning { border: 1px solid var(--bad); border-radius: 6px; background: color-mix(in srgb, var(--bad) 10%, var(--card)); color: var(--ink); font-weight: 600; }
+.browse p.browse-warning { padding: 8px 10px; }
+.browse-plain { padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--bad) 10%, var(--card)); color: color-mix(in srgb, var(--bad) 85%, var(--ink)); font-size: 12px; }
+.browse ul { display: grid; gap: 4px; margin-top: 4px; list-style: none; }
+.browse li { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 8px; align-items: baseline; }
 .run-end { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--bad); }
 .run-end.canceled { color: var(--muted); }
 .run-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-top: -4px; font-size: 12px; }

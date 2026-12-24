@@ -4,6 +4,8 @@
 // without a browser and the event vocabulary of idp-host is read in one place.
 
 import { CONNECTION_ID } from '../connectionId.ts';
+import { opensAddress } from './browse.ts';
+import type { Asked } from './browse.ts';
 import { readLocator } from '../locator.ts';
 import type { KbLocator, KnowledgeSource, RunEvidence, RunSource } from '../types.ts';
 
@@ -50,6 +52,8 @@ export interface ToolStep {
   expiresAt?: string;
   reason?: string;
   decidedBy?: string;
+  /** of a call that opens an address (D105): what idp-host said when it asked the member, which is what the card shows */
+  asked?: Asked;
   /** the connection the tool needs the member to connect first (idp.host/authorization.required): only an id that passed CONNECTION_ID */
   connection?: string;
 }
@@ -141,6 +145,14 @@ function withText(turn: AssistantTurn, id: string, f: (t: Extract<Block, { kind:
   return { ...turn, blocks };
 }
 
+/** what a call that waits for the member takes from the request (or from the interrupt that ends the stream). For a call that opens an address idp-host's word
+ * counts, never what the model was heard to write: its name, and the arguments that will be carried out (D105) */
+function request(c: ToolStep, v: Record<string, unknown>): Partial<ToolStep> {
+  const tool = str(v.tool) || c.tool;
+  const same = { argsDone: true, expiresAt: str(v.expiresAt) || c.expiresAt };
+  return opensAddress(tool) || opensAddress(c.tool) ? { ...same, tool, args: str(v.arguments), asked: v } : { ...same, args: c.args || str(v.arguments) };
+}
+
 function closeText(turn: AssistantTurn): AssistantTurn {
   return { ...turn, blocks: turn.blocks.map((b) => (b.kind === 'text' && !b.done ? { ...b, done: true } : b)) };
 }
@@ -202,8 +214,8 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
       }
       for (const it of interrupts) {
         if (it.type !== 'confirmation') continue;
-        t = withTool(t, str(it.toolCallId), str(it.tool), (c) => ({ ...c, state: c.state === 'running' || c.state === 'pending' ? 'pending' : c.state,
-          argsDone: true, args: c.args || str(it.arguments), expiresAt: str(it.expiresAt) || c.expiresAt }));
+        // the interrupt does not say what the run has read: it stands in for a request that did not come, and never replaces one
+        t = withTool(t, str(it.toolCallId), str(it.tool), (c) => ({ ...c, ...(c.asked ? {} : request(c, it)), state: c.state === 'running' || c.state === 'pending' ? 'pending' : c.state }));
       }
       return { ...t, status: 'awaiting' };
     }
@@ -222,7 +234,7 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
 function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): AssistantTurn {
   switch (name) {
     case 'idp.host/confirmation.required':
-      return { ...withTool(closeText(t), str(v.toolCallId), str(v.tool), (c) => ({ ...c, state: 'pending', argsDone: true, args: c.args || str(v.arguments), expiresAt: str(v.expiresAt) || c.expiresAt })), status: 'awaiting' };
+      return { ...withTool(closeText(t), str(v.toolCallId), str(v.tool), (c) => ({ ...c, ...request(c, v), state: 'pending' })), status: 'awaiting' };
     case 'idp.host/confirmation.decided': {
       const decision = str(v.decision), state = str(v.state);
       return { ...withTool(t, str(v.toolCallId), str(v.tool), (c) => ({ ...c, decidedBy: str(v.decidedBy) || c.decidedBy,

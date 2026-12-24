@@ -97,6 +97,23 @@ describe('contrast of an answer', () => {
   }
 });
 
+describe('contrast of the card that asks (D106)', () => {
+  const ofCard = rules(main).filter((r) => /\.(browse|approval)\b/.test(r.selector));
+  const quiet = Object.fromEntries(rules(main).filter((r) => r.selector === 'body').flatMap((r) => r.decls).filter(([k]) => k === '--quiet'));
+  const both = { light: { ...root(':root'), ...quiet }, dark: { ...root(':root'), ...root(':root[data-theme="dark"]'), ...quiet } };
+  const words = [['the card', 'var(--ink)'], ...ofCard.filter((r) => !paired(r)).flatMap((r) => value(r, 'color').map((v) => [r.selector, v]))];
+  const grounds = [...new Set(ofCard.filter((r) => !paired(r)).flatMap((r) => value(r, 'background')))];
+  it('there is something to judge: small words, the card\'s ground and the address\'s, the warning and the mark of http', () => {
+    expect(words).toHaveLength(2);
+    expect(grounds).toHaveLength(2);
+    expect(ofCard.filter(paired).map((r) => r.selector)).toEqual(['.browse-warning', '.browse-plain']);
+  });
+  for (const [theme, vars] of Object.entries(both)) it(`${theme}: every text at 4.5:1`, () => {
+    const low = (s: string, fg: string, bg: string) => { const r = ratio(colour(fg, vars), colour(bg, vars)); return r >= 4.5 ? [] : [`${s} ${fg} on ${bg}: ${r.toFixed(2)}`]; };
+    expect([...words.flatMap(([s, fg]) => grounds.flatMap((bg) => low(s, fg, bg))), ...ofCard.filter(paired).flatMap((r) => low(r.selector, value(r, 'color')[0], value(r, 'background')[0]))]).toEqual([]);
+  });
+});
+
 describe('contrast of the shell and its pages', () => {
   const part = /the base components \(D64\)([\s\S]*)the end of the pages/.exec(main)?.[1] ?? '';
   // the side panel stands with the conversation's rules. The conversation's own controls are left out: they keep what D50 to D63 gave them
