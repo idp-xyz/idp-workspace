@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Conversations } from '../src/Conversations.tsx';
-import { decoded, readOpening, visible } from '../src/agent/browse.ts';
+import { decoded, lengthOf, readOpening, visible } from '../src/agent/browse.ts';
 import type { Api } from '../src/api.ts';
 import type { AGUIEvent } from '../src/agent/events.ts';
 import type { InstalledApp } from '../src/types.ts';
@@ -16,6 +16,7 @@ const SITE = '它会用一个没有登录的浏览器打开这个网站，并在
 const PAGE = '它会用一个没有登录的浏览器打开这一页，只打开这一页。';
 const TOKEN = '如果这个地址里带着登录用的或一次性的令牌，打开它就等于用了它，之后页面上的内容会留在这段对话里。';
 const WARNING = '这个地址是智能体在读过内部数据之后写的。下面每一项都会发给这个网站，看清楚再允许。';
+const CHOSEN = '这个地址是网页给的，由智能体在读过内部数据之后挑出来。挑哪一个，也能把内部的内容透露给这个网站：如果它按数字或字母一个接一个地来问，请拒绝。';
 const UNREADABLE = '看不出它要打开哪个地址';
 
 const ws = { workspaceId: 'w1', name: 'ops', displayName: 'Ops' };
@@ -207,6 +208,15 @@ describe('what a character would do, it does not do here (D107)', () => {
     expect(decoded('%25E5%2525')).toBe('%E5%25');
     expect(decoded('a+b')).toBe('a+b');
   });
+  it('an escape that is not the usual one stays as it was written: which letter is written how carries data too, and must be seen and counted', () => {
+    expect(decoded('co%6e%74a%69ner')).toBe('co%6e%74a%69ner');   // letters that need none
+    expect(decoded('%E4%b8%8A%e6%b5%b7')).toBe('%E4%b8%8A%e6%b5%b7'); // 上海 with a bit in the case of each digit
+    expect(decoded('%E4%B8%8A%E6%B5%B7%2F%26%3D%20')).toBe('上海/&= ');
+    expect(decoded("it%27s")).toBe("it's");                         // what the browser itself makes of a ' in a query
+    const [plain, laden] = ['https://a.example/s?q=%E4%B8%8A%E6%B5%B7', 'https://a.example/s?q=%e4%B8%8a%E6%b5%B7'].map((url) => readOpening({ arguments: { url }, ...MARKED })!.parts!);
+    expect(laden).not.toEqual(plain);
+    expect(lengthOf(laden)).toBeGreaterThan(lengthOf(plain));
+  });
 });
 
 describe('what the card says about where the address comes from (D108)', () => {
@@ -220,15 +230,21 @@ describe('what the card says about where the address comes from (D108)', () => {
       cleanup();
     }
   });
-  it('read, and the address is the member\'s or a page\'s: this page only, and nothing else', async () => {
-    for (const addressOrigin of ['member', 'page']) {
-      const group = await card('https://a.example/p?q=1', { internalDataRead: true, addressOrigin });
-      expect(group.textContent).toContain(PAGE + TOKEN);
-      expect(group.textContent).not.toContain(SITE);
-      expect(of(group, 'browse-origin-warning')).toBeNull();
-      expect(of(group, 'browse-parts')).toBeNull();
-      cleanup();
-    }
+  it('read, and the address is the member\'s: this page only, and nothing else', async () => {
+    const group = await card('https://a.example/p?q=1', { internalDataRead: true, addressOrigin: 'member' });
+    expect(group.textContent).toContain(PAGE + TOKEN);
+    expect(group.textContent).not.toContain(SITE);
+    expect(of(group, 'browse-origin-warning')).toBeNull();
+    expect(of(group, 'browse-parts')).toBeNull();
+  });
+  it('read, and the address is a page\'s: that the agent chose it, which tells the site something too, and no list', async () => {
+    const group = await card('https://a.example/p?q=1', { internalDataRead: true, addressOrigin: 'page' });
+    expect(text(group, 'browse-origin-warning')).toBe(CHOSEN);
+    expect(group.textContent).toContain(PAGE + TOKEN);
+    expect(of(group, 'browse-parts')).toBeNull();
+    expect(of(group, 'browse-origin-warning')!.compareDocumentPosition(of(group, 'browse-host')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const described = button(group, '允许')!.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)!.textContent);
+    expect(described).toEqual([CHOSEN, 'a.example']);
   });
   it('read, and the address is the agent\'s or from internal data: the warning and every part, before the buttons', async () => {
     for (const addressOrigin of ['internal', 'agent']) {

@@ -21,6 +21,8 @@ export interface Opening {
   encrypted: boolean;
   /** the run counts as having read internal data: the browser opens this page and goes no further */
   read: boolean;
+  /** a page gave the address and the agent chose it after that: which of a page's addresses is opened tells the site something as well */
+  chosen?: true;
   /** every part, the host among them, when the agent wrote the address or took it from internal data after that */
   parts?: Part[];
 }
@@ -35,8 +37,8 @@ export function readOpening(asked: Asked | undefined): Opening | null {
   try { url = new URL(address); } catch { return null; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
   const read = asked?.internalDataRead !== false;
-  const known = asked?.addressOrigin === 'member' || asked?.addressOrigin === 'page';
-  return { host: url.host, address, encrypted: url.protocol === 'https:', read, ...(read && !known ? { parts: partsOf(url) } : {}) };
+  const from = read && asked?.addressOrigin !== 'member' ? (asked?.addressOrigin === 'page' ? { chosen: true as const } : { parts: partsOf(url) }) : {};
+  return { host: url.host, address, encrypted: url.protocol === 'https:', read, ...from };
 }
 
 function partsOf(url: URL): Part[] {
@@ -56,9 +58,10 @@ function partsOf(url: URL): Part[] {
 /** how many characters the parts say */
 export const lengthOf = (parts: Part[]): number => parts.reduce((n, p) => n + [...(p.name ?? '') + (p.text ?? '')].length, 0);
 
-/** percent-encoding undone once, one character at a time: a byte that belongs to none stays as it is, and does not keep the rest from being read. A + stays a + */
-export const decoded = (s: string): string => s.replace(/%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[\da-f](?:%[89ab][\da-f]){3}/gi,
-  (c) => { try { return decodeURIComponent(c); } catch { return c; } });
+/** percent-encoding undone once, one character at a time: a byte that belongs to none stays as it is, and does not keep the rest from being read. A + stays a +.
+ * Only the usual way to write a character is undone: %6e for an n, or %e4%B8%8a for 上, is a choice, and data can stand in many of them, so they stay in sight */
+export const decoded = (s: string): string => s.replace(/%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[\da-f](?:%[89ab][\da-f]){3}/gi, (c) => {
+  try { const d = decodeURIComponent(c); return encodeURIComponent(d) === c || c === '%27' ? d : c; } catch { return c; } });
 
 // What has no picture of its own, or changes how its neighbours look: control, format, private and unassigned characters, those a font leaves out, every
 // blank but a plain space between two words, and a mark on top of three others.

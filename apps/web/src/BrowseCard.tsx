@@ -10,10 +10,12 @@ const EMPTY = '（空）';
 
 /** id names the two elements that describe the button: the warning (`<id>w`) and the host (`<id>h`). Drawn again only when the address changes: the card counts the seconds */
 export const BrowseCard = memo(function BrowseCard({ opening, id }: { opening: Opening; id: string }) {
-  const { host, address, encrypted, read, parts } = opening;
+  const { host, address, encrypted, read, chosen, parts } = opening;
+  const warning = parts ? '这个地址是智能体在读过内部数据之后写的。下面每一项都会发给这个网站，看清楚再允许。'
+    : chosen && '这个地址是网页给的，由智能体在读过内部数据之后挑出来。挑哪一个，也能把内部的内容透露给这个网站：如果它按数字或字母一个接一个地来问，请拒绝。';
   return (
     <div className="browse">
-      {parts && <p className="browse-warning" id={`${id}w`} data-testid="browse-origin-warning">这个地址是智能体在读过内部数据之后写的。下面每一项都会发给这个网站，看清楚再允许。</p>}
+      {warning && <p className="browse-warning" id={`${id}w`} data-testid="browse-origin-warning">{warning}</p>}
       <dl>
         <dt>网站</dt>
         <dd className="browse-host"><Written s={host} id={`${id}h`} hook="browse-host" />{!encrypted && <> <span className="browse-plain">不加密</span></>}</dd>

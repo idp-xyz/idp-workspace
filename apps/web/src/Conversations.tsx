@@ -837,7 +837,7 @@ function Approval({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
       <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> {opening === null ? '看不出它要打开哪个地址，只能拒绝。' : '允许它执行吗？'}{left !== null && (left > 0 ? ` 请求将在 ${mmss} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
       {opening && <BrowseCard opening={opening} id={id} />}
       <div className="actions">
-        {opening !== null && <button type="button" aria-describedby={opening && `${opening.parts ? `${id}w ` : ''}${id}h`} disabled={busy !== null || left === 0} onClick={() => go('confirm')}>允许</button>}
+        {opening !== null && <button type="button" aria-describedby={opening && `${opening.parts || opening.chosen ? `${id}w ` : ''}${id}h`} disabled={busy !== null || left === 0} onClick={() => go('confirm')}>允许</button>}
         <button type="button" className="secondary" disabled={busy !== null || left === 0} onClick={() => go('reject')}>拒绝</button>
       </div>
     </div>
