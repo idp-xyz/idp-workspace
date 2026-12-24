@@ -234,6 +234,10 @@ export class Api {
     return this.request<HostToolCall>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/tool-calls/${encodeURIComponent(toolCallId)}/decide`, { decision });
   }
   cancelRun(ws: string, runId: string) { return this.request<HostRun>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/cancel`); }
+  /** says something to the run in progress (D120); the key is the message's: another try with it is not a second message */
+  sayToRun(ws: string, runId: string, content: string, key: string) {
+    return this.request<{ messageId: string; state: string }>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/messages`, { content }, { 'Idempotency-Key': key });
+  }
   /** the last refresh of the run's surface that idp-host keeps; null (204) when there was none (D53) */
   surface(ws: string, runId: string, signal: AbortSignal) { return this.request<SurfaceView | null>('GET', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/surface`, undefined, {}, signal); }
   /** asks for new data; set holds only what the member set on a control (D54) */

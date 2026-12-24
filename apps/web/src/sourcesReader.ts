@@ -4,7 +4,8 @@ import { TRIES, backoff } from './retry.ts';
 const SETTLE = 300;
 
 /** Reads a run's sources while its answer is written (ADR-0001 D84): some time after ask(), one at a time, once more when something was asked for
- * meanwhile, and again - later each time, as many times as a run is looked for - when it failed. Nothing is written after stop() or the signal's abort. */
+ * meanwhile, and again - later each time, as many times as a run is looked for - when it failed. Nothing is written after stop() or the signal's abort;
+ * an ask() after a stop() starts anew: the run went on after its sources had been told (D122). */
 export function sourcesReader<T>(read: (signal: AbortSignal) => Promise<T>, write: (v: T) => void, signal: AbortSignal) {
   let own = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -29,7 +30,8 @@ export function sourcesReader<T>(read: (signal: AbortSignal) => Promise<T>, writ
   const later = (ms: number) => { clearTimeout(timer); timer = setTimeout(go, ms); };
   const stop = () => { clearTimeout(timer); own.abort(); };
   const ask = () => {
-    if (own.signal.aborted) return;
+    if (signal.aborted) return;
+    if (own.signal.aborted) { own = new AbortController(); busy = false; }
     owed = true;
     failures = 0;
     if (!busy) later(SETTLE);

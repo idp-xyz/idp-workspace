@@ -87,6 +87,21 @@ export function runFailure(code: string, message: string): string {
   }
 }
 
+/** why a run did not take what the member said to it (D121): the words stay in the box. An idp-host that does not know the route answers 404 without a code
+ * of its own; no answer at all leaves it open whether the words arrived, and the next try carries the same key */
+export function notTaken(e: unknown): string {
+  if (!(e instanceof ApiError)) return '没有连上服务器，请再按一次；已经送到的不会重复';
+  switch (e.code) {
+    case 'RUN_ENDED': return '这次运行刚结束，再按一次就作为新消息发出';
+    case 'RUN_ENDING': return '这次运行正要结束，等它结束后再发';
+    case 'MESSAGE_NOT_TAKEN': return '这个助手运行时不收新消息，请等它结束';
+    case 'MESSAGE_LIMIT': return '这次运行里已经插了太多话，请等它结束';
+    case 'HTTP_404': return '当前版本还不支持在运行中插话，请等它结束再发';
+    case 'INVALID': return '这段话发不出去：最多 16,000 个字符，只能是文字';
+    default: return friendly(e, '插话失败');
+  }
+}
+
 /** why a report did not go, in the member's words: idp-cmi takes twenty reports an hour of a member (RATE_LIMITED), anything else is told as any failure */
 export function reportFailure(e: unknown): string {
   if (e instanceof ApiError && e.status === 429 && e.code === 'RATE_LIMITED') return '报错太频繁：每小时最多 20 次，请稍后再试';

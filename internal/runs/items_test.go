@@ -258,6 +258,42 @@ func TestTheItemIsRunningAgainAfterTheDecision(t *testing.T) {
 	}
 }
 
+// D122: what the member says to a run that waits for their decision confirms nothing: the item goes on waiting, with its due time.
+func TestAMessageToAWaitingRunLeavesItsItemWaiting(t *testing.T) {
+	const said = `{"type":"CUSTOM","name":"idp.host/message.received","value":{"messageId":"msg_1","content":"use the other account"}}`
+	s := newResumable(t, false, paused(time.Now().Add(time.Minute)), []string{said, said})
+	s.release()
+	store, done := follow(t, s, 200*time.Millisecond)
+	waitFor(t, "the follower to end", ended(done))
+	all := store.all()
+	if len(all) != 2 || !strings.HasSuffix(all[0].Title, stateAwaiting) || all[0].DueAt == nil || !strings.HasSuffix(all[1].Title, stateUnavailable) {
+		t.Errorf("%+v", all)
+	}
+	// the decision, not the message, sets it going again; the message is in no item
+	s = newResumable(t, false, paused(time.Now().Add(time.Minute)), join([]string{said, `{"type":"CUSTOM","name":"idp.host/confirmation.decided"}`, `{"type":"RUN_STARTED"}`,
+		`{"type":"CUSTOM","name":"idp.host/message.delivered","value":{"messageId":"msg_1","step":2}}`}, says("ok"), []string{`{"type":"RUN_FINISHED"}`}))
+	s.release()
+	store, done = follow(t, s, time.Second)
+	waitFor(t, "the follower to end", ended(done))
+	all = store.all()
+	if len(all) != 3 || !strings.HasSuffix(all[1].Title, stateRunning) || !strings.HasSuffix(all[2].Title, stateFinished) || all[2].Summary != "ok" || strings.Contains(fmt.Sprintf("%+v", all), "other account") {
+		t.Errorf("%+v", all)
+	}
+}
+
+// D122: a run that went on after an answer, because its member had said something, has two answers and may have told its sources twice: the last ones count.
+func TestTheLastAnswerAndTheLastSourcesOfARunCount(t *testing.T) {
+	told := func(n int) string {
+		return fmt.Sprintf(`{"type":"CUSTOM","name":"idp.host/run.sources","value":{"sources":[{"n":%d,"title":"t","url":"https://a.example/","cited":true}],"unverifiedCitations":[],"droppedInvalid":0}}`, n)
+	}
+	srv := host(t, join([]string{`{"type":"RUN_STARTED"}`}, says("the first answer"), []string{told(1), `{"type":"CUSTOM","name":"idp.host/message.delivered","value":{"messageId":"msg_1","step":2}}`},
+		says("the second answer"), []string{told(2), `{"type":"RUN_FINISHED"}`})...)
+	out, err := (&Follower{Endpoint: srv.URL}).read(t.Context(), Run{RunID: "run_1", Token: "tok"}, 0, "", nil)
+	if err != nil || out.text != "the second answer" || out.sources == nil || len(out.sources.sources) != 1 || out.sources.sources[0].N != 2 {
+		t.Errorf("%+v %v", out, err)
+	}
+}
+
 // The run is said to go on while it goes on, not when it has ended.
 func TestTheItemIsRunningBeforeTheRunEnds(t *testing.T) {
 	s := newResumable(t, false, paused(time.Now().Add(time.Minute)), []string{`{"type":"RUN_STARTED"}`})

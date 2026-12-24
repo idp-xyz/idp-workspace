@@ -340,9 +340,12 @@ button.side-toggle { display: none; }
 .chat-welcome p { margin: 0; line-height: 1.75; text-wrap: balance; }
 .turn.user { display: flex; justify-content: flex-end; }
 /* the member's words: a tint of their colour, so that a long message does not outweigh the answer */
-.turn.user .bubble { --bubble: color-mix(in srgb, var(--me) 6%, var(--soft)); max-width: 80%; box-sizing: border-box; background: var(--bubble); color: var(--ink); padding: 10px 14px; border-radius: 18px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
-:root[data-theme="dark"] .turn.user .bubble { --bubble: color-mix(in srgb, var(--me) 55%, var(--card)); }
+:is(.turn.user, .said) .bubble { --bubble: color-mix(in srgb, var(--me) 6%, var(--soft)); max-width: 80%; box-sizing: border-box; background: var(--bubble); color: var(--ink); padding: 10px 14px; border-radius: 18px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+:root[data-theme="dark"] :is(.turn.user, .said) .bubble { --bubble: color-mix(in srgb, var(--me) 55%, var(--card)); }
 .bubble .file-chip { background: var(--card); }
+/* what the member said while the run went on (D121): the same words on the same side, with what became of them under it */
+.said { display: grid; justify-items: end; gap: 4px; }
+.said-fate { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 10px; font-size: 12px; }
 .transcript > .turn.assistant { max-width: var(--wide); }
 .answer { display: grid; grid-template-columns: minmax(0, 1fr) min(var(--read), 100%) minmax(0, 1fr); row-gap: 12px; }
 .answer > * { grid-column: 2; min-width: 0; }

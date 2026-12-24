@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"idp-workspace/adapters/store/postgres"
 	"idp-workspace/internal/authorization"
@@ -163,6 +164,65 @@ func (a *API) runCancel(r *http.Request, p authorization.Principal) (int, any, e
 	return status, out, err
 }
 
+// What a member says to a run in progress (D120), in idp-host's limits: a character is at most twelve bytes of JSON (a surrogate pair, escaped).
+const (
+	runMessageCharacters = 16_000
+	runMessageBytes      = 12*runMessageCharacters + 1<<10
+	runMessageKey        = 128
+)
+
+// decodeRunMessage reads {"content": "..."} and nothing else; what it returns is what is sent. A refusal repeats nothing of the content.
+func decodeRunMessage(body io.Reader) (content string, err error) {
+	refused := func(why string) (string, error) {
+		return "", transport.Fail(http.StatusUnprocessableEntity, "INVALID", why)
+	}
+	raw, err := transport.ReadBounded(body, runMessageBytes)
+	if errors.Is(err, transport.ErrTooLarge) {
+		return refused("content is at most 16000 characters")
+	}
+	if err != nil || !json.Valid(raw) {
+		return "", transport.Fail(http.StatusBadRequest, "BAD_REQUEST", "the body is not a JSON object")
+	}
+	var in struct {
+		Content string `json:"content"`
+	}
+	if err := decodeRaw(raw, &in); err != nil {
+		return "", err
+	}
+	switch {
+	case !utf8.Valid(raw) || strings.ContainsRune(in.Content, 0):
+		return refused("content must be text: UTF-8, without NUL")
+	case strings.TrimSpace(in.Content) == "":
+		return refused("content is required")
+	case utf8.RuneCountInString(in.Content) > runMessageCharacters:
+		return refused("content is at most 16000 characters")
+	}
+	return in.Content, nil
+}
+
+// runMessage passes on what the member says to their run in progress (D120): the message is idp-host's to keep, to hand to the run and to refuse. The
+// caller's Idempotency-Key goes along, so that another try is not a second message. The log has the length, never the words.
+func (a *API) runMessage(r *http.Request, p authorization.Principal) (int, any, error) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if n := utf8.RuneCountInString(key); n < 1 || n > runMessageKey {
+		return 0, nil, transport.Fail(http.StatusUnprocessableEntity, "INVALID", "Idempotency-Key is required, at most 128 characters")
+	}
+	content, err := decodeRunMessage(r.Body)
+	if err != nil {
+		return 0, nil, err
+	}
+	run := r.PathValue("run")
+	ds, err := a.relayed(r, p, "id", run)
+	if err != nil {
+		return 0, nil, err
+	}
+	status, out, err := relayJSON(r.Context(), ds, p, http.MethodPost, "/v1/runs/"+url.PathEscape(run)+"/messages", map[string]string{"content": content}, key)
+	if err == nil {
+		a.Log.Info("message to a run relayed", "run", run, "characters", utf8.RuneCountInString(content), "subject", p.Subject)
+	}
+	return status, out, err
+}
+
 func (a *API) threadMessages(r *http.Request, p authorization.Principal) (int, any, error) {
 	thread := r.PathValue("thread")
 	ds, err := a.relayed(r, p, "threadId", thread)
@@ -278,9 +338,10 @@ func (a *API) runEvents(w http.ResponseWriter, r *http.Request) {
 // relayJSON sends one request to idp-host for the member and returns idp-host's answer as the
 // workspace's own: the status and the JSON body pass through; a refusal keeps idp-host's code and message
 // (they describe the run: NOT_FOUND, CONFLICT, INVALID) but not its address. 401 from idp-host is not the
-// member's session: it is the workspace's credential that was refused.
-func relayJSON(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any) (int, json.RawMessage, error) {
-	return relayWithin(ctx, ds, p, method, path, body, relayTimeout(ds), hostProblem)
+// member's session: it is the workspace's credential that was refused. key, when there is one, is the
+// caller's Idempotency-Key: no other header of a request is passed on.
+func relayJSON(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any, key ...string) (int, json.RawMessage, error) {
+	return relayWithin(ctx, ds, p, method, path, body, relayTimeout(ds), hostProblem, key...)
 }
 
 func relayTimeout(ds *dispatch.Downstream) time.Duration {
@@ -291,7 +352,7 @@ func relayTimeout(ds *dispatch.Downstream) time.Duration {
 }
 
 // relayWithin is relayJSON with a time of its own and its own reading of a refusal.
-func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any, timeout time.Duration, problem func(int, []byte) error) (int, json.RawMessage, error) {
+func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.Principal, method, path string, body any, timeout time.Duration, problem func(int, []byte) error, key ...string) (int, json.RawMessage, error) {
 	token, err := ds.Bearer(p)
 	if err != nil {
 		return 0, nil, transport.Fail(http.StatusBadGateway, "TARGET_UNAVAILABLE", "no credential for idp-host: "+err.Error()).Because(err)
@@ -311,6 +372,9 @@ func relayWithin(ctx context.Context, ds *dispatch.Downstream, p authorization.P
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	for _, k := range key {
+		req.Header.Set("Idempotency-Key", k)
+	}
 	hc := ds.HTTP
 	if hc == nil {
 		hc = http.DefaultClient

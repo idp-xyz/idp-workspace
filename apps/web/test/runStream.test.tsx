@@ -220,7 +220,8 @@ describe('the lost connection (N5)', () => {
     expect(button('重试')).toBeNull();
     expect(screen.queryByText('运行中')).toBeNull();
     expect(document.querySelector('.spinner')).toBeNull();
-    expect((screen.getByLabelText('发送') as HTMLButtonElement).disabled).toBe(true); // the run may still go on
+    expect(screen.queryByLabelText('发送')).toBeNull(); // the run may still go on: no new question (D121: what is typed is said to the run)
+    expect((screen.getByLabelText('插话') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button('重新连接')!);
     await pass(10);
     expect(conns).toHaveLength(n + 1);

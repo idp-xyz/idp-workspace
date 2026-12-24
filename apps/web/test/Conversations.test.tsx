@@ -126,7 +126,8 @@ describe('Conversations', () => {
     expect(screen.getByText('等待确认')).toBeTruthy();
     expect(screen.getByText(/过期视为拒绝/)).toBeTruthy();
     expect(screen.getByText('等待你的决定')).toBeTruthy();
-    expect((screen.getByLabelText('发送') as HTMLButtonElement).disabled).toBe(true); // one run at a time in a conversation
+    expect(screen.queryByLabelText('发送')).toBeNull(); // one run at a time in a conversation: what is typed now is said to this one (D121)
+    expect((screen.getByLabelText('插话') as HTMLButtonElement).disabled).toBe(true); // nothing typed
     fireEvent.click(allow);
     await waitFor(() => expect(calls.decide).toEqual([['ws_1', 'c7', 'confirm']]));
     await screen.findByText('Imported.');

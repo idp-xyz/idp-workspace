@@ -305,6 +305,13 @@ paths:
   /v1/workspaces/{ws}/runs/{run}/cancel:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
     post: {summary: 'Ask idp-host to cancel the run. ws-member', responses: {'200': {description: 'the run'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}
+  /v1/workspaces/{ws}/runs/{run}/messages:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
+    post:
+      summary: 'D120: say something to a run in progress that the caller started; idp-host (idp.telos.host 1.25.0) keeps it and hands it to the run where its next step begins. Idempotency-Key is required and passed on: another try with the same key and content is the same message. It decides nothing: a tool call that waits for a confirmation goes on waiting. idp-host''s refusals keep their status and code: 404 NOT_FOUND, 409 RUN_ENDED, RUN_ENDING, MESSAGE_NOT_TAKEN, MESSAGE_LIMIT or CONFLICT (the key was used for another content), 422 INVALID; 404 HTTP_404 is an idp-host that does not have the route. ws-member'
+      parameters: [{name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}]
+      requestBody: {required: true, description: 'read strictly and written again before it is sent on; never logged', content: {application/json: {schema: {type: object, additionalProperties: false, required: [content], properties: {content: {type: string, minLength: 1, maxLength: 16000}}}}}}
+      responses: {'202': {description: '{messageId, runId, state: waiting, createdAt}'}, '200': {description: 'said before with this key: the same, state waiting, delivered (with step) or undelivered'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
   /v1/workspaces/{ws}/runs/{run}/surface:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
     get: {summary: '1.8.0 (D53): the last refresh of the run''s surface that idp-host keeps, as it answers it; 204 when it keeps none (the surface was never refreshed: the run''s events hold it). Like the events, it asks only that the run is the caller''s own. ws-member', responses: {'200': {description: 'SurfaceView of idp.telos.host: {snapshot, bound, asOf}'}, '204': {description: 'never refreshed, or idp-host no longer has it'}, '404': {$ref: '#/components/responses/Error'}, '410': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}}

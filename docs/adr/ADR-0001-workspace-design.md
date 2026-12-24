@@ -1375,3 +1375,25 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 **升级与回滚**：没有迁移。按 `outcome="unavailable"` 看凭据失败的查询、按 502 看签名失败的查询、按 `path` 查这两条日志的，都要改。告警规则在新版本上线之后装；先装也不会误报，只是 `IdpWorkspaceSigningFailed` 不会响。
 
 **红与拿掉实验**：`TestTheCauseOfACallNamesTheAddressAndNotThePath`、`TestAFailureBeforeTheTargetIsNotTheTargets`、`TestAFailedRequestIsLoggedUnderItsRoute`、`TestWhyARunsEventsAreNotRelayedNamesNoPath`、`TestARunThatCannotBeReadIsLoggedWithoutTheAddressesPath`、`TestThePurgesLogNamesNoTenant`，集成测试 `TestAFileTicketThatIsNotSignedIsTheWorkspacesFailure`、`TestAMissingCredentialIsNotTheTargetsFailure`、`TestAFailedRequestAboutARunIsLoggedWithoutTheRun`、`TestAFileThatCannotBeReadIsLoggedWithoutTheFile`、`TestAnErasuresLogNamesNoFile`（PostgreSQL），以及 promtool 里"目标真的挂了而凭据也在失败"与新告警的两个用例，都先在改之前的代码或规则上红过；"只有凭据失败时不怪目标"在旧规则上本来就绿，是护栏。`TestACallerIsToldTheSystemsNameAndNotItsAddress` 里两行原来找的是解析不了的地址的路径（`/%zz`），改成只找主机。逐个拿掉都有用例红：状态表里的 `INTERNAL`；`noCredential` 与 webhook 密钥两处的记号；`Outcome()` 里的 `INTERNAL`；两个分母各自的排除；新规则的前后两半；两条日志各自的模板；`unmatched`；`*url.Error` 的写法；每一条日志里的 `transport.Cause`；日志里的 `outcome`；`Outcomes` 里的两个新值。
+
+## 54. D120–D122：运行中插话（ST-3 批，2026-12-24 决策人决定做；设计在平台仓库 `docs/adr/host-steering-delegation-design.md` 第 1.8 节，idp-host 的一半是那里的 D400–D406）
+
+运行进行时成员只能等它结束，或者停掉重来。现在可以对它说话：idp-host 存下这句话，在下一步开始时交给模型。这里是成员看得见的一半：一个转发的路由、输入框、历史里的位置。没有迁移，没有新依赖；`idp.telos.workspace` 契约不变（停止、确认、插话这些转发的路由只写在 `api/openapi.yaml` 里，契约的 schema 里没有它们）。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D120 | **`POST /v1/workspaces/{ws}/runs/{run}/messages` 转给 idp-host 的 `POST /v1/runs/{run}/messages`**，与停止、确认同一套检查（`relayed`：是成员，而且运行是这个成员从这个工作空间发起的），用成员自己的凭据。`Idempotency-Key` 必填（1–128 个字符）并原样带上，是 `relayJSON` 唯一会转的请求头。体只认 `content`：别的字段、体后面还有东西是 400；空白、NUL、不是 UTF-8、超过 16,000 个字符是 422 `INVALID`；这些都在查运行之前、发出任何请求之前。idp-host 的状态码与代码原样回来。日志只记运行、字符数与成员 | 应用令牌进不了这个 mux（401），桥也没有这个消息：应用不能替成员说话，否则它可以让成员"亲手写下"一个地址。键不带过去，网络断一下再按一次就是两句话。上限在这里再查一遍，是为了不把几兆的体转出去；读入的上限按最坏的写法算（一个字符 12 字节：转义的代理对） |
+| D121 | **运行中输入框可用，按钮是"插话"**，还没有运行号时不可发。键在成员第一次发这句话时生成，跟着"这次运行 + 这句话"，直到知道运行收下了才换：网络错误或 502 之后再按，是同一条。**知道收下有两条路**：请求的应答，或事件流里的 `message.received`（应答丢了也会来），哪个先到都把输入框清空。**被拒绝时草稿一律留在框里**，每个代码一句话；不自动改成新消息。状态写在这句话下面："等下一步开始时送达"、"等你处理完上面的确认后送达"、"等子智能体结束后送达"、"已送达"、"没有赶上这次运行"；最后一种旁边有"作为新消息发送"，由成员点，点过（后面有同样文字的提问）就不再给。附件在运行中不可用，提示写在框下，不只在悬停里 | 自动转成新消息，页面多半还没收到终止事件，会话也还被占着。应答丢了而事件到了时不清空，运行一结束，同一句话再按一次就会作为新问题又发一遍。idp-host 旧版本没有这个路由，答的是纯文本的 404，转出来是 `HTTP_404`，与"运行不是你的"（`NOT_FOUND`）分得开，所以能说"当前版本还不支持" |
+| D122 | **插的话属于它所在的那一轮，不开新的一轮，也不计数**（`turnsFromMessages` 按第几条提问找第几次运行，照旧算会从那条起全部错位）。第 1 步就送达的排在任何助手消息之前，由它开出那一轮。实时与历史都放在送达它的那一步开始的地方，刷新后不跳；没送达的在这一轮末尾，刷新后从运行的 `undeliveredMessages` 来。按消息号去重：应答、事件、重放说的是同一条。<br>**顺带两处**：已结束的运行里没有结果的工具调用显示"未执行"，原来是"调用中"，实时与历史一样；成员在等确认时插话，收件箱的条目仍是"等待确认"、到期时间还在（`internal/runs` 原来把任何别的事件都当成运行继续了）。<br>**回答之后又继续的运行**有两段回答、两次 `run.sources`：最后一次算数，继续之后到第二次之前，来源标"尚未核对"，新的来源照样在写的过程中读 | "没有送达"是推出来的，页面不另存：运行到了最后的事件而没有 `message.delivered`，就是没有送达。以中断结束的 `RUN_FINISHED` 不是最后的事件 |
+
+**知道并接受的**：
+- 成员按了两次而第一次其实到了：第二次带同一个键，idp-host 答 200，页面上仍是一条。在两个标签页里各说一遍同样的话，是两条。
+- 网络错误之后刷新页面，键就没有了；运行还在的话，事件会把已经收下的那句画出来，成员看得到它到了没有。
+- "作为新消息发送"按文字判断有没有问过：成员后来自己问了一字不差的同一句，按钮也不再出现。
+- 从对话里发问（重试、作为新消息发送）不再清掉输入框里正写着的草稿与附件；原来会。
+- 收件箱的条目不提插的话，摘要仍是最后一段回答。
+- 主包大了 1460 字节（gzip；`023f2ca` 是 122013，加上这一批是 123473）。照 D47 以来的做法记进 `size-baseline.json`：它不是界面渲染器的，给渲染器留的 3 kB 不动。
+
+**升级与回滚**：先升 Workspace，再升 idp-host：旧的 Workspace 会在成员从别处插话时把等确认的条目错标成运行中，还会把历史里插的话当成新的一轮。反过来先升 Workspace 没有害处：按"插话"得到"当前版本还不支持"，草稿还在。回滚本服务不需要数据库；idp-host 先回滚。
+
+**红与拿掉实验**：`TestRelayJSONPassesTheKeyOnlyWhereThereIsOne`、`TestAMessageToARunIsReadStrictly`、`TestAMessageToAWaitingRunLeavesItsItemWaiting`，集成测试 `TestAMemberSaysSomethingToTheirRun`（PostgreSQL），页面的 `apps/web/test/steering.test.tsx`。每一处控制都逐个拿掉过，都有用例红；第一轮有八处不红（换了运行或收到别的标签页的话时的键、迟到的应答、拒绝之后接着读、焦点、别的会话里的输入框、已有的草稿、停在半路的来源读取），各补了用例。`TestTheLastAnswerAndTheLastSourcesOfARunCount` 本来就绿，是护栏。改了两处旧断言（`Conversations.test.tsx`、`runStream.test.tsx`）：运行中按钮叫"插话"，不再是停用的"发送"。

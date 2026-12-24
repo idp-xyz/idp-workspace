@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/dispatch"
@@ -91,6 +92,61 @@ func TestRelayJSONWithoutACredential(t *testing.T) {
 	var pb *transport.Problem
 	if !asProblem(err, &pb) || pb.Code != "TARGET_UNAVAILABLE" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// D120: the caller's Idempotency-Key is the only header that goes along, and only where it was given.
+func TestRelayJSONPassesTheKeyOnlyWhereThereIsOne(t *testing.T) {
+	var got http.Header
+	ds := hostDouble(t, func(w http.ResponseWriter, r *http.Request) { got = r.Header })
+	p := authorization.Principal{Token: "x"}
+	for _, key := range [][]string{{"key-1"}, nil} {
+		if _, _, err := relayJSON(context.Background(), ds, p, http.MethodPost, "/v1/runs/ws_1/messages", map[string]string{"content": "hi"}, key...); err != nil {
+			t.Fatal(err)
+		}
+		if have := got.Values("Idempotency-Key"); strings.Join(have, "|") != strings.Join(key, "|") {
+			t.Errorf("idp-host saw the keys %q, want %q", have, key)
+		}
+	}
+}
+
+// D120: a message is checked before the run is looked up and before anything is sent (the API of this test has neither a store nor an idp-host).
+func TestAMessageToARunIsReadStrictly(t *testing.T) {
+	const most = 16_000
+	content := func(s string) string { b, _ := json.Marshal(map[string]string{"content": s}); return string(b) }
+	escaped := func(n int) string { return `{"content":"` + strings.Repeat(`\ud83d\ude00`, n) + `"}` }
+	for name, c := range map[string]struct {
+		key, body string
+		status    int
+		code      string
+	}{
+		"no key":                   {"", content("SECRET"), 422, "INVALID"},
+		"a key of blanks":          {"  ", content("SECRET"), 422, "INVALID"},
+		"a key too long":           {strings.Repeat("k", 129), content("SECRET"), 422, "INVALID"},
+		"no body":                  {"k", "", 400, "BAD_REQUEST"},
+		"not an object":            {"k", `"SECRET"`, 400, "BAD_REQUEST"},
+		"another field":            {"k", `{"content":"SECRET","attachments":[]}`, 400, "BAD_REQUEST"},
+		"content of another type":  {"k", `{"content":["SECRET"]}`, 400, "BAD_REQUEST"},
+		"something after the body": {"k", content("SECRET") + `{}`, 400, "BAD_REQUEST"},
+		"no content":               {"k", `{}`, 422, "INVALID"},
+		"blank content":            {"k", content(" \n\t　"), 422, "INVALID"},
+		"NUL":                      {"k", content("SECRET\x00"), 422, "INVALID"},
+		"not UTF-8":                {"k", "{\"content\":\"SECRET\xff\"}", 422, "INVALID"},
+		"a character too many":     {"k", content(strings.Repeat("字", most+1)), 422, "INVALID"},
+		"a body without an end":    {"k", content(strings.Repeat("SECRET", 100_000)), 422, "INVALID"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/workspaces/us-ops/runs/ws_1/messages", strings.NewReader(c.body))
+		r.Header.Set("Idempotency-Key", c.key)
+		_, _, err := (&API{Log: slog.Default()}).runMessage(r, authorization.Principal{Subject: "bob"})
+		var pb *transport.Problem
+		if !asProblem(err, &pb) || pb.Status != c.status || pb.Code != c.code || strings.Contains(pb.Message, "SECRET") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, body := range map[string]string{"the longest": content(strings.Repeat("字", most)), "the longest, escaped": escaped(most)} {
+		if got, err := decodeRunMessage(strings.NewReader(body)); err != nil || utf8.RuneCountInString(got) != most {
+			t.Errorf("%s: %d characters, %v", name, utf8.RuneCountInString(got), err)
+		}
 	}
 }
 

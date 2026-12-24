@@ -573,7 +573,8 @@ func (f *Follower) read(ctx context.Context, r Run, after int64, text string, fi
 
 // readWith is read that tells note, as soon as it has read one, which files were withheld and which positions are unopenable so far in this pass.
 // resumed, if set, is called once, when the run goes on after an interruption: at the first event after it that is neither a decision (a run that asked
-// for two confirmations still waits after the first; idp-host sends RUN_STARTED once none is left) nor the run's end.
+// for two confirmations still waits after the first; idp-host sends RUN_STARTED once none is left), nor what the member said to the waiting run (D122: it
+// confirms nothing), nor the run's end.
 func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int), resumed func()) (outcome, error) {
 	rest := "/events"
 	if after > 0 {
@@ -627,7 +628,8 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 		if json.Unmarshal([]byte(raw), &ev) != nil {
 			continue
 		}
-		if resumed != nil && id > after && ev.Type != "RUN_FINISHED" && ev.Type != "RUN_ERROR" && (ev.Type != "CUSTOM" || ev.Name != "idp.host/confirmation.decided") {
+		if resumed != nil && id > after && ev.Type != "RUN_FINISHED" && ev.Type != "RUN_ERROR" &&
+			(ev.Type != "CUSTOM" || (ev.Name != "idp.host/confirmation.decided" && ev.Name != "idp.host/message.received")) {
 			resumed()
 			resumed = nil
 		}
@@ -668,7 +670,7 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 				}
 			case "idp.host/run.sources":
 				// D29: the host's list is read again here, field by field, before anything is kept; the last
-				// event wins (the host sends one), and one with nothing valid in it leaves no sources
+				// event wins (the host sends a second one when the run went on after an answer), and one with nothing valid in it leaves no sources
 				out.sources = nil
 				srcs, unverified, _ := workspace.ParseRunSources(ev.Value)
 				know, _ := workspace.ParseKnowledgeSources(ev.Value)

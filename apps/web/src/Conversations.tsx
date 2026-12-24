@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
+import type { ChangeEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
+import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
 import { connectionPath } from './connections.ts';
-import { friendly, isGone, lostWords, runFailure, streamRefusal } from './errors.ts';
+import { friendly, isGone, lostWords, notTaken, runFailure, streamRefusal } from './errors.ts';
 import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
 import { forgetThread, launchable } from './Launcher.tsx';
 import { TRIES, backoff } from './retry.ts';
@@ -12,7 +13,7 @@ import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
 import type { Surfaces } from './SurfaceBlock.tsx';
 import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
-import { attachmentsOf, applyEvent, assistantText, evidenceOf, isTerminal, newAssistantTurn, numbersCame, pendingConfirmations, putSurface, turnsFromMessages, unchecked, withRunFiles } from './agent/events.ts';
+import { attachmentsOf, applyEvent, assistantText, evidenceOf, isTerminal, newAssistantTurn, numbersCame, pendingConfirmations, putSurface, turnsFromMessages, unchecked, withRunFiles, withSaid } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, SurfacePatch, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, ConversationDeletion, InstalledApp, MemberFile, Workspace } from './types.ts';
 
@@ -117,6 +118,11 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   const follow = useRef<AbortController | null>(null);
   // ends the wait before the next connection to the run that is followed: a decision, a stop, the member's "connect again"
   const hurry = useRef<(() => void) | null>(null);
+  // changes the turn that is followed, in the reading of its events and on the page
+  const amend = useRef<((runId: string, f: (t: AssistantTurn) => AssistantTurn) => void) | null>(null);
+  // what the member says to the run in progress and the run is not known to have (D121): its key is kept for the next try
+  const saying = useRef<{ runId: string; text: string; key: string } | null>(null);
+  const [sending, setSending] = useState(false);
   const skipLoad = useRef<string | null>(null);
   const turnsRef = useRef<Turn[]>([]);
   const [connTitles, setConnTitles] = useState<Record<string, string> | null>(null);
@@ -227,6 +233,14 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     follow.current?.abort();
     follow.current = null;
     hurry.current = null;
+    amend.current = null;
+  }, []);
+
+  /** the run has these words of the member's: they leave the box, and the next message has a key of its own */
+  const taken = useCallback((runId: string, text: string) => {
+    if (saying.current?.runId !== runId || saying.current.text !== text) return;
+    saying.current = null;
+    setDraft((cur) => (cur.trim() === text ? '' : cur));
   }, []);
 
   // D47, D57: the surfaces of the history are read again - the last refresh idp-host keeps, else the run's events - each with its own abort, and written
@@ -282,6 +296,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     let turn = start;
     const put = (f: (t: AssistantTurn) => AssistantTurn) => setTurns((ts) => ts.map((x, i) => (i === index && x.kind === 'assistant' && x.runId === runId ? f(x) : x)));
     const show = () => { const t = turn; put(() => t); };
+    amend.current = (id, f) => { if (id === runId) { turn = f(turn); put(f); } };
     // D84: written into the turn and onto the page, each by itself: the page also holds what the member decided and that the run is lost
     const sources = sourcesReader((signal) => api.run(ws.name, runId, signal), (run) => {
       const evidence = unchecked(evidenceOf(run)); // a run that completes at this moment has its verdicts already; the event brings them
@@ -302,8 +317,10 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           await api.runEvents(ws.name, runId, from, (ev, id) => {
             if (ctrl.signal.aborted) return;
             if (ev.type === 'RUN_ERROR' && ev.code === 'ERASED') { ctrl.abort(); gone(thread); return; }
+            const before = turn.waiting;
             turn = applyEvent(turn, ev, id);
             show();
+            if (ev.name === 'idp.host/message.received' && turn.waiting !== before) taken(runId, turn.waiting!.at(-1)!.text); // though the request seemed to fail
             if (ev.type === 'RUN_ERROR') sources.last(); // no check comes: what it found in its last moments would be seen only after a reload
             else if (turn.status === 'done' || (ev.type === 'CUSTOM' && ev.name === 'idp.host/run.sources')) sources.stop();
             else if (numbersCame(ev)) sources.ask();
@@ -332,7 +349,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
         if (ctrl.signal.aborted) return;
       }
     })();
-  }, [api, ws, stopFollowing, refreshList, gone]);
+  }, [api, ws, stopFollowing, refreshList, gone, taken]);
 
   // the history of the selected conversation, and the run still going at its end
   useEffect(() => {
@@ -385,8 +402,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     if (!agent || busy) return;
     const question = text.trim();
     if (!question) return;
-    setDraft('');
-    setAttached([]);
+    if (text === draft) { setDraft(''); setAttached([]); } // what the box holds goes; a question sent from the transcript leaves it alone
     const input: Record<string, unknown> = { message: question };
     if (agent.files && files.length) input[agent.files.field] = agent.files.multi ? files.map((f) => f.id) : files[0].id;
     const index = turnsRef.current.length + 1;
@@ -412,7 +428,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     } catch (e) {
       if (isGone(e) && threadId) { // the conversation was deleted (in another tab): the question is kept for the new conversation this leaves
         gone(threadId);
-        setDraft(question);
+        setDraft((cur) => cur || question);
         return;
       }
       const message = friendly(e);
@@ -456,6 +472,26 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
       notify('已请求停止', 'info');
     } catch (e) {
       notify(friendly(e, '停止失败'), 'error');
+    }
+  };
+
+  /** says it to the run that is in progress (D121): the words leave the box when the run has them, and stay there when it does not take them */
+  const say = async (runId: string, words: string) => {
+    const text = words.trim();
+    if (!text) return;
+    if (saying.current?.runId !== runId || saying.current.text !== text) saying.current = { runId, text, key: crypto.randomUUID() };
+    setSending(true);
+    try {
+      const { messageId } = await api.sayToRun(ws.name, runId, text, saying.current.key);
+      amend.current?.(runId, (t) => withSaid(t, { id: messageId, text }));
+      taken(runId, text);
+      hurry.current?.();
+    } catch (e) {
+      if (isGone(e) && threadId) { gone(threadId); return; }
+      notify(notTaken(e), 'error');
+      if (e instanceof ApiError) hurry.current?.(); // the server is there: what it knows of the run's end is read now
+    } finally {
+      setSending(false);
     }
   };
 
@@ -564,10 +600,12 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           )}
           {turns.map((t, i) => (t.kind === 'user'
             ? <div key={`u${i}`} className="turn user"><div className="bubble">{t.text}{t.files && t.files.length > 0 && <div className="attached">{t.files.map((n, k) => <span key={k} className="file-chip">📎 {n}</span>)}</div>}</div></div>
-            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onReconnect={() => hurry.current?.()} onDownload={download} surfaces={surfaces} />))}
+            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onReconnect={() => hurry.current?.()} onDownload={download} surfaces={surfaces}
+              asked={(text) => turns.slice(i + 1).some((x) => x.kind === 'user' && x.text === text.trim())} onAsk={busy || !shownAgent ? undefined : (text) => void send(shownAgent, text)} />))}
           {!loading && current && !shownAgent && <p className="error" role="alert">这个对话的智能体（{current.app} / {current.action}）已不在本工作空间提供，无法在这里继续；请开一个新对话。</p>}
         </div>
-        <Composer agent={shownAgent} disabled={busy || !shownAgent || uploading} draft={draft} setDraft={setDraft} onSend={(text) => send(shownAgent, text, attached)}
+        <Composer agent={shownAgent} during={busy} sending={sending} disabled={!shownAgent || (busy ? sending || !live.runId : uploading)} draft={draft} setDraft={setDraft}
+          onSend={(text) => (busy ? say(live.runId, text) : send(shownAgent, text, attached))}
           attached={attached} uploading={uploading} onAttach={attach} onDetach={(id) => setAttached((cur) => cur.filter((f) => f.id !== id))} />
       </section>
     </div>
@@ -579,11 +617,14 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
 const PaperClip = () => <svg width={20} height={20} viewBox="0 0 20 20" aria-hidden="true"><path d="m16.5 9.3-6.6 6.6a4 4 0 0 1-5.7-5.7l7-7a2.7 2.7 0 0 1 3.8 3.8l-6.9 6.9a1.3 1.3 0 0 1-1.9-1.9l6.2-6.1" /></svg>;
 
 interface ComposerProps {
-  agent: ChatAgent | null; disabled: boolean; draft: string; setDraft(v: string): void; onSend(text: string): Promise<void>;
+  /** during: a run is in progress, and what is sent is said to it (D121) */
+  agent: ChatAgent | null; during: boolean; sending: boolean; disabled: boolean; draft: string; setDraft(v: string): void; onSend(text: string): Promise<void>;
   attached?: MemberFile[]; uploading?: boolean; onAttach?(files: FileList | null): void; onDetach?(id: string): void;
 }
 
-function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], uploading = false, onAttach, onDetach }: ComposerProps) {
+const FILES_LATER = '文件要等这次运行结束再发';
+
+function Composer({ agent, during, sending, disabled, draft, setDraft, onSend, attached = [], uploading = false, onAttach, onDetach }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const pick = (e: ChangeEvent<HTMLInputElement>) => { onAttach?.(e.target.files); e.target.value = ''; };
@@ -593,7 +634,7 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
-  const submit = (e: FormEvent) => { e.preventDefault(); if (!disabled) void onSend(draft); };
+  const submit = (e: FormEvent) => { e.preventDefault(); if (!disabled) void onSend(draft); if (during) ref.current?.focus(); };
   const key = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!disabled) void onSend(draft); }
   };
@@ -611,23 +652,31 @@ function Composer({ agent, disabled, draft, setDraft, onSend, attached = [], upl
         {agent?.files && (
           <>
             <input ref={picker} type="file" hidden accept={ACCEPTED_FILES} multiple={agent.files.multi} onChange={pick} aria-label="选择文件" />
-            <button type="button" className="secondary attach" disabled={disabled || uploading} onClick={() => picker.current?.click()} aria-label="附加文件">{uploading ? '上传中…' : <PaperClip />}</button>
+            <button type="button" className="secondary attach" disabled={during || disabled || uploading} title={during ? FILES_LATER : undefined} onClick={() => picker.current?.click()} aria-label="附加文件">{uploading ? '上传中…' : <PaperClip />}</button>
           </>
         )}
-        <textarea ref={ref} rows={1} aria-label="消息" placeholder={agent ? `问 ${agent.contract.title}…` : ''} value={draft} disabled={!agent}
+        <textarea ref={ref} rows={1} aria-label="消息" placeholder={agent ? `问 ${agent.contract.title}…` : ''} value={draft} disabled={!agent} readOnly={during && sending}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={key} />
-        <button type="submit" disabled={disabled || !draft.trim()} aria-label="发送">{disabled ? '运行中…' : '发送'}</button>
+        <button type="submit" disabled={disabled || !draft.trim()} aria-label={during ? '插话' : '发送'}>{during ? '插话' : '发送'}</button>
       </div>
-      <small className="muted hint">Enter 发送，Shift+Enter 换行</small>
+      <small className="muted hint">Enter {during ? '插话' : '发送'}，Shift+Enter 换行{during && agent?.files ? `。${FILES_LATER}` : ''}</small>
     </form>
   );
 }
 
-function AssistantView({ turn, onDecide, onRetry, onCancel, onReconnect, onDownload, surfaces }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onReconnect(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
+/** what the member said to the run while it went on, and what became of it (D121) */
+function SaidView({ text, fate, children }: { text: string; fate: string; children?: ReactNode }) {
+  return <div className="said"><div className="bubble">{text}</div><div className="said-fate muted"><span>{fate}</span>{children}</div></div>;
+}
+
+/** asked: whether the text was asked as a question of its own further down; onAsk asks it, and is absent while nothing can be asked */
+function AssistantView({ turn, onDecide, onRetry, onCancel, onReconnect, onDownload, surfaces, asked, onAsk }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onReconnect(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces; asked(text: string): boolean; onAsk?(text: string): void }) {
   const knowledgeActions = useContext(KnowledgeContext);
   const pending = pendingConfirmations(turn);
   const ev = turn.evidence;
   const running = turn.status === 'running' && !turn.lost;
+  const over = turn.status === 'done' || turn.status === 'failed' || turn.status === 'canceled';
+  const fate = over ? '没有赶上这次运行' : pending.length > 0 ? '等你处理完上面的确认后送达' : turn.children?.length ? '等子智能体结束后送达' : '等下一步开始时送达';
   const cites = useMemo(() => (ev ? citeInfo(turn.runId, ev) : null), [ev, turn.runId]);
   return (
     <div className={`turn assistant status-${turn.status}`}>
@@ -650,6 +699,11 @@ function AssistantView({ turn, onDecide, onRetry, onCancel, onReconnect, onDownl
           </div>
         )}
         {ev && <RunSources sources={ev.sources} knowledgeSources={ev.knowledgeSources} unverified={ev.unverified} unlisted={ev.unlisted} provisional={ev.provisional} anchor={turn.runId} knowledge={knowledgeActions} />}
+        {turn.waiting?.map((w) => (
+          <SaidView key={w.id} text={w.text} fate={fate}>
+            {over && !asked(w.text) && <button type="button" className="secondary" disabled={!onAsk} onClick={() => onAsk?.(w.text)}>作为新消息发送</button>}
+          </SaidView>
+        ))}
         <RunFooter turn={turn} onCancel={onCancel} />
       </div>
     </div>
@@ -686,6 +740,8 @@ function BlockView({ block, streaming, cites, onDecide, onDownload, surfaces }: 
       return <div className="context-chip" title={block.packageId}>依据了 {block.items ?? 0} 条企业知识{block.tokens ? ` · ${block.tokens} tokens` : ''}</div>;
     case 'notice':
       return <div className={`notice ${block.level}`}>{block.text}</div>;
+    case 'said':
+      return <SaidView text={block.text} fate="已送达" />;
     case 'surface':
       return <SurfaceBlock key={block.runId} block={block} surfaces={surfaces} />;
     case 'file':
@@ -698,7 +754,7 @@ function BlockView({ block, streaming, cites, onDecide, onDownload, surfaces }: 
   }
 }
 
-const TOOL_STATE: Record<ToolStep['state'], string> = { running: '调用中', pending: '等待确认', confirmed: '已确认', rejected: '已拒绝', expired: '已过期', denied: '不允许', done: '完成', failed: '失败' };
+const TOOL_STATE: Record<ToolStep['state'], string> = { running: '调用中', pending: '等待确认', confirmed: '已确认', rejected: '已拒绝', expired: '已过期', denied: '不允许', done: '完成', failed: '失败', unanswered: '未执行' };
 
 export function toolLabel(tool: string): string {
   const [server, ...rest] = tool.split('__');

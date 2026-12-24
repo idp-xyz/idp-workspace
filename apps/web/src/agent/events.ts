@@ -17,7 +17,8 @@ export interface HostMessage {
   toolCalls?: { id: string; type?: string; function: { name: string; arguments: string } }[];
   toolCallId?: string;
   error?: string;
-  /** idp.telos.host 1.16.0: "activity" marks the message an activity-delivery run left (content is the activity's JSON text): it is not the agent's words and is not shown (D31 will render activities); the shell never sends it back */
+  /** idp.telos.host 1.16.0: "activity" marks the message an activity-delivery run left (content is the activity's JSON text): it is not the agent's words and is not shown (D31 will render activities); the shell never sends it back.
+   * 1.25.0: "interjection" marks what the member said while the run went on: it opens no turn (D122) */
   kind?: string;
   activityType?: string;
 }
@@ -29,13 +30,15 @@ export interface HostRun {
   attachments?: unknown;
   /** the positions (as sent) of the attachments the assistant could not open (D41) */
   unopenable?: unknown;
+  /** once the run has ended: what the member said to it and no step took, [{messageId, content, createdAt}] (idp.telos.host 1.25.0) */
+  undeliveredMessages?: unknown;
 }
 export interface HostToolCall {
   runId: string; toolCallId: string; tool: string; arguments?: string; state: string;
   confirmationExpiresAt?: string; decidedBy?: string; result?: string; isError?: boolean;
 }
 
-export type ToolState = 'running' | 'pending' | 'confirmed' | 'rejected' | 'expired' | 'denied' | 'done' | 'failed';
+export type ToolState = 'running' | 'pending' | 'confirmed' | 'rejected' | 'expired' | 'denied' | 'done' | 'failed' | 'unanswered';
 export interface ToolStep {
   toolCallId: string;
   tool: string;
@@ -56,6 +59,7 @@ export type Block =
   | { kind: 'context'; packageId?: string; items?: number; tokens?: number; skipped?: string; stale?: string }
   | { kind: 'notice'; level: 'info' | 'warn'; text: string; id?: string }
   | { kind: 'file'; ref: string; name: string; size: number; mediaType: string }
+  | ({ kind: 'said' } & Said)
   | SurfaceBlockOfTurn;
 
 /** a surface the run sent (activity type a2ui-surface), at most one in a turn; the event is kept as it came and read strictly where it is drawn (D45).
@@ -78,6 +82,9 @@ export function putSurface(turns: Turn[], runId: string, patch: SurfacePatch): T
     ? { ...t, blocks: t.blocks.map((b) => (isSurface(b) && b.runId === runId ? { ...b, ...patch } : b)) } : t));
 }
 
+/** what the member said to the run while it went on (D122), by idp-host's message id. A block of the turn once a step has taken it, where that step began */
+export interface Said { id: string; text: string }
+
 export type RunStatus = 'queued' | 'running' | 'awaiting' | 'done' | 'failed' | 'canceled';
 export interface Usage { input: number; output: number; models: string[] }
 export interface AssistantTurn {
@@ -94,6 +101,10 @@ export interface AssistantTurn {
   evidence?: RunEvidence;
   /** the files the member attached to this run, in the order sent (index + 1 is the position): from this page's own send, or from the run's record (D41) */
   attachments?: SentFile[];
+  /** what the member said to the run and no step has taken, in order; a run that has ended did not get it (D122) */
+  waiting?: Said[];
+  /** the runs of the sub-agents it waits for */
+  children?: string[];
   /** the last event the turn holds: where its run is read on from */
   lastEventId: string;
 }
@@ -134,6 +145,16 @@ function closeText(turn: AssistantTurn): AssistantTurn {
   return { ...turn, blocks: turn.blocks.map((b) => (b.kind === 'text' && !b.done ? { ...b, done: true } : b)) };
 }
 
+/** adds what the member said to what waits, unless the turn has it: the answer to the request and the event both tell of it, and events are told again */
+export function withSaid(t: AssistantTurn, said: Said): AssistantTurn {
+  if (!said.id || t.waiting?.some((w) => w.id === said.id) || t.blocks.some((b) => b.kind === 'said' && b.id === said.id)) return t;
+  return { ...t, waiting: [...(t.waiting ?? []), said] };
+}
+
+/** the calls of a run that has ended: one without a result was not carried out (D122) */
+const settled = (t: AssistantTurn): AssistantTurn => ({ ...t, blocks: t.blocks.map((b) => (b.kind === 'tool' && b.call.result === undefined && ['running', 'pending', 'confirmed'].includes(b.call.state)
+  ? { kind: 'tool', call: { ...b.call, state: 'unanswered' } } : b)) });
+
 /** the interrupts of a RUN_FINISHED outcome ({"type":"interrupt","interrupts":[…]} or the bare string), or null when the run ended */
 export function interruptsOf(outcome: unknown): Record<string, unknown>[] | null {
   if (outcome === 'interrupt') return [];
@@ -151,7 +172,8 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
     case 'RUN_STARTED':
       return { ...t, status: t.status === 'awaiting' ? 'running' : t.status === 'queued' ? 'running' : t.status };
     case 'STEP_STARTED':
-      return { ...t, steps: t.steps + 1 };
+      // a step after the sources were told: the run went on after an answer, and what it says now has not been compared with them (D122)
+      return { ...t, steps: t.steps + 1, evidence: t.evidence?.provisional ? t.evidence : unchecked(t.evidence) };
     case 'TEXT_MESSAGE_START':
       if (ev.role && ev.role !== 'assistant') return t;
       return withText(t, str(ev.messageId), (b) => b, true);
@@ -174,6 +196,7 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
       const interrupts = interruptsOf(ev.outcome);
       t = closeText(t);
       if (interrupts === null) {
+        t = settled(t);
         const at = typeof ev.timestamp === 'number' && Number.isFinite(ev.timestamp) ? new Date(ev.timestamp) : new Date();
         return { ...t, status: 'done', blocks: t.blocks.map((b) => (isSurface(b) ? { ...b, asOf: at.toISOString() } : b)) };
       }
@@ -186,7 +209,7 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
     }
     case 'RUN_ERROR': {
       const code = str(ev.code);
-      return { ...withoutSurface(closeText(t)), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) }, evidence: unchecked(t.evidence) };
+      return { ...withoutSurface(settled(closeText(t))), status: code === 'CANCELED' ? 'canceled' : 'failed', error: { code, message: str(ev.message) }, evidence: unchecked(t.evidence) };
     }
     // ACTIVITY_SNAPSHOT: only a surface is shown (D38 as revised, D45); any other activity is an event this shell does not know (D31)
     case 'ACTIVITY_SNAPSHOT':
@@ -220,7 +243,13 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       return { ...t, blocks: [...t.blocks, { kind: 'context', skipped: str(v.reason) || 'skipped' }] };
     case 'idp.host/context.stale':
       return { ...t, blocks: [...t.blocks, { kind: 'context', stale: str(v.reason) || 'stale' }] };
-    case 'idp.host/run.sources': // D34: once, before RUN_FINISHED; what was not checked never outlives it (D84)
+    case 'idp.host/message.received':
+      return withSaid(t, { id: str(v.messageId), text: str(v.content) });
+    case 'idp.host/message.delivered': {
+      const said = t.waiting?.find((w) => w.id === v.messageId);
+      return said ? { ...t, waiting: t.waiting?.filter((w) => w !== said), blocks: [...t.blocks, { kind: 'said', ...said }] } : t;
+    }
+    case 'idp.host/run.sources': // D34: before RUN_FINISHED, and before an answer the run goes on after (D122): the last one counts; what was not checked never outlives it (D84)
       return { ...t, evidence: readEvidence({ sources: v.sources, knowledgeSources: v.knowledgeSources, unverified: v.unverifiedCitations, unlisted: v.unlistedCitations }) ?? (t.evidence?.provisional ? undefined : t.evidence) };
     case 'idp.host/surface.bound': // comes after the snapshot it is about
       return { ...t, blocks: t.blocks.map((b) => (isSurface(b) ? { ...b, bound: v } : b)) };
@@ -235,7 +264,7 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
     case 'idp.host/guard.blocked':
       return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'warn', text: `输出被护栏拦下：${str(v.rule)}${v.detail ? ' · ' + str(v.detail) : ''}` }] };
     case 'idp.host/subagent.started':
-      return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'info', text: `委派给子智能体 ${str(v.agent ?? v.agentId ?? v.childRunId)}` }] };
+      return { ...t, ...(str(v.runId) ? { children: [...(t.children ?? []), str(v.runId)] } : {}), blocks: [...t.blocks, { kind: 'notice', level: 'info', text: `委派给子智能体 ${str(v.agent ?? v.agentId ?? v.childRunId)}` }] };
     case 'idp.host/attachment.withheld': // D43 of idp-host: the file (by the id this page sent) is not among the run's attachments, which idp-host numbers without it
       return typeof v.ref === 'string' && t.attachments?.some((a) => a.id === v.ref)
         ? { ...t, attachments: t.attachments.map((a) => (a.id === v.ref ? { ...a, withheld: true } : a)) } : t;
@@ -245,7 +274,7 @@ function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): Ass
       if (!str(v.ref) || t.blocks.some((b) => b.kind === 'file' && b.ref === str(v.ref))) return t;
       return { ...t, blocks: [...t.blocks, { kind: 'file', ref: str(v.ref), name: str(v.name) || 'file', size: num(v.size), mediaType: str(v.mediaType) }] };
     case 'idp.host/subagent.finished':
-      return { ...t, blocks: [...t.blocks, { kind: 'notice', level: 'info', text: `子智能体完成${v.status ? '：' + str(v.status) : ''}` }] };
+      return { ...t, children: t.children?.filter((c) => c !== v.runId), blocks: [...t.blocks, { kind: 'notice', level: 'info', text: `子智能体完成${v.status ? '：' + str(v.status) : ''}` }] };
     default:
       return t;
   }
@@ -375,14 +404,15 @@ export const runStatusOf = (s: string): RunStatus =>
 export const isTerminal = (s: string) => terminal(s);
 
 /** the turns of a thread from idp-host's messages: a user message opens a turn, what follows until the
- * next one is the agent's; runs (oldest first) give the agent's turns their run id and outcome */
+ * next one is the agent's, what the member said to the run on the way among it (D122); runs (oldest first) give the agent's turns their run id and outcome */
 export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = []): Turn[] {
   const out: Turn[] = [];
   let current: AssistantTurn | null = null;
   let users = 0;
   const runFor = (i: number): HostRun | undefined => runs[i];
   for (const m of messages) {
-    if (m.role === 'user') {
+    const interjected = m.role === 'user' && m.kind === 'interjection';
+    if (m.role === 'user' && !interjected) {
       if (current === null && out.length > 0) { // a run without an answer (it failed, or still runs): its turn is empty
         out.push(turnOf(runFor(users - 1), newAssistantTurn(runFor(users - 1)?.runId ?? '', 'done')));
       }
@@ -401,7 +431,9 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       out.push(current);
     }
     let next: AssistantTurn = current;
-    if (run) {
+    if (interjected) {
+      next = { ...next, blocks: [...next.blocks, { kind: 'said', id: m.id, text: m.content ?? '' }] };
+    } else if (run) {
       next = withSurface(next, { kind: 'surface', runId: run.runId, restore: 'older', ...(run.finishedAt ? { asOf: run.finishedAt } : {}) });
     } else if (m.role === 'assistant') {
       if (m.content) next = withText(next, m.id, (b) => ({ ...b, text: m.content ?? '', done: true }), true);
@@ -419,12 +451,17 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
   return out.map((t) => (t.kind === 'assistant' ? turnOf(runFor(i++), t) : t));
 }
 
+/** what the run's record says it did not get, only what has the shape; idp-host takes twenty messages of a run */
+const undeliveredOf = (run: HostRun): Said[] => objects(run.undeliveredMessages).slice(0, MAX_LIST)
+  .flatMap((m) => (typeof m.messageId === 'string' && typeof m.content === 'string' ? [{ id: m.messageId, text: m.content }] : []));
+
 function turnOf(run: HostRun | undefined, turn: AssistantTurn): AssistantTurn {
   if (!run) return turn;
   const status = runStatusOf(run.status);
   const error = run.failureCode || run.failureMessage ? { code: run.failureCode ?? '', message: run.failureMessage ?? '' } : turn.error;
   const attachments = attachmentsOf(run);
-  const t: AssistantTurn = { ...turn, runId: run.runId || turn.runId, status, error, evidence: evidenceOf(run), ...(attachments ? { attachments } : {}) };
+  let t: AssistantTurn = { ...turn, runId: run.runId || turn.runId, status, error, evidence: evidenceOf(run), ...(attachments ? { attachments } : {}) };
+  if (terminal(run.status)) t = undeliveredOf(run).reduce(withSaid, settled(t));
   // D41: from the run's record, which survives a reload. A run that failed shows its failure and no surface (D45).
   return unopenableNotice(status === 'failed' || status === 'canceled' ? withoutSurface(t) : t, unopenableOf(run));
 }
