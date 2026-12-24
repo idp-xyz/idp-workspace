@@ -64,7 +64,7 @@ func TestHostRunGivesTheFilesWithTickets(t *testing.T) {
 		t.Fatalf("%+v %v", write, err)
 	}
 	// what the workspace sends is RunOptions of the contract it pins
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.25.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestHostRunSaysHowTheFilesAreClassified(t *testing.T) {
 	if err != nil || write.Sensitivity != "confidential" {
 		t.Fatalf("what the run delivers is classified %q: %v", write.Sensitivity, err)
 	}
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.25.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,23 +214,23 @@ func TestViewTicketsAreIssuedOnlyForImagesAndOnlyWhenSwitchedOn(t *testing.T) {
 		}
 	}
 	// the contract of the pinned idp.telos.host accepts what is sent
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.25.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc, _ := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("urn:idp:telos:host:1.23.0", doc); err != nil {
+	if err := c.AddResource("urn:idp:telos:host:1.25.0", doc); err != nil {
 		t.Fatal(err)
 	}
-	s, err := c.Compile("urn:idp:telos:host:1.23.0#/$defs/RunOptions")
+	s, err := c.Compile("urn:idp:telos:host:1.25.0#/$defs/RunOptions")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(props)
 	v, _ := jsonschema.UnmarshalJSON(bytes.NewReader(b))
 	if err := s.Validate(v); err != nil {
-		t.Fatalf("the options are not RunOptions of idp.telos.host 1.23.0: %v", err)
+		t.Fatalf("the options are not RunOptions of idp.telos.host 1.25.0: %v", err)
 	}
 
 	// switched off: byte-identical to what was sent before the switch existed (tickets masked: they are random)
@@ -287,23 +287,23 @@ func TestEarlierImagesAreOfferedOnlyWithTheirOwnSwitch(t *testing.T) {
 	if err != nil || w.Sensitivity != "confidential" {
 		t.Fatalf("the delivery of a run that is shown a confidential image is %q: %v", w.Sensitivity, err)
 	}
-	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.23.0/schema.json")
+	raw, err := os.ReadFile("../../tests/contracts/idp.telos.host/1.25.0/schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc, _ := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("urn:idp:telos:host:1.23.0", doc); err != nil {
+	if err := c.AddResource("urn:idp:telos:host:1.25.0", doc); err != nil {
 		t.Fatal(err)
 	}
-	s, err := c.Compile("urn:idp:telos:host:1.23.0#/$defs/RunOptions")
+	s, err := c.Compile("urn:idp:telos:host:1.25.0#/$defs/RunOptions")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(props)
 	v, _ := jsonschema.UnmarshalJSON(bytes.NewReader(b))
 	if err := s.Validate(v); err != nil {
-		t.Fatalf("the options are not RunOptions of idp.telos.host 1.23.0: %v", err)
+		t.Fatalf("the options are not RunOptions of idp.telos.host 1.25.0: %v", err)
 	}
 	// A5: a host that does not know the key answers 422 to it: it is not sent with the switch off, with the view tickets off, or when there is nothing
 	mask := func(p map[string]any) string {
