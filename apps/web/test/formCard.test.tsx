@@ -22,7 +22,7 @@ const NOBODY = '看不出来历，请当心';
 type Value = Record<string, unknown>;
 /** the smallest form there can be, and the one of the design (browser-forms-design.md 3.3), which has every key */
 const LEAST: Value = { session: 's1', page: 'https://a.example/contact?from=home', url: 'https://a.example/send', form: 'f1', method: 'POST', fields: [] };
-const FULL: Value = { ...LEAST, title: '询价', button: { field: 'f1.b1', label: '提交询价' },
+const FULL: Value = { ...LEAST, title: '询价', button: { field: 'f1.b1', label: '提交询价', sends: 'action=quote' },
   fields: [{ field: 'f1.1', label: '联系人', kind: 'text', value: '张三' }, { field: 'f1.2', label: '品类', kind: 'choice', value: '原料', sends: '3' },
     { field: 'f1.3', label: '用途', kind: 'choices', value: ['食品', '包装'], sends: ['f', '包装'] }, { field: 'f1.4', label: '订阅邮件', kind: 'tick', sends: 'on' }],
   blank: ['传真', '备注'], blankMore: 3, preset: [{ label: '同意接收推广', kind: 'tick', sends: '1' }, { label: '地区', kind: 'choice', value: '华东', sends: 'e' }, { label: '渠道', kind: 'choices', value: ['网站'] }],
@@ -130,7 +130,7 @@ describe('a form that is not understood to the last key is not allowed (D111)', 
     ['a fragment in the address', { ...FULL, url: 'https://a.example/send#top' }], ['an empty fragment', { ...FULL, url: 'https://a.example/send#' }],
     ['a GET form whose address has a query', { ...FULL, method: 'GET', url: 'https://a.example/send?secret=1' }], ['a GET form whose address has a fragment', { ...FULL, method: 'GET', url: 'https://a.example/send#a' }],
     ['an empty title', { ...FULL, title: '' }], ['a title of another type', { ...FULL, title: ['询价'] }], ['a title that is null', { ...FULL, title: null }],
-    ['a button that is a word', { ...FULL, button: '提交' }], ['a button without a label', { ...FULL, button: { field: 'f1.b1' } }], ['a button without a number', { ...FULL, button: { label: 'x' } }], ['a button with a value', { ...FULL, button: { field: 'f1.b1', label: 'x', value: 'delete' } }], ['a button whose label is no text', { ...FULL, button: { field: 'f1.b1', label: 1 } }], ['a button whose number is no text', { ...FULL, button: { field: 1, label: 'x' } }],
+    ['a button that is a word', { ...FULL, button: '提交' }], ['a button without a label', { ...FULL, button: { field: 'f1.b1' } }], ['a button without a number', { ...FULL, button: { label: 'x' } }], ['a button with a value', { ...FULL, button: { field: 'f1.b1', label: 'x', value: 'delete' } }], ['a button whose label is no text', { ...FULL, button: { field: 'f1.b1', label: 1 } }], ['a button that sends nothing and says so', { ...FULL, button: { field: 'f1.b1', label: 'x', sends: '' } }], ['a button whose sends is no text', { ...FULL, button: { field: 'f1.b1', label: 'x', sends: ['a=b'] } }], ['a button whose number is no text', { ...FULL, button: { field: 1, label: 'x' } }],
     ['fields that are no list', { ...FULL, fields: { 0: name } }], ['fields that are an empty word', { ...FULL, fields: '' }], ['a field that is null', withField(null)], ['a field that is a word', withField('联系人')],
     ...['field', 'label', 'kind', 'value'].map((k): [string, unknown] => [`a text without ${k}`, withField(without(name, k))]),
     ['a field with a key nobody knows', withField({ ...name, hint: 'x' })], ['a field with Value beside value', withField({ ...name, Value: '李四' })], ['a field whose number is no text', withField({ ...name, field: 1 })], ['a field whose number is empty', withField({ ...name, field: '' })], ['a label that is no text', withField({ ...name, label: 1 })],
@@ -178,7 +178,10 @@ describe('to whom (D112)', () => {
   });
   it('the title and the words of the button, in quotes; nothing of them when there are none', async () => {
     const terms = (group: HTMLElement) => [...group.querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextElementSibling!.textContent]);
-    expect(terms(await card(FULL)).slice(3, 5)).toEqual([['表单的名字', '“询价”'], ['按下的按钮', '“提交询价”']]);
+    expect(terms(await card(FULL)).slice(3, 5)).toEqual([['表单的名字', '“询价”'], ['按下的按钮', '“提交询价” 实际发出 action=quote']]);
+    cleanup();
+    // one without a name sends nothing of its own
+    expect(terms(await card({ ...LEAST, button: { field: 'f1.b1', label: '提交' } })).at(-1)).toEqual(['按下的按钮', '“提交”']);
     cleanup();
     expect(terms(await card(LEAST)).map(([t]) => t)).toEqual(['发给这个网站', '完整地址', '表单所在的页面']);
   });
@@ -332,8 +335,8 @@ describe('what the page wrote stands there as text, apart from the card\'s own w
   });
   it('every string of the page has a bdi of its own, and none of its words is outside one', async () => {
     const mark = (n: number) => `PAGE${n}WORDS`;
-    const group = await card({ ...LEAST, title: mark(1), button: { field: 'f1.b1', label: mark(2) }, blank: [mark(3), mark(4)], fields: [{ field: 'f1.1', label: mark(5), kind: 'text', value: mark(6) }, { field: 'f1.2', label: mark(7), kind: 'choices', value: [mark(8), mark(9)], sends: [mark(10), mark(11)] }], preset: [{ label: mark(12), kind: 'tick', sends: mark(13) }], added: [{ name: mark(14), value: mark(15) }] });
-    expect([...group.querySelectorAll('bdi')].map((b) => b.textContent).filter((t) => t!.startsWith('PAGE')).sort()).toEqual(Array.from({ length: 15 }, (_, i) => mark(i + 1)).sort());
+    const group = await card({ ...LEAST, title: mark(1), button: { field: 'f1.b1', label: mark(2), sends: mark(16) }, blank: [mark(3), mark(4)], fields: [{ field: 'f1.1', label: mark(5), kind: 'text', value: mark(6) }, { field: 'f1.2', label: mark(7), kind: 'choices', value: [mark(8), mark(9)], sends: [mark(10), mark(11)] }], preset: [{ label: mark(12), kind: 'tick', sends: mark(13) }], added: [{ name: mark(14), value: mark(15) }] });
+    expect([...group.querySelectorAll('bdi')].map((b) => b.textContent).filter((t) => t!.startsWith('PAGE')).sort()).toEqual(Array.from({ length: 16 }, (_, i) => mark(i + 1)).sort());
     for (const b of group.querySelectorAll('bdi')) b.remove();
     expect(group.textContent).not.toContain('PAGE');
   });

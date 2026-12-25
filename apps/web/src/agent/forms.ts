@@ -26,7 +26,8 @@ export interface Submission {
   /** a GET form: what is filled in goes into the address, after what the card shows of it */
   query: boolean;
   title?: string;
-  button?: string;
+  /** the words of the button, and what it sends of its own, name=value: a button that says 提交 may say delete to the site */
+  button?: { label: string; sends?: string };
   /** the run counts as having read internal data */
   read: boolean;
   /** the same content was submitted today, and whether an answer came */
@@ -97,10 +98,10 @@ function submission(asked: Asked | undefined): Submission {
   };
 }
 
-function readButton(v: unknown): string {
-  const b = keyed(v, ['field', 'label']);
+function readButton(v: unknown): Submission['button'] {
+  const b = keyed(v, ['field', 'label'], ['sends']);
   word(b.field);
-  return text(b.label);
+  return { label: text(b.label), sends: 'sends' in b ? word(b.sends) : undefined };
 }
 
 function readAdded(v: unknown): Submission['added'][number] {

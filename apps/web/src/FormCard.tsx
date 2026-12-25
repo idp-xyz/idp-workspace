@@ -12,6 +12,8 @@ const Said = ({ s }: { s: string }) => (s ? <span className="browse-said"><Writt
 /** a name the page gave: the quotes are the card's */
 const Named = ({ s }: { s: string }) => (s ? <>“<Said s={quotable(s)} />”</> : <>{EMPTY}</>);
 
+const Really = ({ s }: { s: string }) => <><span className="browse-where">实际发出</span> <Said s={s} /></>;
+
 const Row = ({ field, hook }: { field: Field; hook?: string }) => (
   <li className="browse-field" data-testid={hook}>
     <div><Named s={field.label} /></div>
@@ -24,7 +26,7 @@ const Row = ({ field, hook }: { field: Field; hook?: string }) => (
             ))}
           </div>
         )}
-        {sends !== undefined && <div><span className="browse-where">实际发出</span> <Said s={sends} /></div>}
+        {sends !== undefined && <div><Really s={sends} /></div>}
         {origin && <div className={origin.careful ? 'browse-warning' : 'browse-where'} data-testid="form-origin">{origin.words}</div>}
       </div>
     ))}
@@ -56,7 +58,7 @@ export const FormCard = memo(function FormCard({ form, id }: { form: Submission;
         <dt>表单所在的页面</dt>
         <dd><Written s={form.page} hook="form-page" /></dd>
         {form.title !== undefined && <><dt>表单的名字</dt><dd><Named s={form.title} /></dd></>}
-        {form.button !== undefined && <><dt>按下的按钮</dt><dd><Named s={form.button} /></dd></>}
+        {form.button !== undefined && <><dt>按下的按钮</dt><dd><Named s={form.button.label} />{form.button.sends !== undefined && <> <Really s={form.button.sends} /></>}</dd></>}
       </dl>
       <div>
         <p id={`${id}n`}>{fields.length ? `会发出去 ${fields.length} 项${careful ? `，其中 ${careful} 项请当心` : ''}：` : '没有一项填了内容。'}</p>
