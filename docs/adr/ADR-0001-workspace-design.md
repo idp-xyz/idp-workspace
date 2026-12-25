@@ -1520,3 +1520,21 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D117 缺了 | 没有 `internalDataRead` 算没读过；`0`、`null` 算没读过；中断覆盖请求；不读中断 | `whether internal data was read…`；`from the interrupt alone…`；第三处还有 `browseCard.test.tsx` 的 |
 
 **在真实浏览器里看过**：`conversation-gallery.mjs` 多五组（`form-*`），两套主题、1280 与 390 两种宽度；它对卡片里每一行文字的度量现在也管这张卡片（折叠着的除外，`form-long` 把它展开了）。看图时改了两处：留空的名字连着写成一行时，名字里带引号的那一个读起来像卡片的话，于是有了 D115 的转义与虚线；值与名字、来历在中文里字形一样，于是值的左边有竖线。另外在 Chromium 里核对过"允许"按钮算出来的说明、Tab 的次序（展开、允许、拒绝）与焦点框，倒计时每秒重画时展开的那一栏不会合上。
+
+## 57. D123：缺了一个较早的迁移，`migrate` 就拒绝，并说出是哪个（第 35 批，2026-12-25；设计在平台仓库 `docs/adr/leftovers-3-design.md` 第 3 节）
+
+`Migrate` 只看 `max(version)`，从最新的那个之后接着跑：库里先有了 0011，后来才发出来的 0010 就永远不会跑，也没有谁说。到今天为止没有发生过：文件都是按编号的次序加进来的。没有迁移，没有新依赖，契约不变。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D123 | **拿到锁、有了 `schema_migrations` 之后，跑任何迁移之前，把库里已有的编号与内嵌的比。** 内嵌的里面有编号小于库里最大的、库里却没有的，就返回错误，写明是哪几个文件（`migrations missing from the database although later ones ran: 0006_run_sources.sql (nothing was applied)`），什么都不跑。库里有、程序不认识的编号（旧程序对新库）照旧不管 | 不自动补跑：后面的迁移可能已经改了它要改的东西，由人决定 |
+
+**知道并接受的**：服务启动时的检查没有动，仍只比最大的编号：已经缺了一个的库，服务照常启动，只有 `migrate` 会说。
+
+**红与拿掉实验**：单元测试 `TestMissingMigrationsAreTheOnesBelowTheNewestThatRan`（比较的函数逐种情形）先在一个总是返回空的函数上红过；集成测试 `TestMigrateRefusesADatabaseWithoutAnEarlierMigrationAndRunsNothing`（PostgreSQL：删掉 0006 的那一行，再删掉最新的那一行，使它也等着跑；两次都按名字拒绝，表里的行没有变）先在改之前的 `Migrate` 上红过。`TestTheEmbeddedMigrationsAreNumberedFromOneWithoutAGap`（内嵌的编号从 1 起连续、不重复，所以漏发一个文件时 CI 就红）本来就绿，是护栏。逐个拿掉，都红：
+
+| 拿掉 | 红的测试 |
+|---|---|
+| 调用；检查放到等着跑的迁移之后 | `TestMigrateRefusesADatabaseWithoutAnEarlierMigrationAndRunsNothing` |
+| 函数总是返回空；等着跑的也算缺 | `TestMissingMigrationsAreTheOnesBelowTheNewestThatRan`、`TestMigrateRefusesADatabaseWithoutAnEarlierMigrationAndRunsNothing` |
+| 少一个迁移文件；两个文件用同一个编号 | `TestTheEmbeddedMigrationsAreNumberedFromOneWithoutAGap` |
