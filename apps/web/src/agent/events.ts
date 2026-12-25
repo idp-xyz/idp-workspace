@@ -4,8 +4,8 @@
 // without a browser and the event vocabulary of idp-host is read in one place.
 
 import { CONNECTION_ID } from '../connectionId.ts';
-import { opensAddress } from './browse.ts';
 import type { Asked } from './browse.ts';
+import { hasOwnCard } from './forms.ts';
 import { readLocator } from '../locator.ts';
 import type { KbLocator, KnowledgeSource, RunEvidence, RunSource } from '../types.ts';
 
@@ -52,7 +52,7 @@ export interface ToolStep {
   expiresAt?: string;
   reason?: string;
   decidedBy?: string;
-  /** of a call that opens an address (D105): what idp-host said when it asked the member, which is what the card shows */
+  /** of a call that opens an address (D105) or submits a form (D110): what idp-host said when it asked the member, which is what the card shows */
   asked?: Asked;
   /** the connection the tool needs the member to connect first (idp.host/authorization.required): only an id that passed CONNECTION_ID */
   connection?: string;
@@ -145,12 +145,12 @@ function withText(turn: AssistantTurn, id: string, f: (t: Extract<Block, { kind:
   return { ...turn, blocks };
 }
 
-/** what a call that waits for the member takes from the request (or from the interrupt that ends the stream). For a call that opens an address idp-host's word
- * counts, never what the model was heard to write: its name, and the arguments that will be carried out (D105) */
+/** what a call that waits for the member takes from the request (or from the interrupt that ends the stream). For a call that opens an address
+ * or submits a form idp-host's word counts, never what the model was heard to write: its name, and the arguments that will be carried out (D105, D110) */
 function request(c: ToolStep, v: Record<string, unknown>): Partial<ToolStep> {
   const tool = str(v.tool) || c.tool;
   const same = { argsDone: true, expiresAt: str(v.expiresAt) || c.expiresAt };
-  return opensAddress(tool) || opensAddress(c.tool) ? { ...same, tool, args: str(v.arguments), asked: v } : { ...same, args: c.args || str(v.arguments) };
+  return hasOwnCard(tool) || hasOwnCard(c.tool) ? { ...same, tool, args: str(v.arguments), asked: v } : { ...same, args: c.args || str(v.arguments) };
 }
 
 function closeText(turn: AssistantTurn): AssistantTurn {

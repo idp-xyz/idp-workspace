@@ -8,7 +8,7 @@ const TOOLS = ['browser__browser_open', 'browser__browser_navigate'];
 export const opensAddress = (tool: string): boolean => TOOLS.includes(tool);
 
 /** what idp-host said when it asked, as it came: the value of confirmation.required, or the interrupt that stands in for it and says less */
-export interface Asked { arguments?: unknown; internalDataRead?: unknown; addressOrigin?: unknown }
+export interface Asked { arguments?: unknown; internalDataRead?: unknown; addressOrigin?: unknown; argumentOrigins?: unknown }
 
 /** a part of the address, decoded: where it stands, the name when it is a parameter, and what it says (absent for a parameter without a =) */
 export interface Part { where: string; name?: string; text?: string }
@@ -67,5 +67,7 @@ export const decoded = (s: string): string => s.replace(/%[0-7][\da-f]|%[cd][\da
 // blank but a plain space between two words, and a mark on top of three others.
 const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}|^ | $| (?= )|(?<= ) |(?<=\p{M}{3})\p{M}/gu;
 
-/** the text with an escape, \u{202E}, for every character that would not be seen or would do something instead of standing there */
-export const visible = (s: string): string => s.replace(UNSEEN, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+/** \u{202E} for the character */
+export const escaped = (c: string): string => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`;
+/** the text with an escape for every character that would not be seen or would do something instead of standing there */
+export const visible = (s: string): string => s.replace(UNSEEN, escaped);

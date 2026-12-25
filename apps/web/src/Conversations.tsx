@@ -3,6 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
 import { BrowseCard } from './BrowseCard.tsx';
+import { FormCard, describes } from './FormCard.tsx';
 import { connectionPath } from './connections.ts';
 import { friendly, isGone, lostWords, notTaken, runFailure, streamRefusal } from './errors.ts';
 import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
@@ -10,6 +11,7 @@ import { forgetThread, launchable } from './Launcher.tsx';
 import { TRIES, backoff } from './retry.ts';
 import { sourcesReader } from './sourcesReader.ts';
 import { opensAddress, readOpening } from './agent/browse.ts';
+import { hasOwnCard, readForm, submitsForm } from './agent/forms.ts';
 import { Markdown } from './agent/markdown.tsx';
 import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
@@ -758,7 +760,12 @@ function BlockView({ block, streaming, cites, onDecide, onDownload, surfaces }: 
 
 const TOOL_STATE: Record<ToolStep['state'], string> = { running: '调用中', pending: '等待确认', confirmed: '已确认', rejected: '已拒绝', expired: '已过期', denied: '不允许', done: '完成', failed: '失败', unanswered: '未执行' };
 
+/** the tools that have a name in words: what the member allows with 允许 is said, not spelled (D110) */
+const NAMED = new Map([['browser__browser_form', '浏览器 · 准备表单'], ['browser__browser_submit', '浏览器 · 提交表单']]);
+
 export function toolLabel(tool: string): string {
+  const named = NAMED.get(tool);
+  if (named) return named;
   const [server, ...rest] = tool.split('__');
   return rest.length ? `${server} · ${rest.join('__')}` : tool;
 }
@@ -774,7 +781,7 @@ function ToolCard({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
   const [open, setOpen] = useState(call.state === 'pending');
   useEffect(() => { if (call.state === 'pending') setOpen(true); }, [call.state]);
   const args = pretty(call.args);
-  const shown = call.state === 'pending' && opensAddress(call.tool); // by the card that asks, where no character of the address takes effect (D107)
+  const shown = call.state === 'pending' && hasOwnCard(call.tool); // by the card that asks, where no character of them takes effect (D107, D115)
   return (
     <div className={`tool state-${call.state}`}>
       {call.connection !== undefined && <ConnectPrompt id={call.connection} />}
@@ -831,13 +838,16 @@ function Approval({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
   const go = (d: 'confirm' | 'reject') => { setBusy(d); onDecide(call, d); };
   // D105: undefined for a tool that opens no address; null when the address cannot be told, and then there is nothing to allow (D109)
   const opening = useMemo(() => (opensAddress(call.tool) ? readOpening(call.asked) : undefined), [call]);
+  // D110: the same for a tool that submits a form (D111)
+  const form = useMemo(() => (submitsForm(call.tool) ? readForm(call.asked) : undefined), [call]);
   const id = useId();
   return (
     <div className="approval" role="group" aria-label="需要你的确认">
-      <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> {opening === null ? '看不出它要打开哪个地址，只能拒绝。' : '允许它执行吗？'}{left !== null && (left > 0 ? ` 请求将在 ${mmss} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
+      <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> {opening === null ? '看不出它要打开哪个地址，只能拒绝。' : form === null ? '看不出它要提交什么，只能拒绝。' : '允许它执行吗？'}{left !== null && (left > 0 ? ` 请求将在 ${mmss} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
       {opening && <BrowseCard opening={opening} id={id} />}
+      {form && <FormCard form={form} id={id} />}
       <div className="actions">
-        {opening !== null && <button type="button" aria-describedby={opening && `${opening.parts || opening.chosen ? `${id}w ` : ''}${id}h`} disabled={busy !== null || left === 0} onClick={() => go('confirm')}>允许</button>}
+        {opening !== null && form !== null && <button type="button" aria-describedby={form ? describes(form, id) : opening && `${opening.parts || opening.chosen ? `${id}w ` : ''}${id}h`} disabled={busy !== null || left === 0} onClick={() => go('confirm')}>允许</button>}
         <button type="button" className="secondary" disabled={busy !== null || left === 0} onClick={() => go('reject')}>拒绝</button>
       </div>
     </div>

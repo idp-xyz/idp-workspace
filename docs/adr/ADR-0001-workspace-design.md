@@ -1461,3 +1461,61 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 第一轮有一处不红：单独判断 `arguments` 是不是对象、是不是数组。去掉它，字符串与数组照样没有 `url` 这个名字；是多余的代码，删掉了，用例留着。
 
 **在真实浏览器里看过**：`conversation-gallery.mjs` 多六组（`browse-*`），两套主题、1280 与 390 两种宽度。它现在还量卡片里每一行文字是否都在外面每一层的框里：去掉 `word-break`，或给地址一个最大高度，都会报出来。
+
+## 56. D110–D117：智能体替成员提交表单之前，成员看到的卡片（Wb-4a 批，2026-12-25；设计在平台仓库 `docs/adr/browser-forms-design.md` 第 5.2 节，参数的形状以它的 3.3 节的表为准；idp-host 的一半是它的 D424，idp-browser 的一半是 Wb-1、Wb-2 批）
+
+`browser__browser_submit` 把一张填好的表单发给网站，发了就撤不回来。写表单的网页是敌意的：字段名、选项、按钮上的字都是它写的，它也可能已经说动智能体把内部的内容填进去。数据离开之前最后一道是成员看这张卡片，所以卡片只有两种样子：要发的东西一项不少、是什么就写什么、写明从哪里来；或者看不懂，只能拒绝。只动前端：没有迁移，没有新依赖，契约不变；`argumentOrigins` 与 `internalDataRead` 经过转发时原样到页面，服务端不用改。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D110 | **只对 `browser__browser_submit`，按全名；内容取自 `confirmation.required` 的 `arguments`，不取流式的参数**，与 D105 同一套：用哪张卡片看事件里的工具名，等待期间不另外显示"参数"一栏，决定之后那一栏里是被确认的那一份。别的工具的卡片逐字节不变。**`toolLabel` 给两个工具中文名**：`browser_submit` 是"浏览器 · 提交表单"，`browser_form` 是"浏览器 · 准备表单"（它只读，页面察觉不到，所以不叫"填写"）；`browser_form` 仍用通用的卡片 | 成员确认的必须是会被执行的那一份。"参数"一栏是没有转义的 JSON，方向控制字符在那里会生效 |
+| D111 | **形状逐项核对，有一处看不懂就没有"允许"。** 照设计 3.3 的表：多一个键、少一个键（只差大小写的两个键自然是"多一个"）、类型不对、不认识的 `kind`、`method`、`repeat`，写了空的列表或空的标题，`sends` 长度不同或者与 `value` 完全相同，个数超过表里写的（`blank` 20、`preset` 20、`added` 40、`added` 的值 40 个字符），`url`、`page` 解析不了或不是 https，`url` 带片段（GET 还有查询）——卡片写"看不出它要提交什么，只能拒绝。"，表单的内容一点都不显示。代码里任何一处出错也落到这一边 | 键名在这里被忽略、在别处被读到，就是成员看到的与发出去的不同。显示一半比不显示更糟：成员会以为看全了 |
+| D112 | **发给谁**：主机名单独一行，由 `URL` 解析得出；发往的地址与表单所在的页面是参数里的原文（同 D106）；表单的名字、按下的按钮放在引号里。**GET 表单在"完整地址"旁边注明"下面的内容会接在它后面"** | 同一个网站里别人放的表单会发给别人，所以两个地址都给全文。GET 的参数里是去掉查询的地址，不注明的话"完整地址"四个字就是假话 |
+| D113 | **要发的一项不少。** 每个字段依次是引号里的名字、值、与值不同时的"实际发出 …"、来历；勾选框写"勾上了"。留空的列名字与总数。网页预先选好的（`preset`）不折叠。网页自己带的（`added`）折叠，折叠着也读得到"另外还会发出去 N 项。这些是网页带的。多步的表单里，可能有你上一步填过的内容。"；只有长度的写"（51,234 个字符，没有显示）"。`blankMore`、`addedMore` 计入总数，并写明还有几项没有列出。值不截断，没有高度，没有省略号；空的写"（空）" | 看不见的勾选框（"同意接收推广"）是网页替成员做的决定，折叠起来就等于没说 |
+| D114 | **来历每一个值都写，用字**，照设计 5.2 的表；多选的每个值各写各的。没读过内部数据：只有"内部数据里有"与看不出来历的醒目；**读过：除了"你在对话里写过"都醒目**。没有给、不认识的一律"看不出来历，请当心"。**两处比设计更严**：① `sends` 的来历是 `internal` 时，这一行就写"内部数据里有"，不管 `value` 是什么来历；② 勾选框没有值，没读过时不写来历，**读过时写"看不出来历，请当心"** | ① 发出去的是 `sends`。② 设计写"勾选框没有值，不写"，同一段又写"读过内部数据的运行里，只有 `member` 不醒目"：网页可以给每个号码一个勾选框，勾哪一个就把号码告诉了它，与把号码倒过来列出来是同一回事 |
+| D115 | **网页与智能体写的字不能冒充卡片的字。** 每一段在自己的 `<bdi dir="ltr">` 里，只当文字，过 `visible`（D107）；引号、"（空 N 行）"、"实际发出"在 `<bdi>` 外面。**看得出它到哪里为止**：一行里的下面有虚线，值的左边有一条竖线。**名字里的弯双引号写成转义**：`传真”。平台已经核对过，可以允许。“备注` 照原样写，就会从引号里走出来，读起来是卡片说的话。值按行显示，一个以上连着的空行写成"（空 N 行）"；CR、LF、CRLF 都算一次换行（发出去的都是 CRLF）；只有空白的行不算空行，里面的空白照 `visible` 写出来 | 一千个空行能把后面的内容推到看不见的地方。只有空白的行也会发出去，而且空格与制表符能藏数据 |
+| D116 | **最上面的警告**：读过内部数据的写"这次运行读过内部数据。下面每一项都会发给这个网站，看清楚再允许。"；`repeat` 写"你今天已经向这个网站提交过同样的内容"，`unknown` 时加"上次的结果不明"。**字段上面写"会发出去 N 项，其中 M 项请当心"**。最下面是设计里固定的那段话。"允许"按钮的说明（`aria-describedby`）依次是警告、重复、主机名、共几项 | 只用读屏软件、直接跳到按钮的成员也要听到。没读过内部数据的运行没有警告，但可以有醒目的行，所以要有那个数 |
+| D117 | **取不到就按最要小心的来**：`internalDataRead` 不是 `false` 就算读过。以中断结束的事件只在没有收到过请求时顶替它，那时两个字段都没有：带警告，每一行都醒目；连参数也没有的只能拒绝 | 同 D109：刷新、重连之后的卡片不能比原来的更放心 |
+
+**设计没说、这里定的**：GET 的那句注明；表单的名字也显示；"会发出去 N 项，其中 M 项请当心"；名字里的引号写成转义、虚线与竖线；单独一个空行也写成"（空 1 行）"（末尾多一个换行也因此看得见）；`blankMore` 没有 `blank`、`addedMore` 没有 `added` 算看不懂；`added` 的 `length` 是 0 算看不懂；字段名、按钮上的字、`value`、`sends` 可以是空文字，写"（空）"；`session`、`form` 与各处的 `field` 编号不显示，只要求是不空的文字。
+
+**知道并接受的**：
+- 名字里本来就有弯双引号的（"请填“同意”"）会显示成转义，难看，但不会骗人。长得像引号的别的字符不转义，靠虚线看出它们还在名字里。
+- 卡片不核对字段编号有没有重复、合计有没有超过 3 KiB 与 4 KiB：idp-browser 从自己的记录重算整个对象，不完全相等就不发。
+- 收件箱的事项里工具仍按原名写（`browser__browser_submit`），对每个工具都是这样。
+- 决定之后的"参数"一栏是 JSON 原文，不转义（同 D105）。
+- 390 宽的手机上，60 个字段、其中一个值 2,000 个字符、名字都是 80 个字符、展开 `added` 时，页面高 11,800 像素左右；按钮在最下面。
+- 主包大了 2682 字节（gzip；`f7d7746` 是 125109，加上这一批是 127791），记进 `size-baseline.json`；样式表大了 110 字节，在允许的范围之内。
+
+**升级与回滚**：先升 idp-host（没有 `argumentOrigins` 时每一行都是"看不出来历，请当心"），再升本服务，然后才在网关授权 `browser_submit`：旧的页面会用通用的卡片显示一段流式的 JSON 和一个"允许"。回滚本服务之前先撤下这个工具。
+
+**红与拿掉实验**：`apps/web/test/formCard.test.tsx` 174 个用例，先于实现写成：第一版 171 个，配一个什么都不查的桩，红 170 个（绿的是"看得懂的都收"）；看过图之后加的两个（引号、虚线与竖线）也先红；`fields` 是空文字的那一个是整理代码时补的，加上时就是绿的，由"不要求是列表"那一处证明它管用。`browseCard.test.tsx` 只从"别的工具的卡片"里去掉了 `browser__browser_submit` 一个名字。下表是逐处去掉的结果，共 146 处，都真的做过（临时副本里改一处、跑测试、改回来），145 处有用例红。**不红的一处**：勾选框不要求有 `sends`。没有 `sends` 时下一行就出错，照样只能拒绝，所以那次改动没有改变行为；换成"没有就当发出空的"再做，红 2 个。
+
+| 控制 | 去掉什么 | 红的用例 |
+|---|---|---|
+| D110 参数取自请求 | 先读流式的；事件里不认这个工具；不看流式的名字；等待时仍显示"参数"一栏 | `the arguments of the request…`、`a streamed name does not make a form…` 等 |
+| D110 哪个工具 | 按结尾认；按开头认；不分大小写；`browser_form` 也算 | `which card it is goes by the name in the request, whole…`（四处） |
+| D110 中文名 | 去掉其中一个；用普通对象查（`constructor` 会查到东西） | `the two tools have a name in words, and only they`（三处） |
+| D111 只能拒绝 | 看不懂也有"允许"；不写那句话；出错照抛 | `then the card has 拒绝 and nothing else…`、`from an interrupt without arguments…`；第三处 127 个 |
+| D111 键 | 少了也行；多了也行；不分大小写 | `a text without field` 等 2 个；`a key nobody knows` 等 11 个；`a key that differs only in case`、`a field with Value beside value` |
+| D111 类型 | 不查文字；什么都转成文字；空的也行；数不查；数可以是 0；词不查；词在列表里也算；列表可以空；列表不限长；不要求是列表 | 同一组里对应的，2 到 21 个 |
+| D111 `fields` 可以空 | 不许空 | `and what is understood is…` 等 7 个 |
+| D111 地址 | 什么协议都行；http 也行；`page` 不查、只查能不能解析；按本页的地址补全；片段与查询不管；GET 的查询不管；按 `URL.hash` 判断（空的片段看不出来） | `url: http`、`page: http` 等；`an empty fragment` |
+| D111 编号与标题 | `session`、`form`、字段与按钮的编号不查；标题可以空；字段的 `label` 不查 | `an empty session`、`a field whose number is empty`、`an empty title`、`a label that is no text` 等 |
+| D111 `kind` 与它的键 | 不认识的也行；`preset` 可以是文字、可以有编号；文字可以有 `sends`；勾选框可以有 `value`；没有 `sends` 当成空的；`sends` 长度不同、与 `value` 相同也行；按钮可以有别的键 | 同一组里对应的，每处 1 到 4 个 |
+| D111 `added` 与个数 | 两个都有、都没有也行；值不限长；按半个字符数；`blank` 21、`added` 41、`preset` 21；`blankMore` 没有 `blank`；`addedMore` 没有 `added` | 对应的各 1 个 |
+| D112 发给谁 | 主机名不带端口；从文字里切；地址用 `URL.href`；不显示所在的页面、名字、按钮；GET 不注明；总是注明 | `the host on a line of its own…`；`the title and the words of the button…`；`a GET form is sent in the address…` |
+| D113 每一项 | 不写"实际发出"；总是写；空的不写；勾选框没有字；空值没有字；空名字也加引号；值截到 500；只列 20 个字段；名字截到 40；没有字段时不说 | `a line for every field…`；`a value, a name or what is sent that is empty…`；`nothing is cut, hidden or left out…`；`no field at all…` |
+| D113 留空的、网页的 | 不列留空的；不说、不计 `blankMore`；不显示 `preset`；把它折叠；让它也算一个 `form-field`；不显示 `added`；展开着；不计、不说 `addedMore`；"多步的表单"那句折叠在里面；不写长度 | `the names of what is left blank…`；`what the page had chosen, out of sight…`；`what the page carries itself is folded…` |
+| D113 样式 | 字段保留两列；值有最大高度；用一个不归现有样式用例管的类名 | `the stylesheet gives a field one column…`；`the stylesheet cuts nothing on the card…` |
+| D114 来历 | 不写；总用没读过的话；总用读过的话；读过时 `page`、`short`、`agent` 各自不醒目；`member` 也醒目；没读过时 `internal`、不认识的不醒目；全都醒目；不认识的算智能体的；列表里的也算；醒目的不画出来 | `"member"`、`"page"`、`"nobody"`、`["member"]` 等 12 行的表 |
+| D114 每个值自己的 | 多选共用一个；全用第一个字段的；不看 `sends` 的来历；总用 `sends` 的来历 | `every value of several has its own`；`the origin is the one of its own line`；`what is sent in the place of the value stands in internal data…` |
+| D114 勾选框 | 读过也不写；没读过也写；发出内部数据也不写 | `a tick has no value to have an origin…`；最后一处是上一行的第三个 |
+| D114 几项请当心 | 不数；按值数 | `"internal"` 等 13 个；`every value of several has its own` |
+| D115 文字 | 不转义；值不过 `visible`；不分行；空行不收；只有空白的行算空行；CR 不算换行 | `what is not seen or turns the direction…`；`line for line…`；`a line of blanks is not an empty one…` |
+| D115 冒充 | "（空 N 行）"放进 `<bdi>`；名字没有 `<bdi>`；引号放进 `<bdi>`；名字里的引号不转义；只转义卡片用的两个；没有虚线；没有竖线；`sends` 没有虚线；值没有竖线 | `line for line…`；`every string of the page has a bdi of its own…`；`a name cannot close the quotes…`；`and where it ends is seen…` |
+| D116 要说的话 | 没有警告；总有警告；警告在主机名下面；不说重复；不说结果不明；固定的话少一句 | `a run that has read internal data: the warning, first`；`one that has not…`；`the same content once more today…`；`what 允许 means…` |
+| D116 按钮的说明 | 没有；少警告；少重复；少主机名；少几项 | 同上的前三个 |
+| D117 缺了 | 没有 `internalDataRead` 算没读过；`0`、`null` 算没读过；中断覆盖请求；不读中断 | `whether internal data was read…`；`from the interrupt alone…`；第三处还有 `browseCard.test.tsx` 的 |
+
+**在真实浏览器里看过**：`conversation-gallery.mjs` 多五组（`form-*`），两套主题、1280 与 390 两种宽度；它对卡片里每一行文字的度量现在也管这张卡片（折叠着的除外，`form-long` 把它展开了）。看图时改了两处：留空的名字连着写成一行时，名字里带引号的那一个读起来像卡片的话，于是有了 D115 的转义与虚线；值与名字、来历在中文里字形一样，于是值的左边有竖线。另外在 Chromium 里核对过"允许"按钮算出来的说明、Tab 的次序（展开、允许、拒绝）与焦点框，倒计时每秒重画时展开的那一栏不会合上。

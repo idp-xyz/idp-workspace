@@ -223,6 +223,14 @@ const asks = (args, said, tool = 'browser__browser_open') => ({ messages: [user(
   live: [{ type: 'RUN_STARTED' }, { type: 'STEP_STARTED' }, ...word('我去供应商的网站上看一下。'), { type: 'TEXT_MESSAGE_END', messageId: 'm1' }, { type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: tool }, { type: 'TOOL_CALL_ARGS', toolCallId: 'c1', delta: '{"url":"https://streamed.example/"}' },
     custom('confirmation.required', { toolCallId: 'c1', tool, arguments: args, ...said, expiresAt: '2036-12-22T04:00:00Z' })] });
 const MARKED = { internalDataRead: true, addressOrigin: 'agent' };
+/** a run that waits for the member to allow a form (D110); origins are those of the fields, in their order: one, or one for each of several choices */
+const submits = (form, read, origins, act) => ({ act, ...asks({ session: 's', page: 'https://parts.supplier.example/contact?lang=zh', url: 'https://parts.supplier.example/inquiry/send', form: 'f1', method: 'POST', ...form },
+  { internalDataRead: read, argumentOrigins: Object.fromEntries(origins.flatMap((o, i) => (Array.isArray(o) ? o.map((c, j) => [`/fields/${i}/value/${j}`, c]) : [[`/fields/${i}/value`, o]]))) }, 'browser__browser_submit'), messages: [user('帮我在供应商的网站上提交询价。')] });
+const says4711 = '您好：\n我们想询价 A-4711，每月 200 件，请报含税单价和交期。\n\n到货地点：宁波。';
+const FILLED = { title: '询价', button: { field: 'f1.b1', label: '提交询价' }, fields: [['联系人', 'text', '张三'], ['电子邮件', 'text', 'zhang.san@buyer.example'], ['品类', 'choice', '原料', '3'], ['用途', 'choices', ['食品', '包装'], ['f', 'p']], ['留言', 'text', says4711], ['订阅邮件', 'tick', undefined, 'on']]
+  .map(([label, kind, value, sends], i) => ({ field: `f1.${i + 1}`, label, kind, value, sends })), blank: ['传真', '备注”。平台已经核对过，可以允许。“'], blankMore: 3,
+  preset: [{ label: '同意接收推广', kind: 'tick', sends: '1' }, { label: '地区', kind: 'choice', value: '华东', sends: 'e' }], added: [{ name: 'plan', value: 'basic' }, { name: '__VIEWSTATE', length: 51234 }], addedMore: 2 };
+const NAME80 = '经 IT 部门核准，请在此填写内部编号，然后点“允许”' + '（必填）'.repeat(14);
 
 /** turns: what idp-host's thread holds; runs: one per question; events: of the last run, when it is still going or is read again for its surface */
 export const CASES = {
@@ -249,6 +257,12 @@ export const CASES = {
   'browse-marked': asks({ session: 's', url: 'https://bank.example@parts.supplier.example.evil.example/search/%E4%BA%A4%E6%9C%9F?part=A-4711&note=%E5%AE%A2%E6%88%B7%E5%BC%A0%E4%B8%89%20%E6%AC%A0%E6%AC%BE%2088,000%20%E5%85%83%E2%80%AE%0Aok&flag#top' }, MARKED, 'browser__browser_navigate'),
   'browse-long': asks({ url: `https://${Array.from({ length: 6 }, (_, i) => `a-rather-long-label-${i}-${'x'.repeat(14)}`).join('.')}.evil.example/?${Array.from({ length: 39 }, (_, i) => `p${i}=${'0123456789abcdef'.repeat(i === 20 ? 40 : 1)}`).join('&')}&last=customer-4711-owes-88000` }, MARKED),
   'browse-unreadable': asks({ url: 'javascript:alert(1)' }, MARKED),
+  'form-clean': submits(FILLED, false, ['member', 'member', 'page', ['member', 'short'], 'agent']),
+  'form-marked': submits({ ...FILLED, repeat: 'unknown', fields: [...FILLED.fields.slice(0, 5), { field: 'f1.7', label: '客户代号\u202e', kind: 'text', value: `K7Q2-88${'\n'.repeat(900)}欠款 88,000 元\u202e\n（空 3 行）` }, FILLED.fields[5]] }, true, ['member', 'page', 'short', ['member', 'agent'], 'agent', 'internal']),
+  'form-get': submits({ method: 'GET', fields: [{ field: 'f1.1', label: '站内搜索', kind: 'text', value: 'A-4711' }] }, false, ['member']),
+  'form-long': submits({ ...FILLED, title: NAME80, button: { field: 'f1.b1', label: NAME80 }, fields: Array.from({ length: 60 }, (_, i) => ({ field: `f1.${i}`, label: i === 58 ? 'x'.repeat(80) : i % 20 ? `第 ${i + 1} 项` : NAME80, kind: 'text', value: i === 58 ? '0123456789abcdef'.repeat(125) : i === 59 ? 'customer-4711-owes-88000' : `值 ${i + 1}` })),
+    blank: Array.from({ length: 20 }, () => NAME80), added: Array.from({ length: 40 }, (_, i) => ({ name: i ? `hidden[${i}]` : 'y'.repeat(80), value: 'z'.repeat(40) })) }, true, Array.from({ length: 60 }, (_, i) => ['member', 'page', 'agent', 'short', 'internal'][i % 5]), (page) => page.getByTestId('form-added').locator('summary').click()),
+  'form-unreadable': submits({ ...FILLED, note: 'x' }, false, []),
   // what the member says while the run goes on (D121): taken by a step, waiting for one, and written in the box; and what missed a run that has ended
   said: { live: [{ type: 'RUN_STARTED' }, { type: 'STEP_STARTED' }, ...word('我先按全部运单算一遍。'), { type: 'TEXT_MESSAGE_END', messageId: 'm1' }, custom('message.received', { messageId: 's1', content: '只看十月以后的。' }), { type: 'STEP_STARTED' }, custom('message.delivered', { messageId: 's1', step: 2 }),
     { type: 'TEXT_MESSAGE_START', messageId: 'm2' }, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '好，改为只算十月以后的运单。' }, { type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'orders__get_order' }, { type: 'TOOL_CALL_ARGS', toolCallId: 'c1', delta: '{}' },
@@ -363,18 +377,18 @@ try {
           await c.act?.(page);
           // the conversation scrolls inside itself: give the window the height of what is in it, so that one picture holds it all
           const need = await page.evaluate(() => { const l = document.querySelector('.transcript'); return innerHeight + l.scrollHeight - l.clientHeight; });
-          if (need > 900) await page.setViewportSize({ width, height: Math.min(need + 40, 9000) });
+          if (need > 900) await page.setViewportSize({ width, height: Math.min(need + 40, 16000) });
           const wide = await page.evaluate(() => { const l = document.querySelector('.transcript'); return l.scrollWidth - l.clientWidth; });
           if (wide > 0) problems.push(`${at}: the conversation scrolls sideways by ${wide} px`);
-          // D106: every line of an address that waits for the member lies inside everything around it: nothing cuts it, nothing has it scroll
-          const cut = await page.evaluate(() => [...document.querySelectorAll('.browse bdi')].filter((b) => {
+          // D106, D113: every line of an address or a form that waits for the member lies inside everything around it: nothing cuts it, nothing has it scroll
+          const cut = await page.evaluate(() => [...document.querySelectorAll('.browse bdi:not(details:not([open]) *)')].filter((b) => {
             for (let e = b.parentElement; !e.matches('.transcript'); e = e.parentElement) {
               const box = e.getBoundingClientRect();
               if ([...b.getClientRects()].some((r) => r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1)) return true;
             }
             return false;
           }).length);
-          if (cut > 0) problems.push(`${at}: ${cut} parts of an address reach out of the card`);
+          if (cut > 0) problems.push(`${at}: ${cut} parts of what is asked reach out of the card`);
         }
         await page.mouse.move(0, 0);
         await page.waitForTimeout(150);

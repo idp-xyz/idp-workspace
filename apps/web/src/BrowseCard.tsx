@@ -5,8 +5,8 @@ import type { Opening } from './agent/browse.ts';
 // The address a waiting call would open, on the card where the member allows it or not (ADR-0001 D105-D108). Nothing is cut and nothing waits behind a
 // button; every string is text, in a paragraph of its own direction. The data-testid names are the platform's browser test's.
 
-const Written = ({ s, id, hook }: { s: string; id?: string; hook?: string }) => <bdi dir="ltr" id={id} data-testid={hook}>{visible(s)}</bdi>;
-const EMPTY = '（空）';
+export const Written = ({ s, id, hook }: { s: string; id?: string; hook?: string }) => <bdi dir="ltr" id={id} data-testid={hook}>{visible(s)}</bdi>;
+export const EMPTY = '（空）';
 
 /** id names the two elements that describe the button: the warning (`<id>w`) and the host (`<id>h`). Drawn again only when the address changes: the card counts the seconds */
 export const BrowseCard = memo(function BrowseCard({ opening, id }: { opening: Opening; id: string }) {

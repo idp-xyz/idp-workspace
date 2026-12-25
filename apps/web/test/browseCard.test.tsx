@@ -348,7 +348,7 @@ describe('every other tool\'s card is what it was', () => {
     + `<span class="tool-name">${label}</span><span class="tool-state pending">等待确认</span><span class="tool-caret" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></button>`
     + `<div class="tool-body"><div class="tool-section"><span class="label">参数</span><pre class="mono">${args}</pre></div><div class="approval" role="group" aria-label="需要你的确认"><p><strong>智能体想要调用 ${label}。</strong> 允许它执行吗？ 请求将在 ${left} 后过期，过期视为拒绝。</p>`
     + '<div class="actions"><button type="button">允许</button><button type="button" class="secondary">拒绝</button></div></div></div></div>';
-  for (const tool of ['sandbox__sandbox_run', 'browser__browser_submit', 'browser__browser_follow', 'browser__browser_open_all', 'other__browser_open', 'Browser__browser_open', 'browser_open']) it(tool, async () => {
+  for (const tool of ['sandbox__sandbox_run', 'browser__browser_follow', 'browser__browser_open_all', 'other__browser_open', 'Browser__browser_open', 'browser_open']) it(tool, async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T10:00:00Z') });
     const said = { url: 'https://a.example/', code: 'x<b>' };
     const { tool: at } = await page([...streamed(tool, JSON.stringify(said)), required({ tool, arguments: { url: 'https://b.example/' }, ...MARKED, expiresAt: '2026-12-24T10:09:05Z' }), interrupted({ tool, arguments: { url: 'https://b.example/' }, expiresAt: '2026-12-24T10:09:05Z' })]);
