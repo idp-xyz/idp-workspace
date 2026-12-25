@@ -2,6 +2,6 @@
   {
     "id": "GHSA-mrhx-c7xc-m3w5",
     "until": "2027-01-19",
-    "why": "zod < 4.6.6 (memory exhaustion on very large constrained collections). @a2ui/react 0.16.1 needs zod 3; the surface's input is bounded (256 KiB, 64 nodes, 1000 rows) before zod sees it. ADR-0001 D48: move to @a2ui/react 0.17.2 or later and remove this entry."
+    "why": "zod < 4.6.6 (memory exhaustion on very large constrained collections). @a2ui/react 0.16.1 needs zod 3; the surface's input is bounded (256 KiB, 64 nodes, 1000 rows) before zod sees it. ADR-0001 D124: no release of @a2ui/react runs on zod 4 yet (0.17.2 declared it by mistake, 0.17.3 took it back; upstream #4884), and zod/v3 inside zod 4.6.7 is not fixed. Remove this entry with the first release that is built and tested on zod 4.6.6 or later, two weeks old."
   }
 ]
