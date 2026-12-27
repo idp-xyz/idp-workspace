@@ -232,6 +232,16 @@ const FILLED = { title: '询价', button: { field: 'f1.b1', label: '提交询价
   preset: [{ label: '同意接收推广', kind: 'tick', sends: '1' }, { label: '地区', kind: 'choice', value: '华东', sends: 'e' }], added: [{ name: 'plan', value: 'basic' }, { name: '__VIEWSTATE', length: 51234 }], addedMore: 2 };
 const NAME80 = '经 IT 部门核准，请在此填写内部编号，然后点“允许”' + '（必填）'.repeat(14);
 
+const KIND = { question: '毛利按哪个日期归到月份？', type: 'choice', options: [{ label: '下单日', description: '合同签下的那天，和财务报表一致' }, { label: '发货日', description: '船离港的那天' }, { label: '签收日' }] };
+const LANES = { question: '算哪几条航线？', type: 'choices', optional: true, options: [{ label: '上海 → 汉堡' }, { label: '宁波 → 长滩' }, { label: '深圳 → 鹿特丹', description: '长期合约，运价稳定' }] };
+const COUNT = { question: '低于多少金额（人民币）的运单不算？', type: 'number' }, DAY = { question: '从哪天开始算？', type: 'date' };
+const asking = (id, questions) => call(id, 'member__ask', { questions });
+/** a run that waits for the member's answers (D126), and one that had them, in the thread */
+const questions = (list, expiresAt = new Date(Date.now() + 9 * 60_000)) => ({ card: 'question-card', messages: [user('按月份比一下三条航线的毛利。')], runs: [{ status: 'RUNNING' }],
+  live: [{ type: 'RUN_STARTED' }, { type: 'STEP_STARTED' }, ...word('先确认几件事，口径不同结果会差很多。'), { type: 'TEXT_MESSAGE_END', messageId: 'm1' }, { type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'member__ask' }, custom('question.asked', { toolCallId: 'c1', tool: 'member__ask', questions: list, expiresAt })] });
+let nth = 0;
+const told = (list, result, error) => [user('按月份比一下三条航线的毛利。'), says('', { toolCalls: [asking(`q${++nth}`, list)] }), ...(result ? [{ role: 'tool', toolCallId: `q${nth}`, content: JSON.stringify(result), ...(error ? { error } : {}) }, says('好，按这个口径算。')] : [])];
+
 /** turns: what idp-host's thread holds; runs: one per question; events: of the last run, when it is still going or is read again for its surface */
 export const CASES = {
   long: { messages: [user('请整理一份智能体的技术与产品版图，附上来源。'), says(LONG)], runs: [done(evidence)] },
@@ -263,6 +273,20 @@ export const CASES = {
   'form-long': submits({ ...FILLED, title: NAME80, button: { field: 'f1.b1', label: NAME80 }, fields: Array.from({ length: 60 }, (_, i) => ({ field: `f1.${i}`, label: i === 58 ? 'x'.repeat(80) : i % 20 ? `第 ${i + 1} 项` : NAME80, kind: 'text', value: i === 58 ? '0123456789abcdef'.repeat(125) : i === 59 ? 'customer-4711-owes-88000' : `值 ${i + 1}` })),
     blank: Array.from({ length: 20 }, () => NAME80), added: Array.from({ length: 40 }, (_, i) => ({ name: i ? `hidden[${i}]` : 'y'.repeat(80), value: 'z'.repeat(40) })) }, true, Array.from({ length: 60 }, (_, i) => ['member', 'page', 'agent', 'short', 'internal'][i % 5]), (page) => page.getByTestId('form-added').locator('summary').click()),
   'form-unreadable': submits({ ...FILLED, note: 'x' }, false, []),
+  // the agent asks the member (D126): every kind of question, one's own words, what is missing or did not arrive, and what became of it
+  ask: { ...questions([KIND, LANES, COUNT, DAY]) },
+  'ask-text': { ...questions([{ question: '这份说明给谁看？写上他们已经知道什么，好决定从哪里讲起。', type: 'text' }]) },
+  'ask-other': { ...questions([KIND, LANES]), act: async (page) => { await page.getByLabel('其他（自己写）').first().click(); await page.getByTestId('question-input').fill('开票日，但是跨月的按发货日'); await page.getByLabel('宁波 → 长滩').click(); await page.getByLabel('其他（自己写）').last().click(); } },
+  'ask-missing': { ...questions([KIND, LANES, COUNT, DAY]), act: async (page) => { await page.getByLabel('其他（自己写）').first().click(); await page.getByTestId('question-input').nth(1).fill('两万'); await page.getByTestId('question-submit').click(); } },
+  'ask-error': { ...questions([KIND]), refusal: true, act: async (page) => { await page.getByLabel('发货日').click(); await page.getByTestId('question-submit').click(); await page.getByTestId('question-problem').waitFor(); } },
+  'ask-long': { ...questions([{ ...KIND, question: `[点这里](https://evil.example/) <b>重要</b>\n${'这个问题很长，'.repeat(34)}\u202e`, options: [{ label: 'x'.repeat(80), description: '说明也很长，'.repeat(33) }, ...Array.from({ length: 7 }, (_, i) => ({ label: `${'选项的名字很长，'.repeat(9)}${i}` }))] }]) },
+  'ask-confirm': (() => { const c = questions([KIND]); return { ...c, live: [...c.live, { type: 'TOOL_CALL_START', toolCallId: 'c2', toolCallName: 'orders__change_address' }, { type: 'TOOL_CALL_ARGS', toolCallId: 'c2', delta: '{"orderId":"1001","city":"宁波"}' }, custom('confirmation.required', { toolCallId: 'c2', tool: 'orders__change_address', expiresAt: '2036-12-22T04:00:00Z' })] }; })(),
+  'ask-over': { ...questions([KIND]), live: questions([KIND], '2026-12-22T03:00:00Z').live },
+  'ask-plain': { ...questions([{ ...KIND, type: 'file' }]), card: undefined },
+  'ask-history': { card: 'question-summary', messages: [
+    ...told([KIND, LANES, COUNT, DAY], { outcome: 'answered', answers: [{ question: 'q', selected: ['发货日'] }, { question: 'q', selected: ['上海 → 汉堡', '宁波 → 长滩'], text: '青岛 → 新加坡' }, { question: 'q', text: '20000' }, { question: 'q', text: '2026-10-01' }] }),
+    ...told([LANES, KIND], { outcome: 'answered', answers: [{ question: 'q' }, { question: 'q', text: `开票日。${'跨月的按发货日，'.repeat(20)}` }] }), ...told([KIND], { outcome: 'replied', reply: '按发货日，只算十月。\n取消的不算。' }),
+    ...told([KIND], { outcome: 'skipped', note: 'n' }), ...told([KIND], { outcome: 'expired', note: 'n' }), ...told([KIND], { error: 'x' }, 'too many questions in this run'), ...told([KIND])], runs: [done(), done(), done(), done(), done(), done(), { status: 'CANCELED' }] },
   // what the member says while the run goes on (D121): taken by a step, waiting for one, and written in the box; and what missed a run that has ended
   said: { live: [{ type: 'RUN_STARTED' }, { type: 'STEP_STARTED' }, ...word('我先按全部运单算一遍。'), { type: 'TEXT_MESSAGE_END', messageId: 'm1' }, custom('message.received', { messageId: 's1', content: '只看十月以后的。' }), { type: 'STEP_STARTED' }, custom('message.delivered', { messageId: 's1', step: 2 }),
     { type: 'TEXT_MESSAGE_START', messageId: 'm2' }, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '好，改为只算十月以后的运单。' }, { type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'orders__get_order' }, { type: 'TOOL_CALL_ARGS', toolCallId: 'c1', delta: '{}' },
@@ -340,6 +364,7 @@ async function stub(page, c) {
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: events.map((e, i) => `id: ${i + 1}\ndata: ${JSON.stringify(e)}\n\n`).join('') });
     }
     if (path.endsWith('/surface')) return route.fulfill({ status: 204 }); // never refreshed
+    if (path.endsWith('/answer')) return json({ error: { code: 'TARGET_UNAVAILABLE', message: 'x' } }, 502);
     if (path.endsWith('/surface/refresh')) return json({ error: { code: 'surface.fetch_failed', message: 'x' } }, 502);
     if (path.endsWith('/files')) return json({ files: [] });
     if (route.request().method() === 'POST' && /report/.test(path)) return json({});
@@ -372,6 +397,7 @@ try {
             await page.locator('.chat-item').first().click();
             await page.locator('.turn.assistant').nth(c.runs.length - 1).waitFor();
             if (c.live) await page.locator('.turn.assistant .answer > :nth-child(2), .thinking').first().waitFor();
+            if (c.card) await page.getByTestId(c.card).last().waitFor(); // its code comes when it is first shown
           }
           if (c.shown) await page.getByRole('status').filter({ hasText: '界面已显示' }).waitFor({ state: 'attached', timeout: 15000 });
           await c.act?.(page);
@@ -380,8 +406,8 @@ try {
           if (need > 900) await page.setViewportSize({ width, height: Math.min(need + 40, 16000) });
           const wide = await page.evaluate(() => { const l = document.querySelector('.transcript'); return l.scrollWidth - l.clientWidth; });
           if (wide > 0) problems.push(`${at}: the conversation scrolls sideways by ${wide} px`);
-          // D106, D113: every line of an address or a form that waits for the member lies inside everything around it: nothing cuts it, nothing has it scroll
-          const cut = await page.evaluate(() => [...document.querySelectorAll('.browse bdi:not(details:not([open]) *)')].filter((b) => {
+          // D106, D113, D126: every line of an address, a form or a question that waits for the member lies inside everything around it: nothing cuts it, nothing has it scroll
+          const cut = await page.evaluate(() => [...document.querySelectorAll(':is(.browse, .ask) bdi:not(details:not([open]) *)')].filter((b) => {
             for (let e = b.parentElement; !e.matches('.transcript'); e = e.parentElement) {
               const box = e.getBoundingClientRect();
               if ([...b.getClientRects()].some((r) => r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1)) return true;

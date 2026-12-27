@@ -140,7 +140,7 @@ func (f *Follower) Follow(r Run) {
 	mk := f.newMarker(r)
 	defer mk.stop()
 	// F6: once the member has decided, the item says that the run goes on
-	var resumed func()
+	var resumed func(event) bool
 	for {
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		last := out.last
@@ -157,7 +157,14 @@ func (f *Follower) Follow(r Run) {
 		}
 		state, summary, due := awaiting(r, out.waiting)
 		f.put(r, state, summary, due, nil)
-		resumed = func() { f.put(r, stateRunning, startedSummary(r), nil, nil) }
+		waited := out.waiting
+		resumed = func(ev event) bool {
+			if !goesOn(ev, waited) {
+				return false
+			}
+			f.put(r, stateRunning, startedSummary(r), nil, nil)
+			return true
+		}
 		if latest := latestExpiry(out.waiting); latest.Add(wait).After(deadline) {
 			deadline = latest.Add(wait)
 		}
@@ -393,38 +400,67 @@ func shorten(s string, limit, keep int) string {
 	return string([]rune(s)[:keep]) + "…"
 }
 
-// awaiting is the state and summary of a run that waits for its owner's decision, which is taken in the conversation; its due
-// time is the earliest expiry of the confirmation requests.
+// awaiting is the state and summary of a run that waits for its owner, who decides or answers in the conversation; its due time is the earliest
+// expiry of what the summary speaks of. What waits beside a confirmation is not named: the confirmation is what the owner must see (D128).
 func awaiting(r Run, interrupts []interrupt) (state, summary string, due *time.Time) {
 	var tools []string
-	var first time.Time
-	confirmations := 0
+	confirmations, questions := 0, 0
 	for _, in := range interrupts {
-		if in.Type != "confirmation" {
-			continue
-		}
-		confirmations++
-		if in.Tool != "" && !slices.Contains(tools, in.Tool) {
-			tools = append(tools, in.Tool)
-		}
-		if !in.ExpiresAt.IsZero() && (first.IsZero() || in.ExpiresAt.Before(first)) {
-			first = in.ExpiresAt
+		switch in.Type {
+		case "confirmation":
+			confirmations++
+			if in.Tool != "" && !slices.Contains(tools, in.Tool) {
+				tools = append(tools, in.Tool)
+			}
+		case "question":
+			questions += len(in.Questions)
 		}
 	}
-	if confirmations == 0 {
+	kind, after := "confirmation", "an expired request counts as rejected."
+	switch {
+	case confirmations > 0:
+		what := "a tool"
+		if len(tools) > 0 {
+			what = strings.Join(tools, ", ")
+		}
+		state, summary = stateAwaiting, "The agent wants to call "+what+" and waits for the run owner's confirmation in the conversation."
+	case questions > 0:
+		// D128: how many, never which: what the agent asks stays in the conversation. The suffix is the one there was, because a version that does not
+		// know a suffix never writes such an item again.
+		what := "1 question"
+		if questions > 1 {
+			what = strconv.Itoa(questions) + " questions"
+		}
+		state, summary = stateInput, "The agent asks "+what+" and waits for the run owner's answer in the conversation."
+		kind, after = "question", "after that the run goes on without an answer."
+	default:
 		return stateInput, "The run " + r.RunID + " waits for input that cannot be given in the Workspace.", nil
 	}
-	what := "a tool"
-	if len(tools) > 0 {
-		what = strings.Join(tools, ", ")
+	for _, in := range interrupts {
+		if in.Type == kind && !in.ExpiresAt.IsZero() && (due == nil || in.ExpiresAt.Before(*due)) {
+			t := in.ExpiresAt.UTC()
+			due = &t
+		}
 	}
-	summary = "The agent wants to call " + what + " and waits for the run owner's confirmation in the conversation."
-	if !first.IsZero() {
-		t := first.UTC()
-		due = &t
-		summary += " The request expires at " + t.Format("2006-01-02 15:04:05") + " UTC; an expired request counts as rejected."
+	if due != nil {
+		summary += " The request expires at " + due.Format("2006-01-02 15:04:05") + " UTC; " + after
 	}
-	return stateAwaiting, summary, due
+	return state, summary, due
+}
+
+// goesOn says whether an event after an interruption means that the run goes on. A decision or an answer does not: a run that asked for two things
+// still waits after the first, and idp-host sends RUN_STARTED once none is left; nor does the result of a question, which idp-host writes with the
+// answer (D128), nor what the member said to the waiting run (D122: it confirms nothing), nor the run's end.
+func goesOn(ev event, waited []interrupt) bool {
+	switch ev.Type {
+	case "RUN_FINISHED", "RUN_ERROR":
+		return false
+	case "CUSTOM":
+		return ev.Name != "idp.host/confirmation.decided" && ev.Name != "idp.host/question.answered" && ev.Name != "idp.host/message.received"
+	case "TOOL_CALL_RESULT":
+		return !slices.ContainsFunc(waited, func(in interrupt) bool { return in.Type == "question" && in.ToolCallID == ev.ToolCallID })
+	}
+	return true
 }
 
 func latestExpiry(interrupts []interrupt) time.Time {
@@ -483,11 +519,27 @@ func unopenablePositions(value json.RawMessage) []int {
 }
 
 // interrupt is what the follower reads of one entry of an interrupt outcome (idp-host ADR-0001 D7:
-// a tool call that waits for its owner's confirmation).
+// a tool call that waits for its owner's confirmation; D431: or for their answer, and then only how many questions it asks is read).
 type interrupt struct {
-	Type      string    `json:"type"`
-	Tool      string    `json:"tool"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	Type       string            `json:"type"`
+	ToolCallID string            `json:"toolCallId"`
+	Tool       string            `json:"tool"`
+	Questions  []json.RawMessage `json:"questions"`
+	ExpiresAt  time.Time         `json:"expiresAt"`
+}
+
+// event is what is read of one event of a run.
+type event struct {
+	Type       string          `json:"type"`
+	Delta      string          `json:"delta"`
+	Message    string          `json:"message"`
+	Code       string          `json:"code"`
+	Outcome    json.RawMessage `json:"outcome"`
+	Name       string          `json:"name"`
+	Value      json.RawMessage `json:"value"`
+	ToolCallID string          `json:"toolCallId"`
+	// of an ACTIVITY_SNAPSHOT only its type: the content is never read here
+	ActivityType string `json:"activityType"`
 }
 
 // interrupted returns the interrupts of a RUN_FINISHED outcome ({"type":"interrupt","interrupts":
@@ -572,10 +624,8 @@ func (f *Follower) read(ctx context.Context, r Run, after int64, text string, fi
 }
 
 // readWith is read that tells note, as soon as it has read one, which files were withheld and which positions are unopenable so far in this pass.
-// resumed, if set, is called once, when the run goes on after an interruption: at the first event after it that is neither a decision (a run that asked
-// for two confirmations still waits after the first; idp-host sends RUN_STARTED once none is left), nor what the member said to the waiting run (D122: it
-// confirms nothing), nor the run's end.
-func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int), resumed func()) (outcome, error) {
+// resumed, if set, is called with the events after an interruption until it says that the run goes on.
+func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string, files []string, note func(withheld []string, unopenable []int), resumed func(event) bool) (outcome, error) {
 	rest := "/events"
 	if after > 0 {
 		rest += "?after=" + strconv.FormatInt(after, 10)
@@ -612,25 +662,13 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 		if id > out.last {
 			out.last = id
 		}
-		var ev struct {
-			Type    string          `json:"type"`
-			Delta   string          `json:"delta"`
-			Message string          `json:"message"`
-			Code    string          `json:"code"`
-			Outcome json.RawMessage `json:"outcome"`
-			Name    string          `json:"name"`
-			Value   json.RawMessage `json:"value"`
-			// of an ACTIVITY_SNAPSHOT only its type: the content is never read here
-			ActivityType string `json:"activityType"`
-		}
+		var ev event
 		raw := strings.Join(data, "\n")
 		data = nil
 		if json.Unmarshal([]byte(raw), &ev) != nil {
 			continue
 		}
-		if resumed != nil && id > after && ev.Type != "RUN_FINISHED" && ev.Type != "RUN_ERROR" &&
-			(ev.Type != "CUSTOM" || (ev.Name != "idp.host/confirmation.decided" && ev.Name != "idp.host/message.received")) {
-			resumed()
+		if resumed != nil && id > after && resumed(ev) {
 			resumed = nil
 		}
 		switch ev.Type {

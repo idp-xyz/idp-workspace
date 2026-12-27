@@ -25,6 +25,21 @@
     "summary": "The run run_1 waits for input that cannot be given in the Workspace."
   },
   {
+    "name": "waiting for an answer until a time",
+    "title": "问订单助手 — waiting for input",
+    "summary": "The agent asks 2 questions and waits for the run owner's answer in the conversation. The request expires at 2999-01-01 09:30:00 UTC; after that the run goes on without an answer."
+  },
+  {
+    "name": "waiting for an answer to one question",
+    "title": "问订单助手 — waiting for input",
+    "summary": "The agent asks 1 question and waits for the run owner's answer in the conversation."
+  },
+  {
+    "name": "awaiting confirmation beside a question",
+    "title": "问订单助手 — awaiting confirmation",
+    "summary": "The agent wants to call orders__hold and waits for the run owner's confirmation in the conversation. The request expires at 2999-01-01 09:30:00 UTC; an expired request counts as rejected."
+  },
+  {
     "name": "finished",
     "title": "问订单助手 — finished",
     "summary": "Order **1001** waits for customs."

@@ -375,7 +375,7 @@ button.tool-head:hover { background: color-mix(in srgb, var(--muted) 12%, var(--
 .tool-name { flex: 1; font-family: ui-monospace, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-state { font-size: 12px; border-radius: 4px; padding: 0 6px; border: 1px solid var(--line); color: var(--muted); }
 .tool-state.running { color: var(--run); border-color: var(--run); }
-.tool-state.pending { color: var(--warn); border-color: var(--warn); }
+.tool-state:is(.pending, .asking) { color: var(--warn); border-color: var(--warn); }
 .tool-state.done, .tool-state.confirmed { color: var(--ok); border-color: var(--ok); }
 .tool-state.rejected, .tool-state.denied, .tool-state.failed, .tool-state.expired { color: var(--bad); border-color: var(--bad); }
 .tool-caret { color: var(--muted); }
@@ -411,6 +411,18 @@ button.tool-head:hover { background: color-mix(in srgb, var(--muted) 12%, var(--
 .browse-sent .browse-warning { margin: 2px 0; padding: 0 8px; }
 .browse summary { cursor: pointer; }
 .browse details p { margin-top: 4px; }
+/* what the agent asks (D126), in the frame of the card that asks for a confirmation: a group for each question, the words of an option beside its button */
+div.tool-head { box-sizing: border-box; }
+.ask fieldset { display: grid; gap: 6px; min-width: 0; margin: 0 0 14px; padding: 0; border: 0; }
+.ask :is(legend, dt) { padding: 0 0 6px; font-weight: 600; }
+.ask label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; }
+.ask small { color: var(--quiet); font-size: 12px; font-weight: 400; }
+.ask label small { display: block; }
+.ask bdi { white-space: break-spaces; overflow-wrap: anywhere; }
+.ask fieldset p, .ask :is(dl, dd, dl + p) { margin: 0; }
+.ask dl > div + div { margin-top: 10px; }
+.ask [type="date"] { justify-self: start; }
+:where(.ask) :is(input, textarea) { border-color: var(--edge); }
 .run-end { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--bad); }
 .run-end.canceled { color: var(--muted); }
 .run-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-top: -4px; font-size: 12px; }

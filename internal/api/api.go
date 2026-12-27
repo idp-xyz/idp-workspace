@@ -575,6 +575,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/workspaces/{ws}/runs/{run}/events", a.runEvents)
 	mux.Handle("GET /v1/workspaces/{ws}/runs/{run}/tool-calls", a.role(a.runToolCalls, member))
 	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/tool-calls/{call}/decide", a.role(a.runDecide, member))
+	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/tool-calls/{call}/answer", a.role(a.runAnswer, member))
 	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/cancel", a.role(a.runCancel, member))
 	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/messages", a.role(a.runMessage, member))
 	mux.Handle("POST /v1/workspaces/{ws}/runs/{run}/surface/refresh", a.role(a.surfaceRefresh, member))

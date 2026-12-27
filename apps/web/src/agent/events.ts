@@ -40,7 +40,7 @@ export interface HostToolCall {
   confirmationExpiresAt?: string; decidedBy?: string; result?: string; isError?: boolean;
 }
 
-export type ToolState = 'running' | 'pending' | 'confirmed' | 'rejected' | 'expired' | 'denied' | 'done' | 'failed' | 'unanswered';
+export type ToolState = 'running' | 'pending' | 'asking' | 'confirmed' | 'rejected' | 'expired' | 'denied' | 'done' | 'failed' | 'unanswered';
 export interface ToolStep {
   toolCallId: string;
   tool: string;
@@ -153,6 +153,15 @@ function request(c: ToolStep, v: Record<string, unknown>): Partial<ToolStep> {
   return hasOwnCard(tool) || hasOwnCard(c.tool) ? { ...same, tool, args: str(v.arguments), asked: v } : { ...same, args: c.args || str(v.arguments) };
 }
 
+/** the tool with which an agent asks the member (D126), by the whole name */
+export const ASK = 'member__ask';
+
+/** a call that waits for the member's answer: what idp-host asks counts, not what the model was heard to write */
+const question = (c: ToolStep, v: Record<string, unknown>): ToolStep => ({ ...c, argsDone: true, args: JSON.stringify({ questions: v.questions }), expiresAt: str(v.expiresAt), state: 'asking' });
+
+/** one of the things the turn waited for is settled: the run goes on when it was the last */
+const goesOn = (t: AssistantTurn): AssistantTurn => ({ ...t, status: pendingConfirmations(t).length || openQuestions(t).length ? 'awaiting' : 'running' });
+
 function closeText(turn: AssistantTurn): AssistantTurn {
   return { ...turn, blocks: turn.blocks.map((b) => (b.kind === 'text' && !b.done ? { ...b, done: true } : b)) };
 }
@@ -164,7 +173,7 @@ export function withSaid(t: AssistantTurn, said: Said): AssistantTurn {
 }
 
 /** the calls of a run that has ended: one without a result was not carried out (D122) */
-const settled = (t: AssistantTurn): AssistantTurn => ({ ...t, blocks: t.blocks.map((b) => (b.kind === 'tool' && b.call.result === undefined && ['running', 'pending', 'confirmed'].includes(b.call.state)
+const settled = (t: AssistantTurn): AssistantTurn => ({ ...t, blocks: t.blocks.map((b) => (b.kind === 'tool' && b.call.result === undefined && ['running', 'pending', 'asking', 'confirmed'].includes(b.call.state)
   ? { kind: 'tool', call: { ...b.call, state: 'unanswered' } } : b)) });
 
 /** the interrupts of a RUN_FINISHED outcome ({"type":"interrupt","interrupts":[…]} or the bare string), or null when the run ended */
@@ -213,6 +222,7 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
         return { ...t, status: 'done', blocks: t.blocks.map((b) => (isSurface(b) ? { ...b, asOf: at.toISOString() } : b)) };
       }
       for (const it of interrupts) {
+        if (it.type === 'question') t = withTool(t, str(it.toolCallId), str(it.tool), (c) => (c.state === 'running' ? question(c, it) : c));
         if (it.type !== 'confirmation') continue;
         // the interrupt does not say what the run has read: it stands in for a request that did not come, and never replaces one
         t = withTool(t, str(it.toolCallId), str(it.tool), (c) => ({ ...c, ...(c.asked ? {} : request(c, it)), state: c.state === 'running' || c.state === 'pending' ? 'pending' : c.state }));
@@ -231,15 +241,23 @@ export function applyEvent(turn: AssistantTurn, ev: AGUIEvent, id = ''): Assista
   }
 }
 
+const ANSWERED = 'idp.host/question.answered';
+/** the event of an answer, for the page to tell itself of its own */
+export const answeredEvent = (toolCallId: string): AGUIEvent => ({ type: 'CUSTOM', name: ANSWERED, value: { toolCallId } });
+
 function custom(t: AssistantTurn, name: string, v: Record<string, unknown>): AssistantTurn {
   switch (name) {
     case 'idp.host/confirmation.required':
       return { ...withTool(closeText(t), str(v.toolCallId), str(v.tool), (c) => ({ ...c, ...request(c, v), state: 'pending' })), status: 'awaiting' };
     case 'idp.host/confirmation.decided': {
       const decision = str(v.decision), state = str(v.state);
-      return { ...withTool(t, str(v.toolCallId), str(v.tool), (c) => ({ ...c, decidedBy: str(v.decidedBy) || c.decidedBy,
-        state: decision === 'reject' || state === 'REJECTED' ? 'rejected' : state === 'EXPIRED' ? 'expired' : 'confirmed' })), status: 'running' };
+      return goesOn(withTool(t, str(v.toolCallId), str(v.tool), (c) => ({ ...c, decidedBy: str(v.decidedBy) || c.decidedBy,
+        state: decision === 'reject' || state === 'REJECTED' ? 'rejected' : state === 'EXPIRED' ? 'expired' : 'confirmed' })));
     }
+    case 'idp.host/question.asked':
+      return { ...withTool(closeText(t), str(v.toolCallId), str(v.tool), (c) => question(c, v)), status: 'awaiting' };
+    case ANSWERED: // the page says it too, when idp-host has taken its answer: told again, it changes nothing
+      return openQuestions(t).some((c) => c.toolCallId === v.toolCallId) ? goesOn(withTool(t, str(v.toolCallId), '', (c) => ({ ...c, state: v.outcome === 'expired' ? 'expired' : 'done' }))) : t;
     case 'idp.host/authorization.required': {
       // D61: {toolCallId, tool, connection} and nothing else is read. The connection is an id, never an address: anything that is
       // not one (another type, a url, a path, markup) is no prompt; any other field of the event (a url, say) is not looked at.
@@ -405,6 +423,11 @@ export function pendingConfirmations(turn: AssistantTurn): ToolStep[] {
   return turn.blocks.flatMap((b) => (b.kind === 'tool' && b.call.state === 'pending' ? [b.call] : []));
 }
 
+/** the tool calls of the turn that wait for the member's answer (D126) */
+export function openQuestions(turn: AssistantTurn): ToolStep[] {
+  return turn.blocks.flatMap((b) => (b.kind === 'tool' && b.call.state === 'asking' ? [b.call] : []));
+}
+
 /** the assistant's words of the turn, text blocks joined */
 export function assistantText(turn: AssistantTurn): string {
   return turn.blocks.flatMap((b) => (b.kind === 'text' ? [b.text] : [])).join('\n\n').trim();
@@ -452,7 +475,8 @@ export function turnsFromMessages(messages: HostMessage[], runs: HostRun[] = [])
       for (const c of m.toolCalls ?? []) next = withTool(next, c.id, c.function.name, (s) => ({ ...s, args: c.function.arguments ?? '', argsDone: true }));
       if (m.error) next = { ...next, blocks: [...next.blocks, { kind: 'notice', level: 'warn', text: m.error }] };
     } else if (m.role === 'tool') {
-      next = withTool(next, m.toolCallId ?? '', m.name ?? '', (s) => ({ ...s, result: m.content ?? '', argsDone: true, state: s.state === 'running' ? 'done' : s.state }));
+      next = withTool(next, m.toolCallId ?? '', m.name ?? '', (s) => ({ ...s, result: m.content ?? '', argsDone: true, state: s.state === 'running' ? 'done' : s.state,
+        ...(m.error && s.tool === ASK ? { state: 'denied', reason: m.error } : {}) })); // idp-host refused the question: it was never asked (D126)
     }
     out[out.length - 1] = next;
     current = next;

@@ -14,6 +14,8 @@ const FILES = 'Files delivered: ';
 const STARTED = /^The agent run \S+ has started\.$/;
 // the second form of the first sentence is that of items written before the conversation could take the decision
 const AWAITING = /^The agent wants to call (.+) and waits for the run owner's confirmation(?: in the conversation\.|\. It cannot be confirmed in the Workspace yet\.)(?: The request expires at [\d :-]+ UTC; an expired request counts as rejected\.)?$/s;
+// D128
+const ASKING = /^The agent asks (\d+) questions? and waits for the run owner's answer in the conversation\./;
 
 /** a run item's title split from the state its producer appended */
 export function splitTitle(title: string): { base: string; state?: string; tone?: string } {
@@ -47,7 +49,10 @@ export function runWords(item: Pick<InboxItem, 'producer' | 'ref' | 'title' | 's
       const tool = AWAITING.exec(rest)?.[1];
       return { files, text: tool ? `智能体要调用 ${tool === 'a tool' ? '一个工具' : tool}，等你确认。在对话中打开后可以允许或拒绝。` : rest };
     }
-    case '等待输入': return { files, text: '这次运行在等一个这里给不了的输入。' };
+    case '等待输入': {
+      const questions = ASKING.exec(rest)?.[1];
+      return { files, text: questions ? `智能体问了你 ${questions} 个问题，等你回答。在对话中打开后可以回答。` : '这次运行在等一个这里给不了的输入。' };
+    }
     case '已完成': return rest === 'The run finished without a text answer.' ? { files, text: '运行结束，没有文字回答。' } : { files, answer: rest };
     case '失败': {
       const [, code, message] = /^([\w.-]*)(?: (.*))?$/s.exec(rest) ?? ['', '', rest]; // a failure without a code is all message

@@ -1,5 +1,5 @@
 {
-  "description": "idp.telos.workspace 1.9.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
+  "description": "idp.telos.workspace 1.10.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
   "generatedBy": "go test ./internal/workspace -run TestContract -update",
   "examples": [
     {
@@ -1117,6 +1117,41 @@
         "set": {
           "/targetPct": null
         }
+      }
+    },
+    {
+      "definition": "QuestionAnswer",
+      "value": {
+        "answers": [
+          {
+            "selected": [
+              1
+            ]
+          },
+          {
+            "selected": [
+              0,
+              2
+            ],
+            "text": "还有备件"
+          },
+          {
+            "text": "2026-12-24"
+          },
+          {}
+        ]
+      }
+    },
+    {
+      "definition": "QuestionAnswer",
+      "value": {
+        "reply": "先按上个月的口径算，下周再细分"
+      }
+    },
+    {
+      "definition": "QuestionAnswer",
+      "value": {
+        "skip": true
       }
     }
   ]

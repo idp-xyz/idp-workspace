@@ -354,7 +354,7 @@ func (f *Follower) Recover(r Run, s postgres.StuckRun, mayRead bool) (read bool,
 			correct(stateRunning, startedSummary(r), nil)
 		}
 	case "AWAITING_INPUT":
-		overdue := state == stateAwaiting && s.DueAt != nil && s.DueAt.Before(time.Now()) // it may wait for another request by now
+		overdue := (state == stateAwaiting || state == stateInput) && s.DueAt != nil && s.DueAt.Before(time.Now()) // it may wait for another request by now
 		if !mayRead || !(state == stateRunning || state == stateUnavailable || overdue) {
 			return false, nil
 		}

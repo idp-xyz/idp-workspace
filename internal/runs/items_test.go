@@ -48,6 +48,12 @@ func waits(interrupts string) []string {
 	return []string{`{"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[` + interrupts + `]}}`}
 }
 
+// asks is an interruption by questions of the agent (D128), as idp-host 1.27.0 sends it.
+func asks(call string, questions int, until string) string {
+	return fmt.Sprintf(`{"type":"question","toolCallId":%q,"tool":"member__ask","questions":[%s],"expiresAt":%q}`, call,
+		strings.TrimSuffix(strings.Repeat(`{"question":"SECRET","type":"choice","options":[{"label":"SECRET 1"},{"label":"SECRET 2"}]},`, questions), ","), until)
+}
+
 func TestTheItemOfEveryStateIsTheOneInTheFile(t *testing.T) {
 	const surface = `{"type":"ACTIVITY_SNAPSHOT","activityType":"a2ui-surface","content":{}}`
 	const until = `"expiresAt":"2999-01-01T09:30:00Z"`
@@ -69,6 +75,9 @@ func TestTheItemOfEveryStateIsTheOneInTheFile(t *testing.T) {
 		{"awaiting confirmation of two tools", waits(`{"type":"confirmation","tool":"orders__hold"},{"type":"confirmation","tool":"orders__refund"}`)},
 		{"awaiting confirmation of a tool without a name", waits(`{"type":"confirmation"}`)},
 		{"waiting for input", waits(`{"type":"form"}`)},
+		{"waiting for an answer until a time", waits(asks("call_1", 2, "2999-01-01T09:30:00Z"))},
+		{"waiting for an answer to one question", waits(`{"type":"question","toolCallId":"call_1","tool":"member__ask","questions":[{"question":"SECRET","type":"text"}]}`)},
+		{"awaiting confirmation beside a question", waits(asks("call_1", 1, "2998-01-01T09:30:00Z") + `,{"type":"confirmation","toolCallId":"call_2","tool":"orders__hold",` + until + `}`)},
 		{"finished", join(says("Order **1001** waits for customs."), done)},
 		{"finished with files", join(files, says("Two files.\n\nPlease check them."), done)},
 		{"finished without a text answer", done},
@@ -94,6 +103,9 @@ func TestTheItemOfEveryStateIsTheOneInTheFile(t *testing.T) {
 	lost.stuck(t, "run_1", stateRunning, "x", nil)
 	if _, err := (&Follower{Store: lost, Endpoint: h.URL}).Recover(r, postgres.StuckRun{RunID: "run_1", Title: r.Title + stateRunning, Version: 1}, true); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(fmt.Sprint(got), "SECRET") {
+		t.Errorf("an item holds what the agent asks: %v", got)
 	}
 	got = append(got, runItem{"result unavailable, the run is gone", lost.get("run_1").Title, lost.get("run_1").Summary})
 	got = append(got, oldRunItems...)
@@ -278,6 +290,39 @@ func TestAMessageToAWaitingRunLeavesItsItemWaiting(t *testing.T) {
 	all = store.all()
 	if len(all) != 3 || !strings.HasSuffix(all[1].Title, stateRunning) || !strings.HasSuffix(all[2].Title, stateFinished) || all[2].Summary != "ok" || strings.Contains(fmt.Sprintf("%+v", all), "other account") {
 		t.Errorf("%+v", all)
+	}
+}
+
+// D128: an answer to one of two things a run waits for does not set it going: neither the event that tells of the answer nor its result, which
+// idp-host writes at once. Any other result does.
+func TestAnAnswerBesideAConfirmationLeavesTheItemWaiting(t *testing.T) {
+	const answered = `{"type":"CUSTOM","name":"idp.host/question.answered","value":{"toolCallId":"call_1","tool":"member__ask","outcome":"answered"}}`
+	until := time.Now().Add(time.Minute)
+	result := func(call string) string {
+		return `{"type":"TOOL_CALL_RESULT","toolCallId":"` + call + `","messageId":"m","role":"tool","content":"{\"outcome\":\"answered\"}"}`
+	}
+	both := waits(asks("call_1", 1, until.Format(time.RFC3339Nano)) + fmt.Sprintf(`,{"type":"confirmation","toolCallId":"call_2","tool":"a__b","expiresAt":%q}`, until.Format(time.RFC3339Nano)))
+	alone := waits(asks("call_1", 1, until.Format(time.RFC3339Nano)))
+	for name, c := range map[string]struct {
+		first, rest []string
+		want        string
+	}{
+		"the confirmation still waits":  {both, []string{answered, result("call_1")}, "[awaiting confirmation result unavailable]"},
+		"the confirmation is given too": {both, join([]string{answered, result("call_1"), evDecided, evStarted}, says("ok"), []string{evDone}), "[awaiting confirmation running finished]"},
+		"nothing else waits":            {alone, join([]string{answered, result("call_1"), evStarted}, says("ok"), []string{evDone}), "[waiting for input running finished]"},
+		"the result of another call":    {both, []string{answered, result("call_2")}, "[awaiting confirmation running result unavailable]"},
+	} {
+		s := newResumable(t, false, join([]string{evStarted}, c.first), c.rest)
+		s.release()
+		store, done := follow(t, s, 200*time.Millisecond)
+		waitFor(t, name, ended(done))
+		var got []string
+		for _, in := range store.all() {
+			got = append(got, strings.TrimPrefix(in.Title, "Ask the order assistant — "))
+		}
+		if fmt.Sprint(got) != c.want || store.all()[0].DueAt == nil || !store.all()[0].DueAt.Equal(until) {
+			t.Errorf("%s: %v, due %v, want %s", name, got, store.all()[0].DueAt, c.want)
+		}
 	}
 }
 

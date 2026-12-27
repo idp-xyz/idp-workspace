@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { METHODS } from '@idp-workspace/bridge';
 import { BridgeError } from '@idp-workspace/bridge/shell';
 import { ApiError } from '../src/api.ts';
 import type { Api } from '../src/api.ts';
@@ -111,5 +112,12 @@ describe('shellHandlers', () => {
     await expect(h.invokeAction!({ action: 'approval.approve', input: {}, itemId: 'i1' })).rejects.toMatchObject({ code: 'DECLINED' });
     expect(asked).toContain('Approve');
     expect(calls).toHaveLength(0);
+  });
+
+  // D125: what a run waits for is the member's. A name more here is a way for an app to answer, to confirm or to speak in their place
+  it('has nothing by which an app could answer a question, decide a call or speak to a run', () => {
+    expect(Object.keys(METHODS)).toEqual(['bridge.hello', 'context.get', 'context.set', 'actions.invoke', 'inbox.list', 'ui.notify', 'identity.token']);
+    const h = shellHandlers(fakeApi().api, ws, app, { notify: () => {}, confirm: async () => true, locale: 'en', theme: 'light', limits: appLimits() });
+    expect(Object.keys(h)).toEqual(['hello', 'getContext', 'setContext', 'invokeAction', 'listInbox', 'identityToken', 'notify']);
   });
 });

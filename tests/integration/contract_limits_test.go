@@ -154,7 +154,7 @@ func (p *published) node(pointer string) (map[string]any, string) {
 // limits are the words of a schema that limit a value, and what is no limit of its own: how a document is put together (required, the closed object)
 // is the implementation's to say for a body (D91), and the rule of a target's kinds is TestContractRejectsWhatTheWorkspaceRejects.
 var (
-	limits    = []string{"maxLength", "minLength", "maxItems", "uniqueItems", "pattern", "enum", "const", "format", "maxProperties", "propertyNames", "minimum", "maximum"}
+	limits    = []string{"maxLength", "minLength", "maxItems", "minItems", "uniqueItems", "pattern", "enum", "const", "format", "maxProperties", "propertyNames", "minimum", "maximum"}
 	notLimits = []string{"title", "description", "x-idp-telos-owner", "type", "required", "properties", "items", "additionalProperties", "allOf", "$ref"}
 )
 
@@ -270,6 +270,11 @@ func (p *published) casesOf(n map[string]any, pointer string, have any) (out []l
 			add("maxItems", what, many)
 		}
 	}
+	if v, ok := n["minItems"]; ok { // null is an empty list here too, and an empty one is refused
+		list, _ := have.([]any)
+		add("minItems", "", list[:number(v)-1])
+		add("minItems", "", nil)
+	}
 	if n["uniqueItems"] == true {
 		list, _ := have.([]any)
 		add("uniqueItems", "twice", append(slices.Clone(list), list[0]))
@@ -343,7 +348,7 @@ func (p *published) casesOf(n map[string]any, pointer string, have any) (out []l
 		}
 	}
 	switch {
-	case n["type"] == "array":
+	case n["type"] == "array" && n["minItems"] == nil:
 		out = append(out, limitCase{pointer: "a list", word: "null", value: nil})
 	case n["type"] == "object" && n["additionalProperties"] == nil: // kept as it is given: nothing else says that it is an object
 		add("type", "null", nil)
@@ -552,6 +557,13 @@ func contractWrites(t *testing.T, h *h6, run string) []write {
 			send: func(body map[string]any) (int, map[string]any) { return h.call("PUT", ws+"/context", "bob", body) }},
 		{route: "POST surface/refresh", def: "SurfaceRefresh", fields: []string{"set"}, bases: []func() map[string]any{func() map[string]any { return map[string]any{"set": map[string]any{"/a": 1}} }},
 			send: post(ws+"/runs/"+run+"/surface/refresh", "bob")},
+		{route: "POST tool-calls/answer", def: "QuestionAnswer", fields: []string{"answers", "reply", "skip"}, send: post(ws+"/runs/"+run+"/tool-calls/call_1/answer", "bob"),
+			bases: []func() map[string]any{
+				func() map[string]any {
+					return map[string]any{"answers": []any{map[string]any{"selected": []any{0}, "text": "T"}}}
+				},
+				func() map[string]any { return map[string]any{"reply": "R"} }, func() map[string]any { return map[string]any{"skip": true} },
+			}},
 	}
 }
 

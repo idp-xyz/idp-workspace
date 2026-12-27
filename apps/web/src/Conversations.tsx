@@ -1,15 +1,17 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
+import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, ComponentType, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { ApiError } from './api.ts';
-import type { Api } from './api.ts';
+import type { Api, QuestionAnswer } from './api.ts';
 import { BrowseCard } from './BrowseCard.tsx';
 import { FormCard, describes } from './FormCard.tsx';
 import { connectionPath } from './connections.ts';
-import { friendly, isGone, lostWords, notTaken, runFailure, streamRefusal } from './errors.ts';
+import { friendly, isGone, lostWords, notAnswered, notTaken, runFailure, streamRefusal } from './errors.ts';
 import { ACCEPTED_FILES, fileSize, takesFiles } from './files.ts';
 import { forgetThread, launchable } from './Launcher.tsx';
 import { TRIES, backoff } from './retry.ts';
 import { sourcesReader } from './sourcesReader.ts';
+import type { QuestionCardProps } from './QuestionCard.tsx';
+import { useLeft } from './useLeft.ts';
 import { opensAddress, readOpening } from './agent/browse.ts';
 import { hasOwnCard, readForm, submitsForm } from './agent/forms.ts';
 import { Markdown } from './agent/markdown.tsx';
@@ -17,7 +19,7 @@ import { RunSources, citeInfo } from './Sources.tsx';
 import { SurfaceBlock } from './SurfaceBlock.tsx';
 import type { Surfaces } from './SurfaceBlock.tsx';
 import type { CiteInfo, KnowledgeActions } from './Sources.tsx';
-import { attachmentsOf, applyEvent, assistantText, evidenceOf, isTerminal, newAssistantTurn, numbersCame, pendingConfirmations, putSurface, turnsFromMessages, unchecked, withRunFiles, withSaid } from './agent/events.ts';
+import { ASK, answeredEvent, attachmentsOf, applyEvent, assistantText, evidenceOf, isTerminal, newAssistantTurn, numbersCame, openQuestions, pendingConfirmations, putSurface, turnsFromMessages, unchecked, withRunFiles, withSaid } from './agent/events.ts';
 import type { AssistantTurn, Block, RunStatus, SurfacePatch, ToolStep, Turn } from './agent/events.ts';
 import type { ActionContract, Conversation, ConversationDeletion, InstalledApp, MemberFile, Workspace } from './types.ts';
 
@@ -124,6 +126,8 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   const hurry = useRef<(() => void) | null>(null);
   // changes the turn that is followed, in the reading of its events and on the page
   const amend = useRef<((runId: string, f: (t: AssistantTurn) => AssistantTurn) => void) | null>(null);
+  // reads the run that is followed on from the last event, over a new connection: what the server has is not what the page shows (D126)
+  const reread = useRef<(() => void) | null>(null);
   // what the member says to the run in progress and the run is not known to have (D121): its key is kept for the next try
   const saying = useRef<{ runId: string; text: string; key: string } | null>(null);
   const [sending, setSending] = useState(false);
@@ -137,6 +141,9 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
   const agent = agents.find((a) => a.key === agentKey) ?? agents[0] ?? null;
   const live = turns.length ? turns[turns.length - 1] : null;
   const busy = live?.kind === 'assistant' && (live.status === 'queued' || live.status === 'running' || live.status === 'awaiting');
+  // D127: what the box holds answers the one call that asks; beside a confirmation it does not, or the member would take it for the consent
+  const asking = busy ? openQuestions(live) : [];
+  const question = busy && asking.length === 1 && pendingConfirmations(live).length === 0 ? asking[0] : undefined;
 
   // a tool call that needs a connection shows its title: read the member's list once, when the first such call appears
   const needsConnection = turns.some((t) => t.kind === 'assistant' && t.blocks.some((b) => b.kind === 'tool' && b.call.connection !== undefined));
@@ -238,6 +245,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     follow.current = null;
     hurry.current = null;
     amend.current = null;
+    reread.current = null;
   }, []);
 
   /** the run has these words of the member's: they leave the box, and the next message has a key of its own */
@@ -301,6 +309,7 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     const put = (f: (t: AssistantTurn) => AssistantTurn) => setTurns((ts) => ts.map((x, i) => (i === index && x.kind === 'assistant' && x.runId === runId ? f(x) : x)));
     const show = () => { const t = turn; put(() => t); };
     amend.current = (id, f) => { if (id === runId) { turn = f(turn); put(f); } };
+    reread.current = () => followRun(runId, thread, index, turn);
     // D84: written into the turn and onto the page, each by itself: the page also holds what the member decided and that the run is lost
     const sources = sourcesReader((signal) => api.run(ws.name, runId, signal), (run) => {
       const evidence = unchecked(evidenceOf(run)); // a run that completes at this moment has its verdicts already; the event brings them
@@ -499,6 +508,31 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
     }
   };
 
+  /** hands in the member's answer (D126): null when idp-host has it, else why not, '' when that is said already; whoever asked keeps the words */
+  const answer = async (runId: string, toolCallId: string, body: QuestionAnswer): Promise<string | null> => {
+    try {
+      await api.answer(ws.name, runId, toolCallId, body);
+      amend.current?.(runId, (t) => applyEvent(t, answeredEvent(toolCallId)));
+      hurry.current?.();
+      return null;
+    } catch (e) {
+      if (isGone(e) && threadId) { gone(threadId); return ''; }
+      if (e instanceof ApiError && e.status === 409) reread.current?.(); // answered elsewhere, or over
+      return notAnswered(e);
+    }
+  };
+
+  /** the short way to answer (D127): the words of the box, which stay there when they do not arrive */
+  const reply = async (runId: string, toolCallId: string, words: string) => {
+    const text = words.trim();
+    if (!text) return;
+    setSending(true);
+    const why = await answer(runId, toolCallId, { reply: text });
+    if (why === null) setDraft((cur) => (cur.trim() === text ? '' : cur));
+    else if (why) notify(why, 'error');
+    setSending(false);
+  };
+
   const retry = (index: number, agent: ChatAgent | null) => {
     const prev = turns[index - 1];
     if (prev?.kind === 'user') void send(agent, prev.text);
@@ -604,12 +638,12 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
           )}
           {turns.map((t, i) => (t.kind === 'user'
             ? <div key={`u${i}`} className="turn user"><div className="bubble">{t.text}{t.files && t.files.length > 0 && <div className="attached">{t.files.map((n, k) => <span key={k} className="file-chip">📎 {n}</span>)}</div>}</div></div>
-            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onReconnect={() => hurry.current?.()} onDownload={download} surfaces={surfaces}
+            : <AssistantView key={`a${i}`} turn={t} onDecide={(call, d) => decide(t, call, d)} onAnswer={(call, body) => answer(t.runId, call.toolCallId, body)} onRetry={() => retry(i, shownAgent)} onCancel={() => cancel(t)} onReconnect={() => hurry.current?.()} onDownload={download} surfaces={surfaces}
               asked={(text) => turns.slice(i + 1).some((x) => x.kind === 'user' && x.text === text.trim())} onAsk={busy || !shownAgent ? undefined : (text) => void send(shownAgent, text)} />))}
           {!loading && current && !shownAgent && <p className="error" role="alert">这个对话的智能体（{current.app} / {current.action}）已不在本工作空间提供，无法在这里继续；请开一个新对话。</p>}
         </div>
-        <Composer agent={shownAgent} during={busy} sending={sending} disabled={!shownAgent || (busy ? sending || !live.runId : uploading)} draft={draft} setDraft={setDraft}
-          onSend={(text) => (busy ? say(live.runId, text) : send(shownAgent, text, attached))}
+        <Composer agent={shownAgent} during={busy} answers={!!question} sending={sending} disabled={!shownAgent || (busy ? sending || !live.runId : uploading)} draft={draft} setDraft={setDraft}
+          onSend={(text) => (question && busy ? reply(live.runId, question.toolCallId, text) : busy ? say(live.runId, text) : send(shownAgent, text, attached))}
           attached={attached} uploading={uploading} onAttach={attach} onDetach={(id) => setAttached((cur) => cur.filter((f) => f.id !== id))} />
       </section>
     </div>
@@ -621,16 +655,18 @@ export function Conversations({ api, ws, apps, notify, confirm, open, onOpenConn
 const PaperClip = () => <svg width={20} height={20} viewBox="0 0 20 20" aria-hidden="true"><path d="m16.5 9.3-6.6 6.6a4 4 0 0 1-5.7-5.7l7-7a2.7 2.7 0 0 1 3.8 3.8l-6.9 6.9a1.3 1.3 0 0 1-1.9-1.9l6.2-6.1" /></svg>;
 
 interface ComposerProps {
-  /** during: a run is in progress, and what is sent is said to it (D121) */
-  agent: ChatAgent | null; during: boolean; sending: boolean; disabled: boolean; draft: string; setDraft(v: string): void; onSend(text: string): Promise<void>;
+  /** during: a run is in progress, and what is sent is said to it (D121); answers: it answers the question the run waits with (D127) */
+  agent: ChatAgent | null; during: boolean; answers: boolean; sending: boolean; disabled: boolean; draft: string; setDraft(v: string): void; onSend(text: string): Promise<void>;
   attached?: MemberFile[]; uploading?: boolean; onAttach?(files: FileList | null): void; onDetach?(id: string): void;
 }
 
 const FILES_LATER = '文件要等这次运行结束再发';
+const TYPE_TO_ANSWER = '直接打字也可以回答';
 
-function Composer({ agent, during, sending, disabled, draft, setDraft, onSend, attached = [], uploading = false, onAttach, onDetach }: ComposerProps) {
+function Composer({ agent, during, answers, sending, disabled, draft, setDraft, onSend, attached = [], uploading = false, onAttach, onDetach }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const word = answers ? '回答' : during ? '插话' : '发送';
   const pick = (e: ChangeEvent<HTMLInputElement>) => { onAttach?.(e.target.files); e.target.value = ''; };
   useEffect(() => {
     const el = ref.current;
@@ -659,11 +695,11 @@ function Composer({ agent, during, sending, disabled, draft, setDraft, onSend, a
             <button type="button" className="secondary attach" disabled={during || disabled || uploading} title={during ? FILES_LATER : undefined} onClick={() => picker.current?.click()} aria-label="附加文件">{uploading ? '上传中…' : <PaperClip />}</button>
           </>
         )}
-        <textarea ref={ref} rows={1} aria-label="消息" placeholder={agent ? `问 ${agent.contract.title}…` : ''} value={draft} disabled={!agent} readOnly={during && sending}
+        <textarea ref={ref} rows={1} aria-label="消息" placeholder={answers ? TYPE_TO_ANSWER : agent ? `问 ${agent.contract.title}…` : ''} value={draft} disabled={!agent} readOnly={during && sending}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={key} />
-        <button type="submit" disabled={disabled || !draft.trim()} aria-label={during ? '插话' : '发送'}>{during ? '插话' : '发送'}</button>
+        <button type="submit" disabled={disabled || !draft.trim()} aria-label={word}>{word}</button>
       </div>
-      <small className="muted hint">Enter {during ? '插话' : '发送'}，Shift+Enter 换行{during && agent?.files ? `。${FILES_LATER}` : ''}</small>
+      <small className="muted hint">Enter {word}，Shift+Enter 换行{answers && `。${TYPE_TO_ANSWER}`}{during && agent?.files ? `。${FILES_LATER}` : ''}</small>
     </form>
   );
 }
@@ -674,22 +710,22 @@ function SaidView({ text, fate, children }: { text: string; fate: string; childr
 }
 
 /** asked: whether the text was asked as a question of its own further down; onAsk asks it, and is absent while nothing can be asked */
-function AssistantView({ turn, onDecide, onRetry, onCancel, onReconnect, onDownload, surfaces, asked, onAsk }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onRetry(): void; onCancel(): void; onReconnect(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces; asked(text: string): boolean; onAsk?(text: string): void }) {
+function AssistantView({ turn, onDecide, onAnswer, onRetry, onCancel, onReconnect, onDownload, surfaces, asked, onAsk }: { turn: AssistantTurn; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onAnswer: Answering; onRetry(): void; onCancel(): void; onReconnect(): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces; asked(text: string): boolean; onAsk?(text: string): void }) {
   const knowledgeActions = useContext(KnowledgeContext);
-  const pending = pendingConfirmations(turn);
+  const pending = pendingConfirmations(turn), questions = openQuestions(turn);
   const ev = turn.evidence;
   const running = turn.status === 'running' && !turn.lost;
   const over = turn.status === 'done' || turn.status === 'failed' || turn.status === 'canceled';
-  const fate = over ? '没有赶上这次运行' : pending.length > 0 ? '等你处理完上面的确认后送达' : turn.children?.length ? '等子智能体结束后送达' : '等下一步开始时送达';
+  const fate = over ? '没有赶上这次运行' : pending.length > 0 ? '等你处理完上面的确认后送达' : questions.length > 0 ? '等你回答上面的问题后送达' : turn.children?.length ? '等子智能体结束后送达' : '等下一步开始时送达';
   const cites = useMemo(() => (ev ? citeInfo(turn.runId, ev) : null), [ev, turn.runId]);
   return (
     <div className={`turn assistant status-${turn.status}`}>
       <div className="answer">
-        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={running && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onDownload={onDownload} surfaces={surfaces} />)}
+        {turn.blocks.map((b, i) => <BlockView key={i} block={b} streaming={running && i === turn.blocks.length - 1} cites={cites} onDecide={onDecide} onAnswer={onAnswer} onDownload={onDownload} surfaces={surfaces} />)}
         {turn.status === 'done' && turn.blocks.length === 0 && !ev && <p className="muted">已完成（没有文字回答）</p>}
         {turn.status === 'queued' && <p className="muted thinking">正在排队…</p>}
         {running && turn.blocks.length === 0 && <p className="muted thinking">思考中…</p>}
-        {turn.status === 'awaiting' && pending.length === 0 && <p className="muted">智能体在等待一个工作台里无法给出的输入。</p>}
+        {turn.status === 'awaiting' && pending.length + questions.length === 0 && <p className="muted">智能体在等待一个工作台里无法给出的输入。</p>}
         {(turn.status === 'failed' || turn.status === 'canceled') && (
           <div className={`run-end ${turn.status}`}>
             <span>{turn.status === 'canceled' ? '已取消' : runFailure(turn.error?.code ?? '', turn.error?.message ?? '')}</span>
@@ -725,19 +761,27 @@ function RunFooter({ turn, onCancel }: { turn: AssistantTurn; onCancel(): void }
   return (
     <div className="run-foot muted">
       {turn.status === 'running' && !turn.lost && <><span className="spinner" aria-hidden="true" /><span>运行中</span></>}
-      {turn.status === 'awaiting' && <span>等待你的决定</span>}
+      {turn.status === 'awaiting' && <span>{openQuestions(turn).length > 0 && pendingConfirmations(turn).length === 0 ? '等你回答' : '等待你的决定'}</span>}
       {parts.length > 0 && <span>{parts.join(' · ')}</span>}
       {(turn.status === 'running' || turn.status === 'awaiting') && <button type="button" className="ghost" onClick={onCancel}>停止</button>}
     </div>
   );
 }
 
-function BlockView({ block, streaming, cites, onDecide, onDownload, surfaces }: { block: Block; streaming: boolean; cites: CiteInfo | null; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
+type Answering = (call: ToolStep, body: QuestionAnswer) => Promise<string | null>;
+/** the card of the agent's questions (D126), loaded when one is first shown. A tab from before a deployment asks for a file that is gone */
+const QuestionCard = lazy<ComponentType<QuestionCardProps>>(() => import('./QuestionCard.tsx').catch(() => ({
+  default: ({ call, plain }: QuestionCardProps) => <>{plain}{call.state === 'asking' && <p className="error">提问的卡片没能加载，请刷新页面，或直接在下面打字回答。</p>}</> })));
+
+function BlockView({ block, streaming, cites, onDecide, onAnswer, onDownload, surfaces }: { block: Block; streaming: boolean; cites: CiteInfo | null; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void; onAnswer: Answering; onDownload?(ref: string, name: string): void; surfaces?: Surfaces }) {
   switch (block.kind) {
     case 'text':
       return <div className={`text ${!block.done && streaming ? 'streaming' : ''}`}><Markdown text={block.text} cites={cites} /></div>;
-    case 'tool':
-      return <ToolCard call={block.call} onDecide={onDecide} />;
+    case 'tool': {
+      const plain = <ToolCard call={block.call} onDecide={onDecide} />;
+      if (block.call.tool !== ASK || block.call.state === 'running' || block.call.state === 'denied') return plain;
+      return <Suspense fallback={plain}><QuestionCard call={block.call} plain={plain} onAnswer={(body) => onAnswer(block.call, body)} /></Suspense>;
+    }
     case 'context':
       if (block.skipped) return <div className="context-chip muted" title={block.skipped}>没有带上企业知识（{block.skipped}）</div>;
       if (block.stale) return <div className="context-chip muted">企业知识在运行中有更新</div>;
@@ -758,10 +802,10 @@ function BlockView({ block, streaming, cites, onDecide, onDownload, surfaces }: 
   }
 }
 
-const TOOL_STATE: Record<ToolStep['state'], string> = { running: '调用中', pending: '等待确认', confirmed: '已确认', rejected: '已拒绝', expired: '已过期', denied: '不允许', done: '完成', failed: '失败', unanswered: '未执行' };
+const TOOL_STATE: Record<ToolStep['state'], string> = { running: '调用中', pending: '等待确认', asking: '等你回答', confirmed: '已确认', rejected: '已拒绝', expired: '已过期', denied: '不允许', done: '完成', failed: '失败', unanswered: '未执行' };
 
-/** the tools that have a name in words: what the member allows with 允许 is said, not spelled (D110) */
-const NAMED = new Map([['browser__browser_form', '浏览器 · 准备表单'], ['browser__browser_submit', '浏览器 · 提交表单']]);
+/** the tools that have a name in words: what the member allows with 允许 is said, not spelled (D110), and so is what asks them (D126) */
+const NAMED = new Map([['browser__browser_form', '浏览器 · 准备表单'], ['browser__browser_submit', '浏览器 · 提交表单'], [ASK, '向你提问']]);
 
 export function toolLabel(tool: string): string {
   const named = NAMED.get(tool);
@@ -786,7 +830,7 @@ function ToolCard({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
     <div className={`tool state-${call.state}`}>
       {call.connection !== undefined && <ConnectPrompt id={call.connection} />}
       <button type="button" className="tool-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <span className="tool-icon" aria-hidden="true"><Mark d={call.state === 'running' ? 'M8 2.5a5.5 5.5 0 1 0 5.5 5.5' : call.state === 'pending' ? 'M5.5 3.5v9M10.5 3.5v9' : call.state === 'done' || call.state === 'confirmed' ? 'm3 8.5 3.5 3.5L13 4.5' : 'm4 4 8 8m0-8-8 8'} /></span>
+        <span className="tool-icon" aria-hidden="true"><Mark d={call.state === 'running' ? 'M8 2.5a5.5 5.5 0 1 0 5.5 5.5' : call.state === 'pending' || call.state === 'asking' ? 'M5.5 3.5v9M10.5 3.5v9' : call.state === 'done' || call.state === 'confirmed' ? 'm3 8.5 3.5 3.5L13 4.5' : 'm4 4 8 8m0-8-8 8'} /></span>
         <span className="tool-name">{toolLabel(call.tool)}</span>
         <span className={`tool-state ${call.state}`}>{TOOL_STATE[call.state]}</span>
         <span className="tool-caret" aria-hidden="true"><Mark d={open ? 'm4 6 4 4 4-4' : 'm6 4 4 4-4 4'} /></span>
@@ -830,11 +874,8 @@ function Result({ text }: { text: string }) {
 }
 
 function Approval({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep, d: 'confirm' | 'reject'): void }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const { left, clock } = useLeft(call.expiresAt);
   const [busy, setBusy] = useState<'confirm' | 'reject' | null>(null);
-  const left = call.expiresAt ? Math.max(0, Math.floor((new Date(call.expiresAt).getTime() - now) / 1000)) : null;
-  const mmss = left === null ? '' : `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
   const go = (d: 'confirm' | 'reject') => { setBusy(d); onDecide(call, d); };
   // D105: undefined for a tool that opens no address; null when the address cannot be told, and then there is nothing to allow (D109)
   const opening = useMemo(() => (opensAddress(call.tool) ? readOpening(call.asked) : undefined), [call]);
@@ -843,7 +884,7 @@ function Approval({ call, onDecide }: { call: ToolStep; onDecide(call: ToolStep,
   const id = useId();
   return (
     <div className="approval" role="group" aria-label="需要你的确认">
-      <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> {opening === null ? '看不出它要打开哪个地址，只能拒绝。' : form === null ? '看不出它要提交什么，只能拒绝。' : '允许它执行吗？'}{left !== null && (left > 0 ? ` 请求将在 ${mmss} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
+      <p><strong>智能体想要调用 {toolLabel(call.tool)}。</strong> {opening === null ? '看不出它要打开哪个地址，只能拒绝。' : form === null ? '看不出它要提交什么，只能拒绝。' : '允许它执行吗？'}{left !== null && (left > 0 ? ` 请求将在 ${clock} 后过期，过期视为拒绝。` : ' 请求已过期。')}</p>
       {opening && <BrowseCard opening={opening} id={id} />}
       {form && <FormCard form={form} id={id} />}
       <div className="actions">

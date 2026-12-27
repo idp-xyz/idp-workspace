@@ -5,6 +5,9 @@ import type { AGUIEvent, HostMessage, HostRun, HostToolCall } from './agent/even
 import { sseParser } from './sse.ts';
 import type { SSEEvent } from './sse.ts';
 
+/** a member's answer to the agent's questions (contract QuestionAnswer, D125): one for each question in their order, words of their own, or none */
+export type QuestionAnswer = { answers: { selected?: number[]; text?: string }[] } | { reply: string } | { skip: true };
+
 /** idp-host's answer about a surface; read strictly where it is used */
 export interface SurfaceView { snapshot: AGUIEvent; bound: unknown; asOf: string }
 
@@ -232,6 +235,10 @@ export class Api {
   }
   decide(ws: string, runId: string, toolCallId: string, decision: 'confirm' | 'reject') {
     return this.request<HostToolCall>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/tool-calls/${encodeURIComponent(toolCallId)}/decide`, { decision });
+  }
+  /** the member's answer to the agent's questions (D125): the same one again is not a second one */
+  answer(ws: string, runId: string, toolCallId: string, body: QuestionAnswer) {
+    return this.request<unknown>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/tool-calls/${encodeURIComponent(toolCallId)}/answer`, body);
   }
   cancelRun(ws: string, runId: string) { return this.request<HostRun>('POST', `/v1/workspaces/${encodeURIComponent(ws)}/runs/${encodeURIComponent(runId)}/cancel`); }
   /** says something to the run in progress (D120); the key is the message's: another try with it is not a second message */

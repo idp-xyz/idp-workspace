@@ -542,3 +542,17 @@ const FileSourceUpload = "upload"
 type SurfaceRefresh struct {
 	Set map[string]*int64 `json:"set"`
 }
+
+// QuestionAnswer is the body of POST /v1/workspaces/{ws}/runs/{run}/tool-calls/{call}/answer (ADR-0001 D125): the member's answers to the agent's
+// questions, one for each in their order, or a reply in the member's own words, or that they do not answer. Exactly one of the three.
+type QuestionAnswer struct {
+	Answers []OneAnswer `json:"answers,omitempty"`
+	Reply   *string     `json:"reply,omitempty"`
+	Skip    *bool       `json:"skip,omitempty"`
+}
+
+// OneAnswer: the numbers of the chosen options from 0 - their words are idp-host's to look up - and what the member wrote; neither: not answered.
+type OneAnswer struct {
+	Selected []int  `json:"selected,omitempty"`
+	Text     string `json:"text,omitempty"`
+}

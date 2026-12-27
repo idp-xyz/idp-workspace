@@ -151,6 +151,93 @@ func (a *API) runDecide(r *http.Request, p authorization.Principal) (int, any, e
 	return status, out, err
 }
 
+// A member's answer to the agent's questions (D125), in idp-host's limits; a character is at most twelve bytes of JSON.
+const (
+	questionsMost        = 4
+	optionsMost          = 8
+	answerTextCharacters = 1_000
+	replyCharacters      = 4_000
+	answerBytes          = 12*max(questionsMost*answerTextCharacters, replyCharacters) + 1<<10
+)
+
+// decodeAnswer reads one of the three forms of an answer and nothing else; what it returns is what is sent. Whether it fits the questions is for
+// idp-host to say, which keeps them. A refusal repeats nothing of the answer.
+func decodeAnswer(body io.Reader) (in workspace.QuestionAnswer, err error) {
+	refused := func(why string) (workspace.QuestionAnswer, error) {
+		return workspace.QuestionAnswer{}, transport.Fail(http.StatusUnprocessableEntity, "INVALID", why)
+	}
+	raw, err := transport.ReadBounded(body, answerBytes)
+	if errors.Is(err, transport.ErrTooLarge) {
+		return refused("the answer is too long")
+	}
+	if err != nil || !json.Valid(raw) {
+		return in, transport.Fail(http.StatusBadRequest, "BAD_REQUEST", "the body is not a JSON object")
+	}
+	if err := decodeRaw(raw, &in); err != nil {
+		return in, err
+	}
+	forms := 0
+	for _, given := range []bool{in.Answers != nil, in.Reply != nil, in.Skip != nil} {
+		if given {
+			forms++
+		}
+	}
+	switch {
+	case !utf8.Valid(raw):
+		return refused("the answer must be UTF-8")
+	case forms != 1:
+		return refused("give answers, reply or skip, and only one of them")
+	case in.Skip != nil && !*in.Skip:
+		return refused("skip can only be true")
+	case in.Reply != nil && strings.TrimSpace(*in.Reply) == "":
+		return refused("reply is empty")
+	case in.Reply != nil && (utf8.RuneCountInString(*in.Reply) > replyCharacters || strings.ContainsRune(*in.Reply, 0)):
+		return refused("reply is at most 4000 characters, without NUL")
+	case in.Answers != nil && (len(in.Answers) < 1 || len(in.Answers) > questionsMost):
+		return refused("answers has 1 to 4 entries, one for each question")
+	}
+	for _, x := range in.Answers {
+		for i, n := range x.Selected {
+			if n < 0 || n >= optionsMost || slices.Contains(x.Selected[:i], n) {
+				return refused("selected has the numbers of options, from 0 to 7, each once")
+			}
+		}
+		if utf8.RuneCountInString(x.Text) > answerTextCharacters || strings.ContainsRune(x.Text, 0) {
+			return refused("text is at most 1000 characters, without NUL")
+		}
+	}
+	return in, nil
+}
+
+// runAnswer passes on the member's answer to the questions their run waits with (D125). It decides nothing: idp-host refuses an answer to a call that
+// waits for a confirmation, as it refuses a decision on a question. The log has the form and the length, never the words.
+func (a *API) runAnswer(r *http.Request, p authorization.Principal) (int, any, error) {
+	in, err := decodeAnswer(r.Body)
+	if err != nil {
+		return 0, nil, err
+	}
+	run, call := r.PathValue("run"), r.PathValue("call")
+	if !hostID.MatchString(call) {
+		return 0, nil, transport.Fail(http.StatusNotFound, "NOT_FOUND", "no such tool call")
+	}
+	ds, err := a.relayed(r, p, "id", run)
+	if err != nil {
+		return 0, nil, err
+	}
+	status, out, err := relayJSON(r.Context(), ds, p, http.MethodPost, "/v1/runs/"+url.PathEscape(run)+"/tool-calls/"+url.PathEscape(call)+"/answer", in)
+	if err == nil {
+		form, characters := "skip", 0
+		if in.Reply != nil {
+			form, characters = "reply", utf8.RuneCountInString(*in.Reply)
+		}
+		for _, x := range in.Answers {
+			form, characters = "answers", characters+utf8.RuneCountInString(x.Text)
+		}
+		a.Log.Info("question answered", "run", run, "call", call, "form", form, "characters", characters, "subject", p.Subject)
+	}
+	return status, out, err
+}
+
 func (a *API) runCancel(r *http.Request, p authorization.Principal) (int, any, error) {
 	run := r.PathValue("run")
 	ds, err := a.relayed(r, p, "id", run)

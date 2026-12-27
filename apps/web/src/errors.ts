@@ -102,6 +102,14 @@ export function notTaken(e: unknown): string {
   }
 }
 
+/** why idp-host has not taken the member's answer to a question (D126): what was written stays */
+export function notAnswered(e: unknown): string {
+  if (!(e instanceof ApiError)) return '没有连上服务器，请再按一次；同一个回答不会算两次';
+  if (e.status === 409) return '这个问题已经有了回答，或者已经过期';
+  if (e.code === 'INVALID') return '回答不符合要求：每一题最多 1,000 个字符，直接打字最多 4,000 个字符';
+  return friendly(e, '回答没有送到');
+}
+
 /** why a report did not go, in the member's words: idp-cmi takes twenty reports an hour of a member (RATE_LIMITED), anything else is told as any failure */
 export function reportFailure(e: unknown): string {
   if (e instanceof ApiError && e.status === 429 && e.code === 'RATE_LIMITED') return '报错太频繁：每小时最多 20 次，请稍后再试';

@@ -254,6 +254,9 @@ func (h *h6Host) serve(w http.ResponseWriter, r *http.Request) {
 			h.mu.Unlock()
 		}
 		w.WriteHeader(status)
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/answer"):
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

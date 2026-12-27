@@ -5,7 +5,7 @@ info:
   description: >-
     The enterprise work entry point (ADR-0001): workspaces and members, the app registry and
     installations, the work inbox, work contexts and action invocation. Objects are defined by the
-    contract idp.telos.workspace 1.9.0 (api/contracts/schema.json); errors are {"error": Problem}.
+    contract idp.telos.workspace 1.10.0 (api/contracts/schema.json); errors are {"error": Problem}.
     Roles: ws-admin (administration; passes every role check except an action contract's roles),
     ws-member (works in the workspaces it belongs to), ws-producer (services that put items into
     inboxes and close them). {ws} is a workspace id or name; a non-member gets 404.
@@ -302,6 +302,12 @@ paths:
       summary: 'Confirm or reject a tool call that waits for the run''s owner (idp-host D7). ws-member'
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [decision], properties: {decision: {type: string, enum: [confirm, reject]}}}}}}
       responses: {'200': {description: 'the decided tool call'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+  /v1/workspaces/{ws}/runs/{run}/tool-calls/{call}/answer:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}, {name: call, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: '1.10.0 (D125): answer the questions with which the agent made a run of the caller wait (member__ask of idp.telos.host 1.27.0). The body is exactly one of answers (one for each question, in their order), reply (the member''s own words for all of them) and skip. Whether an answer fits its question is judged by idp-host, whose refusals keep their status and code: 409 for a question that was answered differently, has expired or is a confirmation, 422 for an answer that does not fit. The same answer once more is a 200. It confirms nothing, and decide answers nothing. ws-member'
+      requestBody: {required: true, description: 'QuestionAnswer, read strictly and written again before it is sent on; only its form and length are logged', content: {application/json: {schema: {oneOf: [{type: object, additionalProperties: false, required: [answers], properties: {answers: {type: array, minItems: 1, maxItems: 4, items: {type: object, additionalProperties: false, properties: {selected: {type: array, maxItems: 8, uniqueItems: true, items: {type: integer, minimum: 0, maximum: 7}}, text: {type: string, maxLength: 1000}}}}}}, {type: object, additionalProperties: false, required: [reply], properties: {reply: {type: string, minLength: 1, maxLength: 4000}}}, {type: object, additionalProperties: false, required: [skip], properties: {skip: {const: true}}}]}}}}
+      responses: {'200': {description: 'the answered tool call'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
   /v1/workspaces/{ws}/runs/{run}/cancel:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/run'}]
     post: {summary: 'Ask idp-host to cancel the run. ws-member', responses: {'200': {description: 'the run'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}}

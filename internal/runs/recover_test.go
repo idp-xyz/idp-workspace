@@ -528,6 +528,20 @@ func TestARunThatWaitsForItsMemberSaysSo(t *testing.T) {
 			t.Errorf("%s: a healthy run is left out", name)
 		}
 	}
+	// D128: an item that waits for an answer is looked at again when its time is over, as one that waits for a confirmation; one without a time is not
+	for name, c := range map[string]struct {
+		due  *time.Time
+		want string
+	}{"its time is over": {&overdue, "run_1 — awaiting confirmation"}, "it has none": {nil, ""}} {
+		h, s := runstest.New(t), newTable()
+		h.Set("run_1", runstest.Run{Status: "AWAITING_INPUT", Events: join([]string{evStarted}, waits(asks("call_1", 1, past)), []string{evStarted, evAsks("second__tool", soon)})})
+		s.stuck(t, "run_1", stateInput, "x", c.due)
+		_, round := recovery(s, h)
+		round()
+		if s.written() != c.want {
+			t.Errorf("waiting for an answer, %s: written %q", name, s.written())
+		}
+	}
 	// the same words again are not written: the request has expired, and idp-host has not gone on yet
 	h, s := runstest.New(t), newTable()
 	h.Set("run_1", runstest.Run{Status: "AWAITING_INPUT", Events: []string{evStarted, evAsks("a__b", "2026-01-01T00:00:00.123456789Z")}})

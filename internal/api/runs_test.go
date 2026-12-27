@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -146,6 +147,64 @@ func TestAMessageToARunIsReadStrictly(t *testing.T) {
 	for name, body := range map[string]string{"the longest": content(strings.Repeat("字", most)), "the longest, escaped": escaped(most)} {
 		if got, err := decodeRunMessage(strings.NewReader(body)); err != nil || utf8.RuneCountInString(got) != most {
 			t.Errorf("%s: %d characters, %v", name, utf8.RuneCountInString(got), err)
+		}
+	}
+}
+
+// A member's answer to the agent's questions (D125): only a body of the three forms, within idp-host's limits, goes on; the rest is refused before
+// anything is looked up (this API has no store and no idp-host), and a refusal repeats nothing of it.
+func TestAnAnswerToAQuestionIsReadStrictly(t *testing.T) {
+	text := func(n int) string { return strings.Repeat("字", n) }
+	answers := func(items ...string) string { return `{"answers":[` + strings.Join(items, ",") + `]}` }
+	for name, c := range map[string]struct {
+		body   string
+		status int
+		code   string
+	}{
+		"no body":                       {"", 400, "BAD_REQUEST"},
+		"not an object":                 {`"SECRET"`, 400, "BAD_REQUEST"},
+		"another field":                 {`{"reply":"SECRET","decision":"confirm"}`, 400, "BAD_REQUEST"},
+		"another field of an answer":    {answers(`{"text":"SECRET","label":"x"}`), 400, "BAD_REQUEST"},
+		"a label instead of its number": {answers(`{"selected":["SECRET"]}`), 400, "BAD_REQUEST"},
+		"something after the body":      {`{"reply":"SECRET"}{}`, 400, "BAD_REQUEST"},
+		"none of the three":             {`{}`, 422, "INVALID"},
+		"null":                          {`null`, 422, "INVALID"},
+		"two of the three":              {`{"reply":"SECRET","skip":true}`, 422, "INVALID"},
+		"two of the three, one empty":   {`{"reply":"","skip":true}`, 422, "INVALID"},
+		"no answers":                    {answers(), 422, "INVALID"},
+		"an answer too many":            {answers(`{}`, `{}`, `{}`, `{}`, `{}`), 422, "INVALID"},
+		"an option below":               {answers(`{"selected":[-1]}`), 422, "INVALID"},
+		"an option above":               {answers(`{"selected":[8]}`), 422, "INVALID"},
+		"an option twice":               {answers(`{}`, `{"selected":[2,0,2]}`), 422, "INVALID"},
+		"a text too long":               {answers(`{}`, `{"text":"`+text(1001)+`"}`), 422, "INVALID"},
+		"a text with NUL":               {answers(`{"text":"SECRET\u0000"}`), 422, "INVALID"},
+		"a text that is not UTF-8":      {answers("{\"text\":\"SECRET\xff\"}"), 422, "INVALID"},
+		"an empty reply":                {`{"reply":""}`, 422, "INVALID"},
+		"a blank reply":                 {`{"reply":" \n\t　"}`, 422, "INVALID"},
+		"a reply too long":              {`{"reply":"` + text(4001) + `"}`, 422, "INVALID"},
+		"a reply with NUL":              {`{"reply":"SECRET\u0000"}`, 422, "INVALID"},
+		"a reply that is not UTF-8":     {"{\"reply\":\"SECRET\xff\"}", 422, "INVALID"},
+		"not skipped":                   {`{"skip":false}`, 422, "INVALID"},
+		"a body without an end":         {`{"skip":true` + strings.Repeat(" ", 100_000) + `}`, 422, "INVALID"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/workspaces/us-ops/runs/ws_1/tool-calls/call_1/answer", strings.NewReader(c.body))
+		r.SetPathValue("call", "call_1")
+		_, _, err := (&API{Log: slog.Default()}).runAnswer(r, authorization.Principal{Subject: "bob"})
+		var pb *transport.Problem
+		if !asProblem(err, &pb) || pb.Status != c.status || pb.Code != c.code || strings.Contains(pb.Message, "SECRET") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	escaped := `{"text":"` + strings.Repeat(`\ud83d\ude00`, 1000) + `"}`
+	for name, c := range map[string]struct{ body, sent string }{
+		"answers":              {answers(`{"selected":[0,7],"text":"x"}`, `{"text":"2026-12-24"}`, `{}`, `{"selected":[]}`), answers(`{"selected":[0,7],"text":"x"}`, `{"text":"2026-12-24"}`, `{}`, `{}`)},
+		"the longest, escaped": {answers(escaped, escaped, escaped, escaped), answers(slices.Repeat([]string{`{"text":"` + strings.Repeat("😀", 1000) + `"}`}, 4)...)},
+		"the longest reply":    {`{"reply":"` + text(4000) + `"}`, `{"reply":"` + text(4000) + `"}`},
+		"skipped":              {`{"skip":true}`, `{"skip":true}`},
+	} {
+		got, err := decodeAnswer(strings.NewReader(c.body))
+		if sent, _ := json.Marshal(got); err != nil || string(sent) != c.sent {
+			t.Errorf("%s: %.200s, %v", name, sent, err)
 		}
 	}
 }
