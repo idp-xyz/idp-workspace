@@ -1827,6 +1827,7 @@
   "OneAnswer": {
    "title": "OneAnswer",
    "description": "1.10.0（D125）：对一题的回答。selected：选中的选项的下标，从 0 起，不重复；选项的文字由 idp-host 查，这里不能替换它的意思。text：“其他”里写的，或文字、数字、日期题的内容。两样都没有：这一题没有回答。",
+   "x-idp-telos-owner": "idp.telos.workspace",
    "type": "object",
    "additionalProperties": false,
    "required": [],
