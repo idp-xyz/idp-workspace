@@ -1595,3 +1595,60 @@ CMI 的评审补充说明（kb5-api.md 末尾）出来之后，维护方决定�
 | D128（10 处） | `question.answered`、提问的结果算继续；什么结果都不算；过期不看这个后缀；提问排在确认前面；问题写进事项；没有到期时间；用最早的那个时间；换一个新后缀；页面不认得那句话 | `TestTheItemOfEveryStateIsTheOneInTheFile`、`TestAnAnswerBesideAConfirmationLeavesTheItemWaiting`、`TestARunThatWaitsForItsMemberSaysSo`、`runItem.test.tsx` |
 
 **在真实浏览器里看过**：`conversation-gallery.mjs` 多十组（`ask*`），两套主题、1280 与 390 两种宽度；它对"每一行文字都在卡片之内"的度量现在也管这张卡片。看图时改了三处：卡片标题一行的宽度没有把内边距算进去，右上角的字被切掉一截；摘要里回答与题目隔得太开；普通的工具卡在等回答时标签没有颜色。
+
+## 60. D129–D132：到点自己跑的智能体（第 37 批，2026-12-31；设计在平台仓库 `docs/adr/scheduled-runs-design.md`，以它的第 2.2、4–8 节为准；idp-host 的一半是它的 D435、D436，契约 idp.telos.host 1.28.0）
+
+成员定下"每个工作日 9 点问一次昨天的订单"，到点由本服务以他本人的身份启动运行，人不在场也行；结果进收件箱，每次是一个能打开的新对话。迁移 0012（四张表），没有新依赖；契约 `idp.telos.workspace` 1.11.0，只做新增。开关 `IDP_WORKSPACE_SCHEDULES`，缺省关。这一批只有接口，页面是后一步。
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D129 | **离线授权，一个成员一份**（`schedule_members`）：自己的机密客户端 `idp-workspace-schedules`、授权码加 PKCE S256、必须同意、`offline_access`。state 只存哈希，10 分钟、用一次、只认发起的那个人；换到的令牌验签之后，租户、名字、`sub` 三样都要等于正在请求的成员，不等就丢掉，答 409，不去撤销。刷新令牌用单独的密钥封存（AES-256-GCM，附加数据是租户、用途、成员），可以带上一把旧密钥轮换。**刷新不在数据库锁里**：取带随机标记的租约（16 秒）→ 问身份提供方（10 秒）→ 比较后写入。每份至少 7 天刷新一次；自己的期限 90 天，提前 7 天提醒。收回时先置 `revoking`（从此不再用来刷新），撤销端点接受了才删掉封存的内容，不成就退避重试 | 人不在场时没有会话令牌可用。交换、刷新都得是标准 OIDC 的东西。不匹配的不撤：共用电脑时那可能是另一个人正在用的会话 |
+| D130 | **规则不是 cron**：每周的某几天，或每月 1–28 日、最后一天；一天 1 到 4 个时刻，至少隔 60 分钟；IANA 时区，时区数据编进程序。夏令时自己算：跳过的时刻在跳过之后的那一刻触发，重复的只触发第一次。**上限在数据库的锁里数**：成员的那一行锁住建、恢复、现在跑一次；租户的建议锁加成员行锁住启动。每人 10 条启用中的（连暂停的共 100 条）、每人每天 24 次、每租户每天 200 次、同时在跑每人 2 个、每租户 5 个。管理员按人暂停，不按任务 | `time.Date` 对不存在与重复的时刻不作保证。按任务暂停，删了重建就绕过去了 |
+| D131 | **工人在每个副本里，靠库里的租约分工**：到点的那一刻与下一次的时间在一个事务里写；一次触发的运行号与对话号由触发的 id 推出，每次写都带租约的随机标记。启动时全部重查：是否被暂停、被抹除、还是不是成员、**真的刷新一次**、业务角色、应用与发布、输入；重试先问 idp-host 有没有这个运行，有就接着记，没有才再发。**`action_invocations` 与触发变成 `running` 在同一个事务**，只在 idp-host 真的有了运行之后写。跟随用自己的 `Watch`：断流不是结论，从最后一个事件接着读，直到运行的截止时间再加 3 分钟；接手的人先问状态。运行的凭据在启动之后立刻续一次，此后过半就续，每次先重查；不许继续的就取消。连着三次运行自己失败就暂停；平台的原因不算 | 手动运行的跟随在断流时写"结果不明"，由成员下次来时恢复；没有人在场时没有"下次来"。先记后发会留下没有运行的记录，先发后记而没有固定的编号会跑两遍 |
+| D132 | **清单的动作多一个 `schedulable`**：只有 `host.run`、并且不填文件也能调用的动作能写。没写就是不可以；换了发布之后不再可以的，任务暂停并说明 | 发布这个动作的人才知道它没人看着时跑合不合适。文件比任务先过期 |
+
+**设计没说、这里定的**：
+- 从 `invoke` 里抽出来共用的是 `internal/actions`（应用装着没有、发布撤了没有、动作有没有、角色够不够、输入合不合），手动调用、界面刷新、定时三处用同一份；`invoke` 的答案不变。
+- 不是工作空间成员的管理员不能在那里建任务（403）：任务以成员在工作空间里的角色跑，他没有。
+- "停止"在接口里就去撤销一次，成了立刻是 `none`；不成才留 `revoking` 给工人。
+- "现在跑一次"对暂停的任务也行，但要有有效的授权；它占当天的次数。
+- idp-host 的回答怎样算：429 等位置，一小时后算 `skipped/busy`；5xx、没有回答、401、408 重试，一小时后 `failed/unavailable`；403 `DELEGATION_REFUSED` 重试（身份提供方不通时它也这样说），之后 `failed/refused`，不计入连续失败；404、410、422 立刻 `failed/refused`，不计入；别的 4xx 立刻失败并计入。续凭据时 503、没有回答、403 都是 20 秒后再试，不当作授权被收回；`expiresAt` 为 null 就不再续，但每 5 分钟仍重查一次；409 `RUN_ENDED` 与 404 停止续；409 `CONFLICT` 停止续并记日志。
+- 身份提供方不通、超过了凭据的寿命而失败的运行记 `failed/unavailable`，不计入。
+- 触发多出几个代码：`forbidden`、`invalid_input`、`failures`、`lost`、`erased`、`cancelled`、`deleted`、`paused`、`refused`。收件箱里的话是固定的英文，在 `workspace.ScheduleSentence`；任务的名字只出现在标题里。
+- `Idempotency-Key` 只存哈希。结束了 30 天的触发由工人删掉。
+- 开关关着而设置都在时，抹除仍能撤销授权；设置也没有时，还有授权的那个人的抹除失败并说明原因，不会把没撤的授权删掉了事。
+- 抹除多一个域 `schedules`，批准的那一刻就停用授权、暂停任务、结束触发并给它们的运行号写墓碑；正在启动它的工人发现租约没了，就去取消那个运行。
+
+**知道并接受的**：
+- 告警 `IdpWorkspaceSchedulesLate` 也会为"没有位置"而响：一个成员的两个运行都停在等确认，第三个就等着，至多一小时。说明里写了怎样分辨。
+- 开关是启动时读的。关掉之后，在跑的运行在凭据到期时结束，触发要到再打开时才写下结局。
+- 身份提供方开着刷新令牌轮换时，刷新与"停止"正好撞在一起，换到的新令牌会被丢掉，撤销的是旧的那一个。撤旧的会不会连新的一起结束，看身份提供方。
+- 旧授权的撤销还在路上时，在同一个会话里重新同意，那次撤销可能把新的也结束掉；下一次刷新会发现，请成员重来。
+- 抹除批准时正在建的运行由丢了租约的工人取消，取消不了就在凭据到期时结束。
+- 钉住的 idp.telos.host 仍是 1.25.0：1.28.0 还没有登记。替身照 idp-host 那一半的实际回答写。
+- 与已离开的人有关的字：别人的任务名字与要做的事里提到被抹除的人，不搜也不改，同收件箱别人的正文一样。
+
+**升级与回滚**：先 idp-host（1.28.0），再本服务与迁移 0012，最后开开关。回滚**先关开关**，等在途的定时运行结束，再退 idp-host（旧的对 `idp.host/unattended` 答 422）。本服务迁移之后旧程序起不来（要求版本相等），不退版本，关开关就是停用。身份提供方的离线闲置上限必须明显大于 7 天。步骤与每个设置在 `deploy/kubernetes/README.md`。
+
+**跑出来的一处毛病**：运行正好在续凭据的时候结束，取刷新租约的那条提交可能已经成了而没人等到回答，租约就空占着 16 秒，这个成员别的任务都等它。改成取租约、刷新、写回都不随调用者离开而中断（`TestACallerWhoLeavesKeepsNoLease` 先红后绿）。契约上限的用例还查出改任务时 `"input": null` 被当作没给，现在是 422。
+
+**红与拿掉实验**：只有规则的用例先在空壳上跑红过；封存与令牌端点的用例先写，没有单独跑红；授权、工人、跟随、接口和抹除的用例是和代码一起写或在代码之后写的。所以这一批靠下面的实验证明用例看得见：138 处都真的做过（临时副本里改一处、跑测试、改回来），都有用例为它自己的原因红。有 26 处先是绿的（其中 3 处藏在一个偶尔失败的用例后面，修好它才看出来），每一处都补了用例，或者认清了是两道检查、两道一起去掉：名字不比较、换来的令牌不验签、停了的还能刷新、预约与结束与事项不看标记、被拒之后不再问 idp-host、同一刻的两次触发、错过的与躺了一小时的、在跑时再跑一次、按人暂停或暂停发生在启动途中、等着同意的任务在按人暂停时恢复、身份提供方答 503、到期的提醒与只提醒一次、没标 `schedulable` 的动作、抹除不看还剩没剩、连暂停的一共 100 条、租户的位置与租户的锁、占着租约离开、缺密钥与缺端点时说的话。补用例时又查出一处毛病：到点的那一刻已经有一次结束了的触发时，"现在跑一次"会让请求崩掉，现在是 409 `SCHEDULE_RUNNING`（`TestAMomentHasOneFiring` 先红后绿）。
+
+| 控制 | 去掉什么 | 红的用例 |
+|---|---|---|
+| D129 是谁的同意（12 处） | 租户、名字、`sub` 各不比较，都不比较；别人的 state；用两次；过期的；别的签发方；不验签；没有离线授权也收；不匹配的去撤销；不送校验码 | `TestAGrantIsNotTakenFromOrForAnotherPerson`、`TestAConsentThatBringsNoOfflineGrantIsNotTaken` |
+| D129 封存与收回（10 处） | 不绑成员、租户、用途；存明文；旧密钥打不开、不换新的封；没撤就删；撤不成当撤了、不再试；停了还能刷新 | `TestASealedGrantOpensOnlyWhereItBelongs`、`TestTheGrantKeyIsReplaced`、`TestADatabaseWithoutTheKeyGivesNothing` |
+| D129 刷新（8 处） | 换来的不存；不看标记就写、就停用；两个同时刷新；503 当拒绝；换来别人的令牌也用；换来的不验签；调用者走了还占着租约 | `TestTheIdentityProviderRotatesTheRefreshToken`、`TestARefreshThatWasOvertakenWritesNothing`、`TestAGrantThatIsRefusedAndOneThatCannotBeAsked`、`TestACallerWhoLeavesKeepsNoLease` |
+| D129 期限（7 处） | 不保活；没有自己的期限；不提醒、每次都提醒；同一会话的也撤；旧会话的不撤；同意之后不恢复 | `TestAGrantIsKeptAliveAndEndsInTime`、`TestAMemberIsToldBeforeTheirConsentEnds`、`TestAConsentIsGivenAgain` |
+| D129 设置（8 处） | 没有密钥、密码、交换、公开地址、端点也启动；范围里没有 `offline_access`；没有上限的期限；关着却因为缺设置起不来 | `TestSettings` |
+| D130 规则（4 处） | 不管夏令时；月末；间隔；时区不核对 | `TestWhenAScheduleIsDue`、`TestContractAndGoAgreeOnARule` |
+| D130 上限（18 处） | 每日、每租户每日、启用中的、一共的、同时在跑（成员、租户、同一个任务）；租户的锁；现在跑一次不看次数、不看还在跑；按人暂停时能建、能恢复、能跑、能启动、能继续；暂停了还启动；失败不暂停、成功不清零 | `TestHowMany…` 三个、`TestThePlacesOfTheOrganization`、`TestRunsThatWaitHoldTheirPlaces`、`TestAScheduleIsRunByHand`、`TestWhatChangesWhileAStartIsUnderWay`、`TestThreeFailuresPauseASchedule` |
+| D131 启动前重查（9 处） | 不真的刷新；不问成员、业务角色、动作的角色、发布、应用、可不可以定时、输入；被拒不暂停 | `TestNothingIsSentForSomebodyWhoMayNot`、`TestARunThatMayNotGoOn` |
+| D131 恰好一个运行（16 处） | 没有租约；四种写不看标记；租约不续；每次新的运行号、对话号；重试之前、被拒之后不问；位置不留；不写记录；同一刻两次触发（两处）；换成现在的发布；做的事改了字 | `TestAStartThatIsTakenOver`、`TestNothingIsWrittenWithoutTheMark`、`TestAFollowerThatLostItsRunStops`、`TestARunIsFollowedByAnotherReplica`、`TestAScheduleRuns`、`TestAMomentHasOneFiring` |
+| D131 错过与故障（7 处） | 错过的都补；晚了也跑；躺了一小时也跑；idp-host 不在就结束；`DELEGATION_REFUSED` 当定论；停机算任务的失败；不说没人在场 | `TestAfterThreeDaysAway`、`TestAFiringThatLayThereForAnHour`、`TestWhatIdpHostAnswersToAStart`、`TestARunsCredentialIsRenewed` |
+| D131 续凭据（7 处） | 不续；不重查；503 就不续了；null 还问；不取消；到期才续；客户端等得太短 | `TestARunsCredentialIsRenewed`、`TestARunIsLookedUpToppedUpAndCancelled` |
+| D131 跟随（6 处） | 断流当结束；从头读；用一半的事件下结论；接手时在等的不写；令牌不换新；读到哪里不记 | `internal/runs/watch_test.go` 五个、`TestARunIsFollowedByAnotherReplica` |
+| D131 收件箱（4 处） | 每次失败一条；成功不关；没读的结果也收；读过的不收 | `TestTheInboxOfFailures`、`TestOlderResultsGoWhenTheyWereRead` |
+| D132（4 处） | 决定与 webhook 也能标；要文件的也能标；输入里有文件；没标的也收 | `TestAManifestThatSaysSchedulable`、`TestAScheduleThatIsRefused` |
+| 接口（10 处） | 看、改别人的任务；不是成员；管理员的两条谁都行；同一个键两个请求；被抹除的人；不看版本；关着也有回调页；输入里有 NUL | `TestSchedulesOverHTTP`、`TestWhatAnAdministratorSeesAndDoes`、`TestSchedulesAreOffWithoutASetting`、`TestANulInAStoredTextIsRefused` |
+| 抹除（8 处） | 授权不停用；触发继续；没有墓碑；不撤销；没有设置也算完成；不看还剩没剩；少删一张表；在跑的不取消 | `TestTheErasureOfAMemberWithSchedules`、`TestAnErasureThatCannotRevoke` |
