@@ -26,6 +26,7 @@ tests:
       - {eval_time: 90m, alertname: IdpWorkspaceTargetFailing, exp_alerts: []}
       - {eval_time: 90m, alertname: IdpWorkspaceSigningFailed, exp_alerts: []}
       - {eval_time: 90m, alertname: IdpWorkspaceInvokeSlow, exp_alerts: []}
+      - {eval_time: 90m, alertname: IdpWorkspaceSchedulesLate, exp_alerts: []}   # not switched on: there is no such series
 
   - name: no metrics at all
     interval: 1m
@@ -262,3 +263,20 @@ tests:
       - {series: 'idp_workspace_http_request_duration_seconds_count{route="POST /v1/workspaces/{ws}/actions/invoke"}', values: '0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5 6 6 6 6 6 7 7 7 7 7 8 8 8 8 8 9'}
     alert_rule_test:
       - {eval_time: 44m, alertname: IdpWorkspaceInvokeSlow, exp_alerts: []}
+
+  - name: scheduled runs are not started - a late one alone is nothing, one that stays is
+    interval: 1m
+    input_series:
+      - {series: 'idp_workspace_schedule_lag_seconds{instance="a"}', values: '0x10 0+60x40 0x20'}
+      - {series: 'idp_workspace_schedule_lag_seconds{instance="b"}', values: '0x10 0+60x40 0x20'}
+    alert_rule_test:
+      - {eval_time: 21m, alertname: IdpWorkspaceSchedulesLate, exp_alerts: []}   # 600 s, no more
+      - {eval_time: 26m, alertname: IdpWorkspaceSchedulesLate, exp_alerts: []}   # for 4 minutes
+      - eval_time: 30m
+        alertname: IdpWorkspaceSchedulesLate
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: a scheduled run is more than 10 minutes late
+              description: The task that waits longest was due 19m 0s ago and has not been started. Two causes look alike here. Nothing starts at all - no replica runs the worker, or idp-host or the identity provider does not answer (the log has "schedules - a firing could not be started" with the cause). Or the places are taken - a member or the organization has as many runs going on as it may (IDP_WORKSPACE_SCHEDULE_ACTIVE_PER_MEMBER, _PER_TENANT), and one that waits for its member to confirm something keeps its place; the task is then left out after an hour and its member told.
+      - {eval_time: 60m, alertname: IdpWorkspaceSchedulesLate, exp_alerts: []}   # started, or left out

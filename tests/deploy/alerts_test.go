@@ -58,7 +58,7 @@ func exported(t *testing.T) (names map[string]string, routes []string) {
 	}
 	t.Cleanup(pool.Close)
 	m := observability.NewMetrics()
-	a := &api.API{Store: &postgres.Store{Pool: pool}, Metrics: m, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Connections: &connections.Service{}, Version: "t"}
+	a := &api.API{Store: &postgres.Store{Pool: pool}, Metrics: m, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Connections: &connections.Service{}, Schedules: &api.Schedules{}, Version: "t"}
 	a.Handler()
 	rec := httptest.NewRecorder()
 	m.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
@@ -134,7 +134,7 @@ func TestAlertRulesReadWhatTheServiceExports(t *testing.T) {
 	for _, r := range rules {
 		check(r.Record+r.Alert, r.Expr)
 	}
-	for _, m := range []string{"idp_workspace_info", "idp_workspace_db_up", "idp_workspace_http_requests_total", "idp_workspace_http_request_duration_seconds", "idp_workspace_invocations_total"} {
+	for _, m := range []string{"idp_workspace_info", "idp_workspace_db_up", "idp_workspace_http_requests_total", "idp_workspace_http_request_duration_seconds", "idp_workspace_invocations_total", "idp_workspace_schedule_lag_seconds"} {
 		if !seen[m] {
 			t.Errorf("no rule reads %s: is this test still reading the rules?", m)
 		}
@@ -180,7 +180,7 @@ func TestAlertRulesReadWhatTheServiceExports(t *testing.T) {
 			t.Errorf("%s: fires in a case: %v, stays quiet in one: %v", r.Alert, fires[r.Alert], quiet[r.Alert])
 		}
 	}
-	if alerts != 8 {
-		t.Errorf("%d alerts, want the seven of D100 and the one of D103", alerts)
+	if alerts != 9 {
+		t.Errorf("%d alerts, want the seven of D100, the one of D103 and the one of D131", alerts)
 	}
 }

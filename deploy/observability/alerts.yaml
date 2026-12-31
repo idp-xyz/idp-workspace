@@ -1,4 +1,4 @@
-# Prometheus rules for idp-workspace (ADR-0001 D97 to D100, D103). Plain rule-file format (promtool check rules), not a CRD: wrap it in a PrometheusRule
+# Prometheus rules for idp-workspace (ADR-0001 D97 to D100, D103, D131). Plain rule-file format (promtool check rules), not a CRD: wrap it in a PrometheusRule
 # if your Prometheus is run by the operator. Load it after the release that exports idp_workspace_info is rolled out, or IdpWorkspaceMetricsMissing
 # fires. tests/deploy checks every metric, label, route, outcome and target named here against the code; alerts_test.yaml checks that each rule fires
 # and stays quiet.
@@ -84,3 +84,11 @@ groups:
         annotations:
           summary: p95 of starting an action above 5 s
           description: Usually under 1 s. The time is the target's - idp-host making a run (it may take 30 s before the workspace gives up), idp-eer, or an app's backend. Compare with idp-host's own latency of POST /v1/agents/{ref}/runs.
+      # Every replica reads the same table. The series is only there where IDP_WORKSPACE_SCHEDULES is on.
+      - alert: IdpWorkspaceSchedulesLate
+        expr: max(idp_workspace_schedule_lag_seconds) > 600
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: a scheduled run is more than 10 minutes late
+          description: The task that waits longest was due {{ $value | humanizeDuration }} ago and has not been started. Two causes look alike here. Nothing starts at all - no replica runs the worker, or idp-host or the identity provider does not answer (the log has "schedules - a firing could not be started" with the cause). Or the places are taken - a member or the organization has as many runs going on as it may (IDP_WORKSPACE_SCHEDULE_ACTIVE_PER_MEMBER, _PER_TENANT), and one that waits for its member to confirm something keeps its place; the task is then left out after an hour and its member told.
