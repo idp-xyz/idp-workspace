@@ -13,6 +13,7 @@ import { appLimits, withToast } from './appLimits.ts';
 import { Conversations, chatAgents } from './Conversations.tsx';
 import { Inbox } from './Inbox.tsx';
 import { Launcher, launchable } from './Launcher.tsx';
+import type { ScheduleDraft } from './Launcher.tsx';
 import { KnowledgeAdmin } from './KnowledgeAdmin.tsx';
 import { KnowledgeDocument } from './KnowledgeDocument.tsx';
 import { MemoryView } from './Memory.tsx';
@@ -62,6 +63,7 @@ export function App(props: { api?: Api }) {
   const [consent, setConsent] = useState(() => readConsent(window.location, sessionStorage));
   const [ready, setReady] = useState<unknown>(null); // another value for every token that /v1/me has not refused
   const [schedFocus, setSchedFocus] = useState<string | undefined>(() => schedulesOfPath(window.location.pathname)?.id);
+  const [draft, setDraft] = useState<ScheduleDraft | null>(null); // begun in the launcher
   const [schedulesOn, setSchedulesOn] = useState<boolean | null>(null);
   const [view, setView] = useState<string>(() => (connectionsOfPath(window.location.pathname) ? '@connections' : schedulesOfPath(window.location.pathname) ? '@schedules' : 'inbox'));
   // the conversation the member asked to open from the inbox (D22): its idp-host thread
@@ -191,6 +193,8 @@ export function App(props: { api?: Api }) {
   } : undefined, [knowledgeOn, openDocument, api]);
   const showThread = useCallback((id: string) => { setOpenThread(id); setView('@chat'); }, []);
   const onReturned = useCallback(() => { setConsent(null); setView('@schedules'); }, []);
+  const onDraftTaken = useCallback(() => setDraft(null), []);
+  const openSchedules = (id?: string) => { setSchedFocus(id); setView('@schedules'); };
   const finishOAuth = useCallback((path: string) => { clearCallback(sessionStorage); setOauth(null); window.location.assign(path); }, []);
 
   if (!token) return <SignIn devMode={devMode} oidc={oidc} error={error} onToken={(t) => { api.signIn(t); setToken(api.token); }} />;
@@ -228,7 +232,7 @@ export function App(props: { api?: Api }) {
         {knowledgeOn && managed.length > 0 && <button aria-current={view === '@kbadmin' ? 'page' : undefined} onClick={() => setView('@kbadmin')}>知识库管理</button>}
         {memoryOn && <button aria-current={view === '@memory' ? 'page' : undefined} onClick={() => setView('@memory')}>记忆</button>}
         {connectionsOn && <button aria-current={view === '@connections' ? 'page' : undefined} onClick={() => { setConnFocus(undefined); setView('@connections'); }}>已连接的服务</button>}
-        {schedulesOn && <button aria-current={view === '@schedules' ? 'page' : undefined} onClick={() => { setSchedFocus(undefined); setView('@schedules'); }}>定时任务</button>}
+        {schedulesOn && <button aria-current={view === '@schedules' ? 'page' : undefined} onClick={() => openSchedules()}>定时任务</button>}
         {me?.roles.includes('ws-admin') && <button aria-current={view === '@admin' ? 'page' : undefined} onClick={() => setView('@admin')}>管理</button>}
         {apps.filter((a) => a.manifest.entry).map((a) => (
           <button key={a.manifest.name} aria-current={view === a.manifest.name ? 'page' : undefined} onClick={() => setView(a.manifest.name)}>{a.manifest.title}</button>
@@ -240,15 +244,15 @@ export function App(props: { api?: Api }) {
         {error && <p className="error" role="alert">{error}</p>}
         {oauth && <ConnectionCallback api={api} params={oauth} titleOf={connectionTitle} go={finishOAuth} />}
         {page && !ws && me && <p className="muted">你还不属于任何工作空间。</p>}
-        {page && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => { inbox.current?.changed(it.itemId); setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x)); }} onOpenRun={canChat ? openConversation : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
-        {page && ws && view === '@launch' && <Launcher api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} />}
+        {page && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => { inbox.current?.changed(it.itemId); setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x)); }} onOpenRun={canChat ? openConversation : undefined} onOpenSchedule={schedulesOn ? openSchedules : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
+        {page && ws && view === '@launch' && <Launcher api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} onSchedule={schedulesOn ? (d) => { setDraft(d); openSchedules(); } : undefined} />}
         {page && knowledgeOn && view === '@mykb' && <MyKnowledge api={api} confirm={ui.confirm} notify={notify} onOpen={(id) => { openDocument(id); setView('@kbdoc'); }} />}
         {page && knowledgeOn && managed.length > 0 && view === '@kbadmin' && <KnowledgeAdmin api={api} bases={bases} confirm={ui.confirm} notify={notify} onOpen={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} />}
         {page && knowledgeOn && view === '@kbdoc' && kbDoc && <KnowledgeDocument key={`${kbDoc.id}|${kbDoc.where ?? ''}|${JSON.stringify(kbDoc.locator ?? null)}`} api={api} documentId={kbDoc.id} where={kbDoc.where} locator={kbDoc.locator} notify={notify} onBack={() => setView(kbDoc.back)} />}
         {page && memoryOn && view === '@memory' && <MemoryView api={api} confirm={ui.confirm} notify={notify} />}
         {page && connectionsOn && view === '@connections' && <ConnectionsView api={api} confirm={ui.confirm} notify={notify} focus={connFocus} />}
-        {page && view === '@admin' && me?.roles.includes('ws-admin') && <Admin api={api} workspaces={workspaces} current={ws} notify={notify} onWorkspaces={() => api.workspaces().then(setWorkspaces).catch(() => {})} />}
-        {!oauth && (consent || (schedulesOn && view === '@schedules')) && <Schedules api={api} ws={ws} apps={apps} ready={ready} confirm={ui.confirm} notify={notify} focus={schedFocus} onOpenThread={canChat ? showThread : undefined} returned={consent} onReturned={onReturned} />}
+        {page && view === '@admin' && me?.roles.includes('ws-admin') && <Admin api={api} workspaces={workspaces} current={ws} notify={notify} onWorkspaces={() => api.workspaces().then(setWorkspaces).catch(() => {})} confirm={schedulesOn ? ui.confirm : undefined} />}
+        {!oauth && (consent || (schedulesOn && view === '@schedules')) && <Schedules api={api} ws={ws} apps={apps} ready={ready} confirm={ui.confirm} notify={notify} focus={schedFocus} draft={draft} onDraftTaken={onDraftTaken} onOpenThread={canChat ? showThread : undefined} returned={consent} onReturned={onReturned} />}
         </div>
         {page && ws && (view === '@chat' || (view === '@kbdoc' && kbDoc?.back === '@chat')) && <div hidden={view !== '@chat'}><Conversations api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} open={openThread} onOpenConnection={connectionsOn ? (id) => { setConnFocus(id); setView('@connections'); } : undefined} knowledge={knowledgeActions} /></div>}
         {page && ws && current && <AppFrame api={api} ws={ws} app={current} ui={ui} contextVersion={0} />}

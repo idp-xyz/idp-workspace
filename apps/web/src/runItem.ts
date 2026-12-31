@@ -24,6 +24,12 @@ export function splitTitle(title: string): { base: string; state?: string; tone?
   return { base: title };
 }
 
+/** what an item of the scheduled tasks is about (D131): one of them, or the member's consent; its words are in scheduleItems.ts */
+export function ofSchedule(item: Pick<InboxItem, 'producer' | 'ref'>): 'schedule' | 'schedule-grant' | undefined {
+  const { kind } = item.ref;
+  return item.producer === 'idp-workspace' && (kind === 'schedule' || kind === 'schedule-grant') ? kind : undefined;
+}
+
 export interface RunWords {
   /** the names of the files the run delivered, as one text: a name may hold a comma */
   files?: string;

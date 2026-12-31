@@ -4,7 +4,6 @@
 :is(.schedules, .consent) :is(h2, h3, p) { margin: 0; }
 .schedules h3 { font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
 :is(.consent, .schedule-list > li, .schedule-form) { box-sizing: border-box; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-.consent > p { max-width: 46rem; }
 .schedules .actions, .consent .actions { margin: 4px 0 0; }
 :is(.consent, .schedule-list) .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 :is(.consent, .schedule-list) .reason { color: color-mix(in srgb, var(--warn) 80%, var(--ink)); }
@@ -16,7 +15,7 @@
 .schedule-list dl > div { display: grid; grid-template-columns: 3em minmax(0, 1fr); }
 .schedule-list dt { color: var(--quiet); }
 .schedule-list dd { margin: 0; overflow-wrap: anywhere; }
-.schedule-list .actions button.ghost.danger { margin-left: auto; }
+.schedule-list .more { display: inline-flex; gap: 8px; margin-left: auto; }
 .schedules button[aria-disabled="true"] { background: var(--soft); color: var(--quiet); border-color: var(--line); cursor: default; }
 .firing { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-variant-numeric: tabular-nums; }
 .history { padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; }
@@ -24,16 +23,19 @@
 
 .schedule-form { gap: 16px; }
 .schedule-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+.schedule-form fieldset + fieldset { margin-top: 8px; }
 .schedule-form legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .schedule-form :is(.wide, .field:has(textarea)) { grid-column: 1 / -1; }
 .schedule-form .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.schedule-form .choices > .check { white-space: nowrap; }
+.schedule-form .choices > .check > input { flex: none; width: 16px; }
 .schedule-form .choices > .check + .check { margin-left: 8px; }
 .schedule-form .chip { min-width: 36px; padding: 4px 8px; background: var(--card); color: var(--ink); border-color: var(--edge); }
 .schedule-form .chip:hover:enabled { background: var(--soft); }
 .schedule-form .chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .schedule-form .presets { display: inline-flex; gap: 12px; margin-left: 4px; }
 .schedule-form .time { display: inline-flex; align-items: center; }
-.schedule-form .time input { width: 112px; }
+.schedule-form .time input { width: 124px; }
 .schedule-form .time button { padding: 4px 8px; }
 .schedule-form .zone { color: var(--ink); font-size: 14px; }
 .schedule-form .next { min-height: 22px; }

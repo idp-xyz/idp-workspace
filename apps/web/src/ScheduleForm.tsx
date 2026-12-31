@@ -116,8 +116,8 @@ export function ScheduleForm({ calls, offered, edit, draft, title, grant, onSave
     }
     if (!name.trim()) p.name = '请填一个名字';
     else if ([...name.trim()].length > MOST_NAME) p.name = `名字最多 ${MOST_NAME} 个字`;
-    const wrong = ruleProblem(rule);
-    if (wrong) p[wrong.part] = wrong.text;
+    // each part beside parts that are right, so that one mistake does not hide another
+    for (const r of [{ ...rule, at: ['08:00'], tz: 'UTC' }, { days: [1], at, tz: 'UTC' }, { days: [1], at: ['08:00'], tz }]) { const wrong = ruleProblem(r); if (wrong) p[wrong.part] = wrong.text; }
     return p;
   };
   const problems = tried ? check() : {};

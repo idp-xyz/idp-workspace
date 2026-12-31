@@ -61,8 +61,10 @@ export function ScheduleCard({ s, what, grant, busy, marked, calls, ref, onRun, 
           ? <button key="switch" className="secondary" onClick={onPause}>暂停</button>
           : s.pausedCode !== 'invalid_input' && s.pausedCode !== 'erased' && <button key="switch" className="secondary" aria-disabled={grant.held} onClick={onResume}>恢复</button>}
         <button className={s.pausedCode === 'invalid_input' ? undefined : 'secondary'} onClick={onEdit}>编辑</button>
-        <button className="ghost" aria-expanded={open} onClick={() => setOpen((o) => !o)}>运行记录</button>
-        <button className="ghost danger" onClick={onDelete}>删除</button>
+        <span className="more">
+          <button className="ghost" aria-expanded={open} onClick={() => setOpen((o) => !o)}>运行记录</button>
+          <button className="ghost danger" onClick={onDelete}>删除</button>
+        </span>
       </div>
       {open && <History s={s} calls={calls} onOpenThread={onOpenThread} />}
     </li>

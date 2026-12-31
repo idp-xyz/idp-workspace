@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
+import { onDemand } from './onDemand.tsx';
 import type { AuditEvent, InstallationRow, Member, Release, Workspace } from './types.ts';
 
 // The administrator's screens (ADR-0001 D13): workspaces and members, the app registry and installations,
 // the audit. Everything here is a call to the /api/v1 administration API, which enforces ws-admin; hiding
 // this screen from other roles is only a convenience.
+
+const AdminSchedules = onDemand(() => import('./AdminSchedules.tsx'));
 
 const problem = (e: unknown) => (e instanceof ApiError ? `${e.code}: ${e.message}` : String(e));
 
@@ -15,19 +18,22 @@ export interface AdminProps {
   current: Workspace | null;
   notify(message: string, level: string): void;
   onWorkspaces(): void; // the list of workspaces changed
+  /** asks before a member's scheduled tasks are stopped; absent when the service has none (D133) */
+  confirm?(question: string): Promise<boolean>;
 }
 
 export function Admin(props: AdminProps) {
-  const [tab, setTab] = useState<'members' | 'apps' | 'audit'>('members');
+  const [tab, setTab] = useState<'members' | 'apps' | 'schedules' | 'audit'>('members');
   return (
     <section className="admin">
       <div className="tabs" role="tablist">
-        {([['members', '工作空间与成员'], ['apps', '应用'], ['audit', '审计']] as const).map(([id, label]) => (
+        {([['members', '工作空间与成员'], ['apps', '应用'], ...(props.confirm ? [['schedules', '定时任务'] as const] : []), ['audit', '审计']] as const).map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : 'secondary'} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
       {tab === 'members' && <Members {...props} />}
       {tab === 'apps' && <Apps {...props} />}
+      {tab === 'schedules' && props.confirm && <AdminSchedules api={props.api} workspaces={props.workspaces} confirm={props.confirm} notify={props.notify} />}
       {tab === 'audit' && <Audit {...props} />}
     </section>
   );

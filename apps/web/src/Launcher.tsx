@@ -118,9 +118,11 @@ export interface LauncherProps {
   apps: InstalledApp[];
   confirm(question: string): Promise<boolean>;
   notify(message: string, level: string): void;
+  /** takes an action, and what was typed for it, to the form of a scheduled task; absent when there are none (D133) */
+  onSchedule?(draft: ScheduleDraft): void;
 }
 
-export function Launcher({ api, ws, apps, confirm, notify }: LauncherProps) {
+export function Launcher({ api, ws, apps, confirm, notify, onSchedule }: LauncherProps) {
   const roles = useRoles(api, ws); // until they are known nothing is offered
   if (roles === undefined) return <p className="muted">正在读取你在本工作空间的角色…</p>;
   const offered = apps.flatMap((app) => launchable(app, roles).map((contract) => ({ app, contract })));
@@ -129,13 +131,13 @@ export function Launcher({ api, ws, apps, confirm, notify }: LauncherProps) {
     <div className="launcher">
       <p className="muted lead">发起后，结果会回到收件箱。</p>
       {offered.map(({ app, contract }) => (
-        <ActionForm key={`${app.manifest.name}/${contract.name}`} api={api} ws={ws} app={app} contract={contract} confirm={confirm} notify={notify} />
+        <ActionForm key={`${app.manifest.name}/${contract.name}`} api={api} ws={ws} app={app} contract={contract} confirm={confirm} notify={notify} onSchedule={schedulable(contract) ? onSchedule : undefined} />
       ))}
     </div>
   );
 }
 
-function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws: Workspace; app: InstalledApp; contract: ActionContract; confirm(q: string): Promise<boolean>; notify(m: string, l: string): void }) {
+function ActionForm({ api, ws, app, contract, confirm, notify, onSchedule }: Omit<LauncherProps, 'apps'> & { app: InstalledApp; contract: ActionContract }) {
   const fields = fieldsOf(contract.input);
   const [values, setValues] = useState<Record<string, Value>>({});
   const [busy, setBusy] = useState(false);
@@ -208,7 +210,7 @@ function ActionForm({ api, ws, app, contract, confirm, notify }: { api: Api; ws:
           ? <FileInput key={f.name} field={f} files={filesIn(values[f.name])} problems={refused[f.name] ?? []} limit={total >= MAX_FILES && filesIn(values[f.name]).length < f.max! ? `整个表单最多 ${MAX_FILES} 个文件，已经选满` : `最多 ${f.max} 个`} uploading={uploading === f.name} disabled={busy || uploading !== null || roomIn(f) === 0} onPick={(list) => void upload(f, list)}
               onRemove={(id) => setValues((cur) => ({ ...cur, [f.name]: filesIn(cur[f.name]).filter((x) => x.id !== id) }))} />
           : <FieldInput key={f.name} field={f} value={values[f.name]} onChange={(v) => setValues((cur) => ({ ...cur, [f.name]: v }))} />))}
-        <div className="actions"><button type="submit" disabled={busy || uploading !== null}>发起</button>{contract.target.kind === 'host.run' && thread && <button type="button" className="secondary" onClick={newConversation} title={`对话 ${thread}`}>新对话</button>}{contract.target.kind === 'host.run' && thread && <span className="muted"> 对话中（Agent 记得这次会话里说过的话）</span>}</div>
+        <div className="actions"><button type="submit" disabled={busy || uploading !== null}>发起</button>{onSchedule && <button type="button" className="ghost" disabled={busy || uploading !== null} onClick={() => onSchedule({ app: app.manifest.name, action: contract.name, values })}>定时运行</button>}{contract.target.kind === 'host.run' && thread && <button type="button" className="secondary" onClick={newConversation} title={`对话 ${thread}`}>新对话</button>}{contract.target.kind === 'host.run' && thread && <span className="muted"> 对话中（Agent 记得这次会话里说过的话）</span>}</div>
       </div>
     </form>
   );

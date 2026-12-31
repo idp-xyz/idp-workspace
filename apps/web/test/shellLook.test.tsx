@@ -13,6 +13,8 @@ import { ReportList } from '../src/KnowledgeReports.tsx';
 import { Launcher } from '../src/Launcher.tsx';
 import { MemoryView } from '../src/Memory.tsx';
 import { ConnectionsView } from '../src/Connections.tsx';
+import AdminSchedules from '../src/AdminSchedules.tsx';
+import Schedules from '../src/Schedules.tsx';
 import type { Connection, InboxItem, InstalledApp, KbDocument, KbReport, Release } from '../src/types.ts';
 
 const ws = { workspaceId: 'w1', name: 'ops', displayName: 'Ops' };
@@ -81,16 +83,16 @@ describe('the launcher', () => {
 /** every class these pages write; one that is not here came from somewhere else */
 const CLASSES = new Set(['actions', 'active', 'admin', 'attached', 'awaiting', 'error', 'file-chip', 'file-pick', 'file-problems', 'chat-item', 'chat-item-meta', 'chat-item-title', 'chat-list', 'chat-side', 'chat-side-head', 'cite', 'closed', 'connection-list', 'connections', 'count', 'danger', 'deleting', 'done', 'empty', 'entity', 'failed', 'field', 'ghost', 'head', 'idle',
   'inbox', 'inbox-bar', 'inbox-filters', 'inbox-view', 'item', 'item-head', 'kb-docs', 'kind', 'launch', 'launch-form', 'launch-head', 'launcher', 'lead', 'link', 'md', 'memory', 'memory-bar', 'meta', 'mono', 'muted', 'ok', 'p-high', 'p-normal', 'p-urgent', 'primary-wide', 'prio', 'read', 'reason',
-  'reports', 'reviewer', 'row', 'running', 'scope', 'secondary', 'state', 'status', 'summary', 'surface-sr', 'table', 'tabs', 'text', 'title', 'unread', 'uri', 'warn', 'label']);
+  'reports', 'reviewer', 'row', 'running', 'bar', 'check', 'chip', 'choices', 'consent', 'firing', 'focus', 'history', 'more', 'next', 'presets', 'schedule-form', 'schedule-list', 'schedules', 'time', 'what', 'when', 'wide', 'zone', 'scope', 'secondary', 'state', 'status', 'summary', 'surface-sr', 'table', 'tabs', 'text', 'title', 'unread', 'uri', 'warn', 'label']);
 /** the attributes that hold a string of data by design: names, tips and what is typed or sent back */
 const WORDS = ['aria-label', 'title', 'value', 'placeholder'];
 
-function structure(root: Element) {
+function structure(root: Element) { // the ids useId makes are counted through the file: they are left out
   const marks: string[] = [];
   for (const el of root.querySelectorAll('*')) {
     for (const c of el.classList) expect(CLASSES.has(c), `class ${c} on <${el.localName}>`).toBe(true);
     expect(el.hasAttribute('style'), `a style on <${el.localName}>`).toBe(false);
-    marks.push(`${el.localName} ${[...el.attributes].map((a) => (WORDS.includes(a.name) ? a.name : `${a.name}=${a.value}`)).join(' ')}`);
+    marks.push(`${el.localName} ${[...el.attributes].map((a) => (WORDS.includes(a.name) ? a.name : `${a.name}=${a.value.replace(/_r_[0-9a-z]+_/g, '_r_')}`)).join(' ')}`);
   }
   return { marks, text: root.textContent! };
 }
@@ -99,6 +101,13 @@ const nothing = () => {};
 const yes = async () => true;
 const item = (s: string, n: number, extra: Partial<InboxItem>): InboxItem => ({ itemId: `i${n}`, workspaceId: 'w1', producer: s, externalRef: 'e', kind: 'approval', title: s, summary: s, ref: { system: s, kind: s, id: s }, priority: 'normal', actions: [{ app: s, action: s, label: s }, { app: s, action: `${s}2`, label: s }],
   entities: [{ type: s, id: s }], status: 'open', version: 1, createdAt: AT, updatedAt: AT, ...extra });
+// the scheduled tasks (D133): the names are the member's, the titles the app's, the codes the service's
+const schedulesApi = (s: string) => ({ workspace: async () => ({ workspace: ws, roles: [], member: true }), request: async (_: string, path: string) => (path.endsWith('/grant') ? { state: 'active', expiresAt: '2027-03-01T00:00:00Z', held: false }
+  : path.endsWith('/firings') ? { firings: [{ firingId: 'f', scheduleId: 'x', dueAt: AT, origin: 'time', status: 'failed', code: s, threadId: s }] }
+  : { schedules: [{ scheduleId: 'x', workspaceId: 'w1', app: 'orders', action: 'ask', name: s, input: { message: s }, rule: { days: [1], at: ['08:00'], tz: 'Asia/Shanghai' }, status: 'paused', pausedCode: s, failures: 0, version: 1, createdAt: AT, updatedAt: AT, last: { firingId: 'f', scheduleId: 'x', dueAt: AT, origin: 'time', status: 'failed', code: s, threadId: s } }],
+      members: [{ subject: s, grant: s, held: false, active: 1, started: 1 }], ...(path.includes('/admin/') ? { schedules: [{ scheduleId: 'x', workspaceId: s, subject: s, app: s, action: s, status: 'paused', pausedCode: s, lastDue: AT, lastStatus: s, failures: 1, started: 1, createdAt: AT }] } : {}) }) }) as unknown as Api;
+const timed = (a: InstalledApp): InstalledApp => ({ ...a, manifest: { ...a.manifest, actions: a.manifest.actions.map((x) => ({ ...x, schedulable: true })) } });
+const schedulesPage = (s: string) => <Schedules api={schedulesApi(s)} ws={ws} apps={[timed(app(s, { type: 'object', required: ['message'], properties: { message: { type: 'string', title: s, description: s } } }))]} ready={{}} confirm={yes} notify={nothing} onReturned={nothing} onOpenThread={nothing} />;
 const PAGES: Record<string, (s: string) => { page: ReactElement; ready: () => Promise<unknown>; few: number }> = {
   'inbox items': (s) => ({ few: 12, ready: () => screen.findAllByRole('listitem'), page: <Inbox api={{} as Api} ws={ws} apps={[]} confirm={yes} notify={nothing} onChanged={nothing} onOpenRun={nothing} items={[item(s, 1, { priority: 'urgent' }), item(s, 2, { kind: 'run', title: `${s} — failed`, ref: { system: 'host', kind: 'run', id: 'ws_1' }, readAt: AT, priority: 'high' })]} /> }),
   // what the follower wrote (D68): the names of the files, of a tool, a failure's code and message, an unknown form
@@ -114,6 +123,11 @@ const PAGES: Record<string, (s: string) => { page: ReactElement; ready: () => Pr
     releases: async () => ['published', 'revoked'].map((status, i) => ({ name: s, version: `${s}${i}`, digest: 'd', status, manifest: { name: s, version: s, title: s, publisher: s, capabilities: [], actions: [{ name: s }] }, publishedBy: s, publishedAt: AT, revocation: { by: s, at: AT, reason: s } })) as unknown as Release[] } as unknown as Api} /> }),
   conversations: (s) => ({ few: 1, ready: async () => { await waitFor(() => expect(document.querySelector('.chat-item-title')!.textContent).not.toBe('…')); }, page: <Conversations confirm={yes} notify={nothing} apps={[app('Orders', MESSAGE)]} ws={ws} api={{ workspace: async () => ({ workspace: ws, roles: [], member: true }), conversationDeletions: async () => [{ threadId: 'd', status: 'deleting', requestedAt: AT }], conversationDeletion: () => new Promise(() => {}),
     conversations: async () => [{ threadId: 't', app: s, action: s, agent: s, runs: 1, firstAt: AT, lastAt: AT, lastRunId: 'r' }], threadMessages: async () => [{ id: 'm', role: 'user', content: s }] } as unknown as Api} /> }),
+  'scheduled tasks': (s) => ({ few: 3, page: schedulesPage(s), ready: async () => { fireEvent.click(await screen.findByRole('button', { name: '运行记录' })); await waitFor(() => expect(document.querySelector('.history li')).not.toBeNull()); } }),
+  "a scheduled task's form": (s) => ({ few: 4, page: schedulesPage(s), ready: async () => { fireEvent.click(await screen.findByRole('button', { name: '编辑' })); await screen.findByRole('heading', { name: '编辑定时任务' }); } }),
+  "the administrator's scheduled tasks": (s) => ({ few: 4, ready: () => screen.findByRole('heading', { name: '所有定时任务' }), page: <AdminSchedules api={schedulesApi(s)} workspaces={[{ ...ws, workspaceId: s, displayName: s }]} confirm={yes} notify={nothing} /> }),
+  'inbox items of the scheduled tasks': (s) => ({ few: 4, ready: () => screen.findByText('定时任务已暂停'), page: <Inbox api={{} as Api} ws={ws} apps={[]} confirm={yes} notify={nothing} onChanged={nothing} onOpenSchedule={nothing} items={[item('t', 1, { actions: [], entities: [], producer: 'idp-workspace', kind: 'notification', title: `${s} — paused`, summary: s, ref: { system: `app:${s}`, kind: 'schedule', id: s } }),
+    item('t', 2, { actions: [], entities: [], producer: 'idp-workspace', kind: 'notification', title: 'Scheduled tasks are paused', summary: s, ref: { system: 'external', kind: 'schedule-grant', id: s } }), item('t', 3, { actions: [], entities: [], producer: 'idp-workspace', title: s, summary: '', ref: { system: 'x', kind: 'schedule', id: s } })]} /> }),
   launcher: (s) => ({ few: 5, ready: () => screen.findByRole('form'), page: <Launcher confirm={yes} notify={nothing} ws={ws} api={{ workspace: async () => ({ workspace: ws, roles: [], member: true }) } as unknown as Api} apps={[app(s, { type: 'object', required: ['a'], properties: { a: { type: 'string', title: s, description: s }, b: { type: 'boolean', title: s, description: s } } })]} /> }),
   // the names of the files are the member's, the reasons of a refusal the server's
   "the launcher's files": (s) => ({ few: 7, page: <Launcher confirm={yes} notify={nothing} ws={ws} apps={[app(s, { type: 'object', properties: { a: { type: 'array', items: { format: 'idp-file' }, title: s, description: s } } })]}

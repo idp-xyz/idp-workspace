@@ -40,9 +40,9 @@ const ago = (minutes) => new Date(Date.parse(NOW) - minutes * 60_000).toISOStrin
 const say = { type: 'object', required: ['message'], properties: { message: { type: 'string' } }, additionalProperties: false };
 const app = (name, title, actions, extra = {}) => ({ installation: { installationId: `i-${name}`, app: name, version: '1.2.0' }, digest: 'd', manifest: { name, version: '1.2.0', title, publisher: 'IDP', capabilities: [], actions, ...extra } });
 const APPS = [
-  app('margin', '利润看板', [{ name: 'analyse', title: '看利润', description: '按航线、客户或月份分析毛利，结果带一张可以调整目标的界面。', target: { kind: 'host.run', agent: 'margin-analyst' },
+  app('margin', '利润看板', [{ name: 'analyse', title: '看利润', description: '按航线、客户或月份分析毛利，结果带一张可以调整目标的界面。', target: { kind: 'host.run', agent: 'margin-analyst' }, schedulable: true,
     input: { type: 'object', required: ['message', 'period'], properties: { message: { type: 'string', title: '想了解什么', description: '一句话说清楚范围，例如“十月以后亏损的航线”。' }, period: { type: 'string', title: '统计区间', enum: ['本月', '本季度', '本年'] }, target: { type: 'integer', title: '目标毛利率（%）' }, drafts: { type: 'boolean', title: '包含草稿运单', description: '草稿运单的成本还会变。' } }, additionalProperties: false } }]),
-  app('handbook', '知识库助手', [{ name: 'ask', title: '问知识库助手', target: { kind: 'host.run', agent: 'kb-assistant' }, input: say }]),
+  app('handbook', '知识库助手', [{ name: 'ask', title: '问知识库助手', target: { kind: 'host.run', agent: 'kb-assistant' }, schedulable: true, input: say }]),
   app('contracts', '合同审阅', [{ name: 'review', title: '审阅合同', description: '对照公司的合同制度逐条检查，指出要改的地方。', target: { kind: 'host.run', agent: 'contract-reviewer' },
     input: { type: 'object', required: ['message', 'files'], properties: { message: { type: 'string' }, files: { type: 'array', items: { type: 'string', format: 'idp-file' }, description: '要审阅的文件' }, quote: { type: 'string', format: 'idp-file', title: '对照的报价单' }, customerId: { type: 'string' } }, additionalProperties: false } }]),
   app('customs', '跨境清关与合规文件助手', [{ name: 'check', title: '检查一票货物的清关文件是否齐全并列出缺少的单证', target: { kind: 'host.run', agent: 'customs' }, input: say }]),
@@ -55,6 +55,11 @@ const item = (kind, title, minutes, extra = {}) => ({ itemId: `it-${++serial}`, 
 const run = (title, minutes, extra = {}) => item('run', title, minutes, { producer: 'idp-workspace', ref: { system: 'host', kind: 'run', id: `ws_${serial + 1}` }, ...extra });
 const DECIDE = [{ app: 'refunds', action: 'approve', label: '同意' }, { app: 'refunds', action: 'reject', label: '拒绝' }];
 const ITEMS = [
+  // what the service says about scheduled tasks (internal/workspace/schedules.go)
+  item('notification', '每天早上的制度变更 · 12月21日 08:00 — not run', 1667, { producer: 'idp-workspace', ref: { system: 'app:handbook', kind: 'schedule', id: '6071a2b3-0000-4000-8000-000000000001' }, summary: 'It did not run: the service was not available at that time.' }),
+  item('notification', '承运人费率 · 12月21日 09:00 — paused', 1607, { producer: 'idp-workspace', ref: { system: 'app:handbook', kind: 'schedule', id: '6071a2b3-0000-4000-8000-000000000004' }, summary: 'The schedule is paused: it failed three times in a row.' }),
+  item('notification', 'The consent for scheduled tasks ends soon', 600, { producer: 'idp-workspace', ref: { system: 'external', kind: 'schedule-grant', id: 'g1' }, summary: 'Your consent to run tasks while you are away ends on 2026-12-28. Give it again to keep them running.' }),
+  run('每天早上的制度变更 · 12月18日 08:00 — finished', 5747, { readAt: ago(4300), status: 'resolved', resolution: { outcome: 'superseded', by: 'idp-workspace', at: ago(1667) }, summary: '昨天没有新增制度。' }),
   item('approval', '退款 4,200.00 元：订单 1001，客户称货物在宁波港受潮', 3, { priority: 'urgent', summary: '客户提供了三张照片。**保险已报案**，承运人尚未回复。', actions: DECIDE, entities: [{ type: 'order', id: '1001' }, { type: 'customer', id: 'C1001' }], dueAt: '2026-12-22T10:00:00Z', ref: { system: 'eer', kind: 'execution', id: '1' } }),
   run('修改收货地址 — awaiting confirmation', 8, { priority: 'high', dueAt: '2026-12-22T04:02:14Z', summary: "The agent wants to call orders__change_address and waits for the run owner's confirmation in the conversation. The request expires at 2026-12-22 04:02:14 UTC; an expired request counts as rejected." }),
   run('看利润 — finished', 12, { summary: '生成了一个界面' }),
@@ -102,6 +107,27 @@ const RELEASES = [...APPS.map((a) => ({ name: a.manifest.name, version: '1.2.0',
 const INSTALLED = [['margin', 'published'], ['handbook', 'published'], ['quotes', 'revoked']].map(([name, releaseStatus], i) => ({ installationId: `n${i}`, app: name, version: '1.2.0', config: {}, revision: i + 1, releaseStatus }));
 const AUDIT = ['member.put', 'app.install', 'app.publish', 'member.delete', 'app.revoke', 'workspace.create', 'app.uninstall', 'member.put'].map((action, i) => ({ id: i, at: ago(i * 400 + 20), subject: i % 3 ? 'alice' : 'dave', action, resourceId: ['us-ops/erin', 'us-ops/margin', 'margin@1.2.0', 'us-ops/frank', 'margin@1.1.0', 'us-ops', 'us-ops/quotes', 'us-ops/a-member-with-a-rather-long-subject@long-department-name.example.com'][i], detail: null }));
 
+// the scheduled tasks (D133): one of every state, and what an administrator reads of them
+const sid = (n) => `6071a2b3-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const fired = (n, dueAt, extra = {}) => ({ firingId: sid(900 + n), scheduleId: sid(1), dueAt, origin: 'time', status: 'done', runId: `ws_${n}`, threadId: `thr_${n}`, startedAt: dueAt, endedAt: dueAt, ...extra });
+const task = (n, name, days, at, extra = {}) => ({ scheduleId: sid(n), workspaceId: 'w1', app: 'handbook', action: 'ask', name, input: { message: '昨天新增了哪些制度？列出名字和负责人。' }, rule: { days, at, tz: 'Asia/Shanghai' }, status: 'active', nextDue: '2026-12-23T00:00:00Z', failures: 0, version: 1, createdAt: ago(9999), updatedAt: ago(9999), ...extra });
+const TASKS = [
+  task(1, '每天早上的制度变更', [1, 2, 3, 4, 5], ['08:00'], { last: fired(1, '2026-12-22T00:00:00Z') }),
+  task(2, '看利润', [1, 3, 5], ['08:00', '18:00'], { app: 'margin', action: 'analyse', input: { message: '本月亏损的航线', period: '本月' }, last: fired(2, ago(1), { origin: 'manual', status: 'running' }) }),
+  task(3, '每月最后一天的航线毛利汇总，发给柏林的同事开会前看（含燃油附加费和港口拥堵附加费的明细）', undefined, ['09:00'], { rule: { monthDay: 'last', at: ['09:00'], tz: 'Europe/Berlin' }, nextDue: '2026-12-31T08:00:00Z', last: fired(3, '2026-11-30T08:00:00Z', { status: 'skipped', code: 'missed', threadId: undefined }) }),
+  task(4, '承运人费率', [1], ['09:00'], { status: 'paused', pausedCode: 'failures', nextDue: undefined, failures: 3, last: fired(4, '2026-12-21T01:00:00Z', { status: 'failed', code: 'run_failed' }) }),
+  task(5, '合同到期提醒', [1, 2, 3, 4, 5, 6, 7], ['07:30'], { app: 'margin', action: 'analyse', status: 'paused', pausedCode: 'invalid_input', nextDue: undefined }),
+  task(6, '放假前停用的周报', [5], ['17:00'], { status: 'paused', nextDue: undefined, last: fired(6, '2026-12-18T09:00:00Z') }),
+];
+const FIRED = [fired(1, '2026-12-22T00:00:00Z'), fired(11, ago(900), { origin: 'manual', code: 'cancelled' }), fired(12, '2026-12-21T00:00:00Z', { status: 'failed', code: 'run_failed' }), fired(13, '2026-12-18T00:00:00Z', { status: 'skipped', code: 'still_running', threadId: undefined }), ...Array.from({ length: 16 }, (_, i) => fired(20 + i, new Date(Date.parse('2026-12-17T00:00:00Z') - i * 86_400_000).toISOString()))];
+const OVERVIEW = {
+  members: [['alice', 'active', false, 3, 4], ['bob', 'none', false, 0, 0], ['dave', 'active', true, 1, 0], ['erin.zhang@long-department-name.example.com', 'refused', false, 0, 2], ['frank', 'revoking', false, 0, 0]].map(([subject, grant, held, active, started]) => ({ subject, grant, held, active, started })),
+  schedules: TASKS.map((t, i) => ({ scheduleId: t.scheduleId, workspaceId: i % 2 ? 'w2' : 'w1', subject: ['alice', 'dave', 'erin.zhang@long-department-name.example.com'][i % 3], app: t.app, action: t.action, status: t.status, pausedCode: t.pausedCode, nextDue: t.nextDue, lastDue: t.last?.dueAt, lastStatus: t.last?.status, failures: t.failures, started: i, createdAt: t.createdAt })),
+};
+const CONSENT = { state: 'active', grantedAt: ago(9999), expiresAt: '2027-03-15T02:00:00Z', held: false };
+const waiting = (code) => TASKS.slice(0, 2).map((t) => ({ ...t, status: 'paused', pausedCode: code, nextDue: undefined }));
+const newTask = async (page) => { await page.getByRole('button', { name: '新建任务' }).click(); await page.getByLabel('助手的动作').selectOption('margin/analyse'); };
+
 const tab = (page, name) => page.getByRole('tab', { name }).click();
 /** nav: the page to go to (none: the inbox); full: everything is there; act: what the member does before the picture */
 export const CASES = {
@@ -142,8 +168,34 @@ export const CASES = {
   'connections-focus': { full: true, path: '/connections/jira' },
   'connections-error': { full: true, nav: '已连接的服务', refuse: /\/v1\/me\/connections$/ },
   'connection-failed': { full: true, path: '/oauth/callback?error=access_denied&state=s' },
+  schedules: { full: true, nav: '定时任务' },
+  'schedules-empty': { nav: '定时任务', grant: { state: 'none', held: false } },
+  'schedules-waiting': { full: true, nav: '定时任务', grant: { state: 'refused', held: false }, tasks: waiting('grant_refused') },
+  'schedules-revoking': { full: true, nav: '定时任务', grant: { state: 'revoking', held: false }, tasks: waiting('no_grant') },
+  'schedules-held': { full: true, nav: '定时任务', grant: { ...CONSENT, expiresAt: '2026-12-26T02:00:00Z', held: true }, tasks: TASKS.slice(0, 2) },
+  'schedules-history': { full: true, path: `/schedules/${sid(4)}`, act: async (page) => { await page.getByRole('button', { name: '运行记录' }).first().click(); await page.getByText('没有运行').first().waitFor(); } },
+  'schedules-form': { full: true, nav: '定时任务', act: newTask },
+  'schedules-form-month': { full: true, nav: '定时任务', grant: { state: 'none', held: false }, act: async (page) => {
+    await newTask(page);
+    await page.getByRole('radio', { name: '每月' }).check();
+    await page.getByRole('button', { name: '添加时刻' }).click();
+    await page.getByRole('button', { name: '更改时区' }).click();
+    await page.getByLabel('时区').selectOption('Europe/Berlin');
+  } },
+  'schedules-form-wrong': { full: true, nav: '定时任务', act: async (page) => {
+    await newTask(page);
+    for (const d of ['周一', '周二', '周三', '周四', '周五']) await page.getByRole('button', { name: d }).click();
+    await page.getByRole('button', { name: '添加时刻' }).click();
+    await page.getByLabel('第 2 个时刻', { exact: true }).fill('08:30');
+    await page.getByRole('button', { name: '保存' }).click();
+  } },
+  'schedules-edit': { full: true, nav: '定时任务', act: (page) => page.getByRole('button', { name: '编辑' }).nth(4).click() },
+  'schedules-error': { full: true, nav: '定时任务', refuse: /\/us-ops\/schedules$/ },
+  'consent-done': { full: true, path: '/schedules/callback?code=c&state=s' },
+  'consent-refused': { full: true, path: '/schedules/callback?error=access_denied&state=s', grant: { state: 'none', held: false } },
   'admin-members': { full: true, nav: '管理' },
   'admin-apps': { full: true, nav: '管理', act: (page) => tab(page, '应用') },
+  'admin-schedules': { full: true, nav: '管理', act: async (page) => { await tab(page, '定时任务'); await page.getByRole('heading', { name: '所有定时任务' }).waitFor(); } },
   'admin-audit': { full: true, nav: '管理', act: (page) => tab(page, '审计') },
   toasts: { full: true, act: async (page) => { await page.getByRole('button', { name: '同意' }).first().click(); await page.locator('.toast').waitFor(); await page.getByRole('button', { name: '拒绝' }).first().click(); await page.locator('.toast.error').waitFor(); } },
   // where the keyboard is: on the dark bar, in the navigation, on a button, in a field
@@ -178,7 +230,7 @@ async function stub(page, c) {
     const some = (list) => (c.full ? list : []);
     if (c.refuse?.test(path)) return json({ error: { code: 'TARGET_UNAVAILABLE', message: 'x' } }, 502);
     if (path === '/shell-config.json') return json({ devMode: true, version: 'gallery' });
-    if (path === '/v1/me') return json({ subject: 'alice', tenant: 't', roles: ['ws-admin'], memory: true, knowledge: true, connections: true });
+    if (path === '/v1/me') return json({ subject: 'alice', tenant: 't', roles: ['ws-admin'], memory: true, knowledge: true, connections: true, schedules: true });
     if (path === '/v1/workspaces') return json({ workspaces: [{ workspaceId: 'w1', name: 'us-ops', displayName: '美国业务运营' }, { workspaceId: 'w2', name: 'eu-ops', displayName: '欧洲业务' }] });
     if (path === '/v1/workspaces/us-ops') return json({ workspace: { workspaceId: 'w1', name: 'us-ops', displayName: '美国业务运营' }, roles: [], member: true });
     if (path.endsWith('/us-ops/apps')) return json({ apps: APPS });
@@ -199,6 +251,11 @@ async function stub(page, c) {
     if (path === '/v1/me/memory') return json({ memories: some(MEMORY) });
     if (path === '/v1/me/connections') return json({ connections: some(CONNECTIONS) });
     if (path === '/v1/me/connections/callback') return json({ error: { code: 'CONNECTION_AUTHORIZATION_DENIED', message: 'access_denied' } }, 403);
+    if (path === '/v1/schedules/grant') return json(c.grant ?? CONSENT);
+    if (path === '/v1/schedules/grant/finish') return c.grant ? json({ error: { code: 'SCHEDULE_GRANT_DENIED', message: 'x' } }, 400) : json(CONSENT);
+    if (path === '/v1/admin/schedules') return json(OVERVIEW);
+    if (path.endsWith('/us-ops/schedules')) return json({ schedules: c.tasks ?? some(TASKS) });
+    if (path.endsWith('/firings')) return json({ firings: FIRED });
     if (path === '/v1/knowledge/bases') return json({ knowledgeBases: BASES });
     if (path === '/v1/knowledge/reports') return json({ reports: some(REPORTS) });
     if (path === '/v1/knowledge/documents' && method === 'POST') { const n = ++written; return n === 3 ? json({ error: { code: 'INVALID', message: 'text_too_large' } }, 400) : json({ documentId: `new-${n}` }); }

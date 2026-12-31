@@ -18,6 +18,10 @@ export function ruleWords(rule: ScheduleRule): string {
   return `${on} ${[...rule.at].sort().join('、')}${isHere(rule.tz) ? '' : `（${zoneWords(rule.tz)}）`}`;
 }
 
+/** the state of a member's consent */
+export const GRANT_WORD: Record<string, string> = { none: '还没有同意', active: '有效', refused: '已失效', revoking: '正在收回' };
+export const GRANT_CLASS: Record<string, string> = { none: 'state', active: 'state done', refused: 'state failed', revoking: 'state running' };
+
 /** the codes of a schedule that waits for a consent: the next one makes it go on by itself */
 export const waitsForConsent = (code: string | undefined): boolean => code === 'no_grant' || code === 'grant_refused' || code === 'grant_expired';
 

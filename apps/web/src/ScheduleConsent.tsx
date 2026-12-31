@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError } from './api.ts';
 import type { Api } from './api.ts';
+import { lookup } from './classes.ts';
 import { isAuthorizationUrl } from './connections.ts';
 import { forgetConsent } from './schedulePath.ts';
 import type { ConsentReturn } from './schedulePath.ts';
 import { consentOf } from './schedulesApi.ts';
 import { dateWords } from './scheduleTime.ts';
-import { consentError, scheduleError } from './scheduleWords.ts';
+import { GRANT_CLASS, GRANT_WORD, consentError, scheduleError } from './scheduleWords.ts';
 import type { ScheduleGrant } from './types.ts';
 
 // The member's consent to tasks that run while they are away (ADR-0001 D129, D133): given once at the identity provider, for every workspace. What the
@@ -65,10 +66,9 @@ export function ConsentCard({ api, grant, confirm, notify, onStopped, navigate }
       setStopping(false);
     }
   };
-  const [badge, tone] = grant.state === 'active' ? (soon ? ['快到期了', 'state warn'] : ['有效', 'state done']) : grant.state === 'refused' ? ['已失效', 'state failed'] : grant.state === 'revoking' ? ['正在收回', 'state running'] : ['还没有同意', 'state'];
   return (
     <section className="consent" ref={card} tabIndex={-1} aria-labelledby="consent-title">
-      <div className="head"><h2 id="consent-title">你的同意</h2><span className={tone}>{badge}</span></div>
+      <div className="head"><h2 id="consent-title">你的同意</h2><span className={soon ? 'state warn' : lookup(GRANT_CLASS, grant.state, 'state')}>{soon ? '快到期了' : lookup(GRANT_WORD, grant.state, '状态不明')}</span></div>
       <p>同意之后，助手可以在你定的时间以你的名义运行，用的是你自己的权限，不会更多。需要确认的动作，仍然等你来确认。</p>
       {grant.state === 'active' && grant.expiresAt && <p className="muted">有效到 {dateWords(grant.expiresAt)}。{soon ? '现在重新同意，任务就不会中断。' : ''}</p>}
       {grant.state === 'refused' && <p className="reason">身份系统不再接受这次授权，任务都暂停了。重新同意之后，它们会自动恢复。</p>}
