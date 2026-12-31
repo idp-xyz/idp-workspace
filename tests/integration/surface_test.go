@@ -15,7 +15,7 @@ import (
 const surfaceView = `{"snapshot":{"type":"ACTIVITY_SNAPSHOT"},"bound":{"sources":[],"ms":1,"inputs":[],"refresh":true},"asOf":"2026-12-22T09:30:00Z"}`
 
 const deskManifest = `{"schemaVersion": "idp.workspace.app/v1", "name": "desk", "version": "1.0.0", "title": "Desk", "publisher": "IDP", "capabilities": [],
-  "actions": [{"name": "ask", "title": "Ask", "roles": ["analyst"], "target": {"kind": "host.run", "agent": "profit"},
+  "actions": [{"name": "ask", "title": "Ask", "roles": ["analyst"], "schedulable": true, "target": {"kind": "host.run", "agent": "profit"},
     "input": {"type": "object", "required": ["message"], "properties": {"message": {"type": "string"}}, "additionalProperties": false}}]}`
 
 // surfaceHost puts a double before the fake idp-host that answers the two surface routes and records every request to them.

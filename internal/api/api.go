@@ -63,6 +63,10 @@ type API struct {
 	AppTokens *apptoken.Signer
 	// Connections is the connected services (D30); nil = off: no routes, no page, nothing in /v1/me.
 	Connections *connections.Service
+	// Schedules is the scheduled runs (D129 to D132); nil = off: no routes, no page, false in /v1/me.
+	Schedules *Schedules
+	// CountFiring counts a firing of a schedule for /metrics; Handler sets it.
+	CountFiring func(state, code string)
 	// Erase is the worker of the deletion jobs and the subject erasures (H6, D37); nil = the deletion and erasure routes answer 503 NOT_CONFIGURED.
 	Erase *erase.Worker
 	// Files keeps members' files and signs runs' tickets for them (D23).
@@ -174,7 +178,8 @@ func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &pb):
 	case errors.As(err, &se):
-		status := map[string]int{"NOT_FOUND": 404, "CONFLICT": 409, "FORBIDDEN": 403, "INVALID": 422, "QUOTA": 409, "TICKET_SPENT": 409, "TICKET_ENDED": 401, "GONE": 410, "NOT_CONFIGURED": 503}[se.Code]
+		status := map[string]int{"NOT_FOUND": 404, "CONFLICT": 409, "FORBIDDEN": 403, "INVALID": 422, "QUOTA": 409, "TICKET_SPENT": 409, "TICKET_ENDED": 401, "GONE": 410, "NOT_CONFIGURED": 503,
+			"SUBJECT_ERASED": 409, "SCHEDULES_HELD": 409, "SCHEDULE_LIMIT": 409, "SCHEDULE_NO_GRANT": 409, "SCHEDULE_RUNNING": 409}[se.Code]
 		if status == 0 {
 			status = 500
 		}
@@ -433,7 +438,8 @@ func (a *API) Handler() http.Handler {
 			roles = []string{}
 		}
 		// memory: the workspace has a CMI target, so the shell shows the "my memory" page (no probe request that would 404)
-		transport.WriteJSON(w, 200, map[string]any{"subject": p.Subject, "tenant": p.Tenant, "roles": roles, "memory": a.CMI != nil, "knowledge": a.CMI != nil, "connections": a.Connections != nil})
+		transport.WriteJSON(w, 200, map[string]any{"subject": p.Subject, "tenant": p.Tenant, "roles": roles, "memory": a.CMI != nil, "knowledge": a.CMI != nil, "connections": a.Connections != nil,
+			"schedules": a.Schedules != nil})
 	})
 	mux.Handle("GET /v1/me/memory", a.role(a.memoryList, member))
 	mux.Handle("GET /v1/me/memory/export", a.role(a.memoryExport, member))
@@ -668,6 +674,7 @@ func (a *API) Handler() http.Handler {
 	})
 	mux.Handle("POST /v1/workspaces/{ws}/apps/{app}/token", a.role(a.appToken, member))
 	a.connectionRoutes(mux)
+	a.scheduleRoutes(mux)
 	a.eraseRoutes(mux)
 	mux.HandleFunc("GET /", a.web)
 	h := a.authenticate(mux)
@@ -679,6 +686,7 @@ func (a *API) Handler() http.Handler {
 
 // registerMetrics: what the service says of itself besides its requests (ADR-0001 D97 to D99).
 func (a *API) registerMetrics() {
+	a.CountFiring = a.scheduleMetrics()
 	if a.Metrics == nil {
 		return
 	}
@@ -717,6 +725,9 @@ func parseManifest(raw []byte) (*workspace.Manifest, []byte, string, error) {
 	for _, act := range m.Actions {
 		if _, err := schema.Compile(act.Input); err != nil {
 			return nil, nil, "", transport.Fail(http.StatusUnprocessableEntity, "INVALID_MANIFEST", "action "+act.Name+" input: "+err.Error())
+		}
+		if act.Schedulable && schema.NeedsFile(act.Input) { // D132: a scheduled run has no files, so nobody could ever schedule it
+			return nil, nil, "", transport.Fail(http.StatusUnprocessableEntity, "INVALID_MANIFEST", "action "+act.Name+": schedulable needs an input that can be given without a file")
 		}
 	}
 	if m.Config != nil {

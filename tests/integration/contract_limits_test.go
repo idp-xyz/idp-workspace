@@ -47,6 +47,7 @@ var notWritten = map[string]string{
 	"KnowledgeSource": "from idp-host, checked by ValidRunEvidence", "SourceLocator": "from idp-host, checked by ValidRunEvidence",
 	"Connection": "an answer", "ConnectionAccount": "an answer", "ConnectionList": "an answer", "ConnectionAuthorization": "an answer", "ConnectionResult": "an answer",
 	"KnowledgeBase": "an answer", "KnowledgeBaseList": "an answer", "ConversationDeletion": "an answer", "Erasure": "an answer", "ErasureDomain": "an answer",
+	"ScheduleFiring": "an answer", "ScheduleList": "an answer", "ScheduleFirings": "an answer", "ScheduleGrant": "an answer", "ScheduleGrantStart": "an answer", "ScheduleOverview": "an answer", "ScheduleMember": "an answer", "ScheduleAdminView": "an answer",
 }
 
 // differences: what the contract refuses and the server takes, on purpose. The key is what a case is called. Each must come up, and what is
@@ -62,10 +63,12 @@ var differences = map[string]string{
 
 const leftOut = "an optional value that is empty is one not given: a producer that sends its zero value must not be stalled. Nothing (or the default) is stored"
 
-// patterns: what follows each pattern of the contract and what does not. grow gives a value of n characters that follows it.
+// patterns: what follows each pattern of the contract and what does not. grow gives a value of n characters that follows it; many are different values that
+// a list takes together, where any others would not do.
 var patterns = map[string]struct {
 	good, bad []string
 	grow      func(n int) string
+	many      []any
 }{
 	`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`:  {good: []string{"q", strings.Repeat("q", 64)}, bad: []string{"", strings.Repeat("q", 65), "Q", "q-", "-q", "q.r", "单", "q\n"}},
 	`^[a-z0-9]([a-z0-9.-]{0,62}[a-z0-9])?$`: {good: []string{"q", "q.r-s", strings.Repeat("q", 64)}, bad: []string{"", strings.Repeat("q", 65), "Q", "q.", ".q", "q r", "q\n"}},
@@ -77,9 +80,11 @@ var patterns = map[string]struct {
 			"https://a.example/x#y", "HTTPS://a.example/", "Http://localhost/"},
 		grow: func(n int) string { return "https://a.example/" + strings.Repeat("单", n-18) }},
 	`^(eer|host|cmi|external|app:[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)$`: {good: []string{"eer", "host", "cmi", "external", "app:q", "app:" + strings.Repeat("q", 64)}, bad: []string{"", "erp", "EER", "app:", "app:Q", "app:" + strings.Repeat("q", 65), "eer\n"}},
-	`^[a-z][a-z0-9_.-]{0,63}$`: {good: []string{"q", "q_r.s-t9", strings.Repeat("q", 64)}, bad: []string{"", "9q", "Q", "q r", strings.Repeat("q", 65), "q\n"}},
-	`^/[A-Za-z0-9_/-]{1,64}$`:  {good: []string{"/q", "/" + strings.Repeat("Q", 64)}, bad: []string{"", "/", "q", "/q.r", "/单", "/" + strings.Repeat("q", 65), "/q\n"}},
-	uuidPattern:                {bad: []string{"", "not-a-uuid", "0a1b2c3d-0000-4000-8000-00000000000", "0a1b2c3d-0000-4000-8000-000000000001\n"}}, // the good one is the base's: it must exist
+	`^[a-z][a-z0-9_.-]{0,63}$`:                      {good: []string{"q", "q_r.s-t9", strings.Repeat("q", 64)}, bad: []string{"", "9q", "Q", "q r", strings.Repeat("q", 65), "q\n"}},
+	`^/[A-Za-z0-9_/-]{1,64}$`:                       {good: []string{"/q", "/" + strings.Repeat("Q", 64)}, bad: []string{"", "/", "q", "/q.r", "/单", "/" + strings.Repeat("q", 65), "/q\n"}},
+	`^([01][0-9]|2[0-3]):[0-5][0-9]$`:               {good: []string{"00:00", "09:30", "23:59"}, bad: []string{"", "24:00", "9:00", "09:60", "09:00:00", "0900", "09:00\n"}, many: []any{"08:00", "10:00", "12:00", "14:00", "16:00"}},
+	`^(UTC|[A-Z][A-Za-z]*(/[A-Za-z0-9_+-]+){1,2})$`: {good: []string{"UTC", "Europe/Berlin", "America/Argentina/Buenos_Aires", "Etc/GMT+8"}, bad: []string{"", "Local", "EST", "+08:00", "asia/shanghai", "../etc/passwd", "Asia/", "UTC\n"}},
+	uuidPattern: {bad: []string{"", "not-a-uuid", "0a1b2c3d-0000-4000-8000-00000000000", "0a1b2c3d-0000-4000-8000-000000000001\n"}}, // the good one is the base's: it must exist
 }
 
 const uuidPattern = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
@@ -152,10 +157,11 @@ func (p *published) node(pointer string) (map[string]any, string) {
 }
 
 // limits are the words of a schema that limit a value, and what is no limit of its own: how a document is put together (required, the closed object)
-// is the implementation's to say for a body (D91), and the rule of a target's kinds is TestContractRejectsWhatTheWorkspaceRejects.
+// is the implementation's to say for a body (D91); the rule of a target's kinds is TestContractRejectsWhatTheWorkspaceRejects, and that a rule has either days or
+// a day of the month is TestContractAndGoAgreeOnARule.
 var (
 	limits    = []string{"maxLength", "minLength", "maxItems", "minItems", "uniqueItems", "pattern", "enum", "const", "format", "maxProperties", "propertyNames", "minimum", "maximum"}
-	notLimits = []string{"title", "description", "x-idp-telos-owner", "type", "required", "properties", "items", "additionalProperties", "allOf", "$ref"}
+	notLimits = []string{"title", "description", "x-idp-telos-owner", "type", "required", "properties", "items", "additionalProperties", "allOf", "oneOf", "$ref"}
 )
 
 // declared lists every limit under a pointer ("pointer: word"), whatever a base has.
@@ -256,6 +262,9 @@ func (p *published) casesOf(n map[string]any, pointer string, have any) (out []l
 	if v, ok := n["maxItems"]; ok {
 		items, _ := p.node(pointer + "/items")
 		values, _ := items["enum"].([]any)
+		if of, _ := items["pattern"].(string); patterns[of].many != nil {
+			values = patterns[of].many
+		}
 		list, _ := have.([]any)
 		if len(list) == 0 {
 			p.t.Errorf("%s: the base has no element to make more of", pointer)
@@ -408,6 +417,7 @@ func (p *published) walk(pointer string, have any, path []any, each func(n map[s
 func TestWhatTheContractLimitsIsRefusedAtTheWrite(t *testing.T) {
 	p := theContract(t)
 	h, _, run := newSurface(t)
+	h.withSchedules()
 	defs := p.raw["$defs"].(map[string]any)
 	reached, tried, differed := map[string]bool{}, map[string]bool{}, map[string]bool{}
 
@@ -533,7 +543,40 @@ func contractWrites(t *testing.T, h *h6, run string) []write {
 		manifests = append(manifests, manifest(x))
 	}
 	resolution := []func() map[string]any{func() map[string]any { return map[string]any{"outcome": "done", "note": "N"} }}
+	rules := []func() map[string]any{
+		func() map[string]any {
+			return map[string]any{"days": []any{1, 5}, "at": []any{"09:00", "12:00"}, "tz": "Asia/Shanghai"}
+		},
+		func() map[string]any { return map[string]any{"monthDay": 3, "at": []any{"09:00"}, "tz": "UTC"} },
+	}
+	var plans, changes []func() map[string]any
+	for _, rule := range rules {
+		plans = append(plans, func() map[string]any {
+			return map[string]any{"app": "desk", "action": "ask", "name": "N", "input": map[string]any{"message": "x"}, "rule": rule()}
+		})
+		changes = append(changes, func() map[string]any {
+			return map[string]any{"name": "N", "input": map[string]any{"message": "x"}, "rule": rule(), "status": "paused"}
+		})
+	}
+	gone := func(st int, out map[string]any) (int, map[string]any) { // a member keeps few of them
+		if id, ok := out["scheduleId"].(string); ok {
+			h.must(204, "DELETE", ws+"/schedules/"+id, "bob", nil)
+		}
+		return st, out
+	}
+	filled := []string{"scheduleId", "workspaceId", "app", "action", "pausedCode", "nextDue", "failures", "version", "createdAt", "updatedAt", "last"} // app and action name what is installed
 	return []write{
+		{route: "POST schedules", def: "Schedule", fields: []string{"name", "input", "rule"}, filled: append([]string{"status"}, filled...), answer: "Schedule", bases: plans,
+			send: func(body map[string]any) (int, map[string]any) {
+				return gone(h.call("POST", ws+"/schedules", "bob", body))
+			}},
+		{route: "PATCH schedules", def: "Schedule", fields: []string{"name", "input", "rule", "status"}, filled: filled, answer: "Schedule", bases: changes,
+			send: func(body map[string]any) (int, map[string]any) {
+				id := h.must(201, "POST", ws+"/schedules", "bob", plans[0]())["scheduleId"].(string)
+				st, out := h.call("PATCH", ws+"/schedules/"+id, "bob", body)
+				_, _ = gone(st, map[string]any{"scheduleId": id})
+				return st, out
+			}},
 		{route: "POST workspaces", def: "Workspace", fields: []string{"name", "displayName"}, filled: []string{"workspaceId", "createdBy", "createdAt", "archivedAt"}, answer: "Workspace",
 			bases: []func() map[string]any{func() map[string]any { return map[string]any{"name": next(), "displayName": "D"} }}, send: post("/api/v1/workspaces", "alice")},
 		{route: "POST apps", def: "AppManifest", answer: "AppRelease", bases: manifests, send: post("/api/v1/apps", "alice"),
@@ -620,20 +663,27 @@ func TestIdpEersOwnBodiesAreTaken(t *testing.T) {
 func TestANulInAStoredTextIsRefused(t *testing.T) {
 	h := newH6(t)
 	h.setup()
+	h.withSchedules()
 	const ws, nul = "/v1/workspaces/us-ops", `\u0000`
 	item := func(input string) string {
 		return `{"externalRef":"x","kind":"task","title":"T","ref":{"system":"external","kind":"x","id":"1"},"actions":[{"app":"orders","action":"order.hold","input":` + input + `}]}`
 	}
 	app := func(name, input, config string) string {
-		return `{"schemaVersion":"idp.workspace.app/v1","name":"` + name + `","version":"1.0.0","title":"T","publisher":"P","actions":[{"name":"a","title":"T","target":{"kind":"host.run","agent":"a"},"input":` + input + `}],"config":{"schema":` + config + `}}`
+		return `{"schemaVersion":"idp.workspace.app/v1","name":"` + name + `","version":"1.0.0","title":"T","publisher":"P","actions":[{"name":"a","title":"T","schedulable":true,"target":{"kind":"host.run","agent":"a"},"input":` + input + `}],"config":{"schema":` + config + `}}`
 	}
 	h.must(201, "POST", "/api/v1/apps", "alice", app("free", `{"type":"object"}`, `{"type":"object"}`))
+	h.must(201, "POST", "/api/v1/apps", "alice", app("plan", `{"type":"object"}`, `{"type":"object"}`))
+	h.must(201, "PUT", "/api/v1/workspaces/us-ops/installations/plan", "alice", `{"version":"1.0.0","config":{}}`)
 	for name, c := range map[string]struct{ method, path, who, body string }{
 		"a value of a preset input": {"POST", ws + "/inbox/items", "svc-eer", item(`{"a":["b` + nul + `"]}`)},
 		"a key of a preset input":   {"POST", ws + "/inbox/items", "svc-eer", item(`{"a":{"b` + nul + `":1}}`)},
 		"the schema of an input":    {"POST", "/api/v1/apps", "alice", app("n1", `{"type":"object","description":"`+nul+`"}`, `{"type":"object"}`)},
 		"the schema of a config":    {"POST", "/api/v1/apps", "alice", app("n2", `{"type":"object"}`, `{"type":"object","title":"`+nul+`"}`)},
 		"a configuration":           {"PUT", "/api/v1/workspaces/us-ops/installations/free", "alice", `{"version":"1.0.0","config":{"a":"` + nul + `"}}`},
+		"a schedule's input":        {"POST", ws + "/schedules", "bob", `{"app":"plan","action":"a","name":"N","input":{"a":["b` + nul + `"]},"rule":{"monthDay":1,"at":["09:00"],"tz":"UTC"}}`},
+		"a key of that":             {"POST", ws + "/schedules", "bob", `{"app":"plan","action":"a","name":"N","input":{"b` + nul + `":1},"rule":{"monthDay":1,"at":["09:00"],"tz":"UTC"}}`},
+		"a schedule's name":         {"POST", ws + "/schedules", "bob", `{"app":"plan","action":"a","name":"N` + nul + `","input":{},"rule":{"monthDay":1,"at":["09:00"],"tz":"UTC"}}`},
+		"a member who is held":      {"PUT", "/v1/admin/schedules/members/a%00b", "alice", `{"held":true}`},
 		"a member":                  {"PUT", "/api/v1/workspaces/us-ops/members/a%00b", "alice", `{"roles":[]}`},
 		"which item is closed":      {"POST", ws + "/inbox/close", "svc-eer", `{"externalRef":"` + nul + `","status":"withdrawn"}`},
 	} {
@@ -694,6 +744,7 @@ func TestAnAnswerWithANulIsRecordedAndTheActionSucceeded(t *testing.T) {
 func TestANulInWhatIsOnlyLookedUpIsRefused(t *testing.T) {
 	h := newH6(t)
 	h.setup()
+	h.withSchedules()
 	h.openEraser()
 	for _, c := range []struct{ method, path, who, body string }{
 		{"GET", "/v1/workspaces/us%00ops", "bob", ""},
@@ -705,6 +756,7 @@ func TestANulInWhatIsOnlyLookedUpIsRefused(t *testing.T) {
 		{"DELETE", "/api/v1/workspaces/us-ops/members/%00", "alice", ""},
 		{"GET", "/v1/workspaces/us-ops/conversations/%00/deletion", "bob", ""},
 		{"PUT", "/api/v1/workspaces/us-ops/installations/orders", "alice", `{"version":"1\u0000"}`},
+		{"GET", "/v1/workspaces/us%00ops/schedules", "bob", ""},
 	} {
 		st, out := h.call(c.method, c.path, c.who, c.body)
 		if st != 422 || code(out) != "INVALID" {

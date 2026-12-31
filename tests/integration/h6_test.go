@@ -571,6 +571,31 @@ func TestH6SubjectErasureLeavesNothingInAnyTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.exec(`INSERT INTO connection_pending (tenant_id, subject, state_hash, connection, reviewer, return_path, expires_at) VALUES ($1::uuid, $2, $3, 'github', false, '/connections', now() + interval '1 hour')`, h.tenantA, zed, strings.Repeat("a", 64))
+	// D129 to D131: their consent to scheduled runs and one they did not finish, a schedule that says the phrase, a firing that ran and one that waits
+	limits := postgres.DefaultScheduleLimits
+	if _, err := h.store.StoreGrant(ctx, h.tenantA, zed, postgres.NewGrant{TokenSubject: "sub-" + zed, SID: "sid-" + zed, Sealed: []byte("sealed"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PutPendingGrant(ctx, h.tenantA, zed, postgres.PendingGrant{StateHash: strings.Repeat("b", 64), Verifier: []byte("sealed too"), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		sc, _, err := h.store.CreateSchedule(ctx, h.tenantA, postgres.NewSchedule{WorkspaceID: h.workspaceID(), Subject: zed, App: "orders", Action: "order.review", Name: "of " + zed + " " + h6Secret,
+			Input: json.RawMessage(`{"message":"` + h6Secret + `"}`), Rule: daily("12:00"), Request: strings.Repeat("0", 64)}, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fired, _, err := h.store.RunSchedule(ctx, h.tenantA, h.workspaceID(), zed, sc.ID, "", "", limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			h.exec(`UPDATE schedule_firings SET status = 'done', started_at = now(), ended_at = now() WHERE id = $1::uuid`, fired.ID)
+		}
+	}
+	if _, err := h.store.HoldSchedules(ctx, h.tenantA, zed, true, "alice"); err != nil { // the audit of that names the member in its detail
+		t.Fatal(err)
+	}
 	// the account is deactivated first (runbook step 0): the membership goes, and the audit of that names the member in its detail
 	h.must(204, "DELETE", "/api/v1/workspaces/us-ops/members/"+zed, "alice", nil)
 	if n := h.count(`SELECT count(*) FROM audit_events WHERE action IN ('member.put', 'member.remove') AND detail->>'subject' = $1`, zed); n != 2 {
@@ -580,8 +605,16 @@ func TestH6SubjectErasureLeavesNothingInAnyTable(t *testing.T) {
 		t.Fatalf("the run's file row before the erasure: %d", n)
 	}
 	// the control: the scan does see them before
-	if hits := h.scan(zed, h6Secret); len(hits) < 8 {
+	if hits := h.scan(zed, h6Secret); len(hits) < 8 || strings.Count(fmt.Sprint(hits), "schedule") < 6 {
 		t.Fatalf("the scan sees too little before the erasure: %v", hits)
+	}
+	h.openEraser()
+	h.er.RevokeGrant = func(ctx context.Context, tenant, subject string) error { // the identity provider takes it back
+		row, err := h.store.ScheduleGrant(ctx, tenant, subject)
+		if err != nil || len(row.Revoke) != 1 || string(row.Revoke[0].Sealed) != "sealed" {
+			return fmt.Errorf("what is to be revoked: %+v %w", row, err)
+		}
+		return h.store.Revoked(ctx, tenant, subject, row.Revoke[0])
 	}
 	h.startWorker()
 	out := h.must(201, "POST", "/api/v1/erasures", "era1", map[string]any{"subject": zed, "reason": "left the company"}, "Idempotency-Key", "key-scan-000001")
@@ -663,7 +696,7 @@ func TestH6RolesStayApart(t *testing.T) {
 		}
 	}
 	for _, q := range []string{
-		`DELETE FROM inbox_items`, `DELETE FROM work_contexts`, `DELETE FROM action_invocations`, `DELETE FROM audit_events`, `DELETE FROM thread_deletions`, `DELETE FROM run_tombstones`, `DELETE FROM erasures`,
+		`DELETE FROM inbox_items`, `DELETE FROM work_contexts`, `DELETE FROM action_invocations`, `DELETE FROM audit_events`, `DELETE FROM thread_deletions`, `DELETE FROM run_tombstones`, `DELETE FROM erasures`, `DELETE FROM schedule_members`,
 		`UPDATE action_invocations SET result = '{}'`, `UPDATE audit_events SET detail = '{}'`, `UPDATE thread_deletions SET step = 3`, `UPDATE erasures SET status = 'verified'`,
 		`INSERT INTO run_tombstones (tenant_id, run, kind, ref) VALUES (current_tenant(), 'x', 'deletion', gen_random_uuid())`,
 		`INSERT INTO thread_deletions (id, tenant_id, workspace_id, subject, thread_id) VALUES (gen_random_uuid(), current_tenant(), gen_random_uuid(), 's', 't')`,
@@ -672,6 +705,7 @@ func TestH6RolesStayApart(t *testing.T) {
 	}
 	for _, q := range []string{
 		`SELECT 1 FROM workspace_members`, `SELECT 1 FROM app_releases`, `DELETE FROM action_invocations`, `DELETE FROM audit_events`, `DELETE FROM workspaces`, `DELETE FROM erasures`, `DELETE FROM run_tombstones`,
+		`UPDATE schedules SET spec = '{}'`, `UPDATE schedule_firings SET call = '{}'`, `UPDATE schedule_members SET held = false`, `INSERT INTO schedule_firings (id) VALUES (gen_random_uuid())`,
 		`UPDATE inbox_items SET kind = 'task'`, `UPDATE action_invocations SET status = 'failed'`, `UPDATE audit_events SET action = 'x'`, `UPDATE member_files SET name = 'x'`, `UPDATE erasures SET requested_by = 'x'`, `UPDATE erasures SET subject_hmac = 'x'`, `UPDATE erasures SET reason_sha256 = 'x'`, `UPDATE erasures SET idem_key = 'x'`, `INSERT INTO inbox_items (id) VALUES (gen_random_uuid())`,
 	} {
 		mustDeny("the eraser role", eraserExec(q), q)

@@ -48,6 +48,17 @@
 //	IDP_WORKSPACE_FILE_STORE     postgres (default) or s3: where file contents live (ADR-0001 D24); s3 takes
 //	                             IDP_WORKSPACE_S3_ENDPOINT (http(s)://host:port), _S3_BUCKET, _S3_REGION (us-east-1),
 //	                             _S3_ACCESS_KEY_FILE, _S3_SECRET_KEY_FILE, _S3_CA_FILE (optional), _S3_SSE (default true: SSE-S3)
+//	IDP_WORKSPACE_SCHEDULES (off)  on: members' agents start on their own at the times the members set (ADR-0001 D129 to D132). It needs targets.host with
+//	                             auth: exchange, IDP_WORKSPACE_PUBLIC_URL, and what follows; the service does not start without them and says which is missing.
+//	                             Turn it on after idp-host knows idp.telos.host 1.28.0, off before idp-host is rolled back
+//	IDP_WORKSPACE_GRANT_KEY[_FILE]  64 hexadecimal digits: seals the members' offline grants. IDP_WORKSPACE_GRANT_KEY_PREVIOUS[_FILE]: the key of before,
+//	                             while what it sealed is sealed again (every grant within 7 days)
+//	IDP_WORKSPACE_GRANT_CLIENT_ID (idp-workspace-schedules) IDP_WORKSPACE_GRANT_CLIENT_SECRET[_FILE]   the confidential client of the grants, which has the
+//	                             one redirect address IDP_WORKSPACE_PUBLIC_URL/schedules/callback
+//	IDP_WORKSPACE_GRANT_AUTHORIZE_URL (what the member's browser opens) IDP_WORKSPACE_GRANT_TOKEN_URL IDP_WORKSPACE_GRANT_REVOKE_URL
+//	IDP_WORKSPACE_GRANT_SCOPE ("openid offline_access") IDP_WORKSPACE_GRANT_TTL (90d; 1h to 365d)   how long a grant lasts before the member is asked again
+//	IDP_WORKSPACE_SCHEDULES_PER_MEMBER (10) IDP_WORKSPACE_SCHEDULE_STARTS_PER_DAY (24, a member's) IDP_WORKSPACE_SCHEDULE_STARTS_PER_TENANT_DAY (200)
+//	IDP_WORKSPACE_SCHEDULE_ACTIVE_PER_MEMBER (2) IDP_WORKSPACE_SCHEDULE_ACTIVE_PER_TENANT (5)   runs at the same time, those that wait included
 //	OTEL_EXPORTER_OTLP_ENDPOINT ...   OTLP/HTTP trace export (off without an endpoint)
 package main
 
@@ -77,6 +88,7 @@ import (
 	"idp-workspace/internal/files"
 	"idp-workspace/internal/observability"
 	"idp-workspace/internal/runs"
+	"idp-workspace/internal/schedule"
 	"idp-workspace/internal/transport"
 )
 
@@ -248,6 +260,10 @@ func serve(log *slog.Logger) error {
 		}
 		d.HostCreateTimeout = h.CreateTimeout
 	}
+	scheduled, err := schedule.ReadSettings(env, secret, env("IDP_WORKSPACE_PUBLIC_URL", ""), d.Host != nil && d.Host.Auth == dispatch.AuthExchange) // D129 to D132
+	if err != nil {
+		return err
+	}
 	var cmi *dispatch.Downstream
 	if c := cfg.Targets.CMI; c != nil { // ADR-0001 D21
 		if cmi, err = downstream("idp-cmi", c); err != nil {
@@ -407,8 +423,18 @@ func serve(log *slog.Logger) error {
 		d.Tickets, d.DeliverFiles, d.DeliverBytes, d.FileView, d.EarlierImages = a.Files.Tickets, int(runFiles), fileMB<<20, fileView, earlierImages
 		internal = &http.Server{Addr: addr, Handler: a.InternalHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 120 * time.Second}
 	}
+	var grants *schedule.Grants // D129
+	if scheduled != nil {
+		scheduled.Client.Issuer = prof.Issuer
+		scheduled.Client.HTTP = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: identityTLS, DialContext: (&net.Dialer{Timeout: dispatch.DialTimeout}).DialContext},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		grants = &schedule.Grants{Store: store, Client: scheduled.Client, Keys: scheduled.Keys, Verify: verifier.Verify, TTL: scheduled.TTL, Log: log}
+	}
 	if eraseWorker != nil {
 		eraseWorker.Eraser.TicketKeep = files.Keep(lifetimes)
+		if grants != nil { // also while the schedules are off: a grant of before is taken back all the same
+			eraseWorker.Eraser.RevokeGrant = grants.RevokeNow
+		}
 		go eraseWorker.Run(ctx)
 	}
 	go func() { // expired files go
@@ -429,7 +455,16 @@ func serve(log *slog.Logger) error {
 			a.Runs.Tickets, a.Runs.TicketTTL = store, lifetimes.Longest()
 		}
 	}
-	srv := &http.Server{Addr: env("IDP_WORKSPACE_LISTEN", "127.0.0.1:8560"), Handler: observability.HTTPMiddleware(tp, "idp-workspace/api", a.Handler()),
+	work := func(context.Context) {}
+	if scheduled != nil && scheduled.On { // D131: it stops before the store does, and gives back what it had in hand
+		w := &schedule.Worker{Store: store, Grants: grants, Dispatch: d, Runs: a.Runs, Limits: scheduled.Limits, Log: log, Count: func(state, code string) { a.CountFiring(state, code) }}
+		a.Schedules = &api.Schedules{Grants: grants, Limits: scheduled.Limits, Kick: w.Kick}
+		work = w.Run
+	}
+	handler := a.Handler() // it sets CountFiring, which the worker calls
+	schedulesDone := make(chan struct{})
+	go func() { defer close(schedulesDone); work(ctx) }()
+	srv := &http.Server{Addr: env("IDP_WORKSPACE_LISTEN", "127.0.0.1:8560"), Handler: observability.HTTPMiddleware(tp, "idp-workspace/api", handler),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
 	if cert := env("IDP_WORKSPACE_TLS_CERT_FILE", ""); cert != "" {
 		if srv.TLSConfig, err = transport.ServerTLS(cert, env("IDP_WORKSPACE_TLS_KEY_FILE", "")); err != nil {
@@ -448,7 +483,7 @@ func serve(log *slog.Logger) error {
 			errc <- srv.ListenAndServe()
 		}
 	}()
-	log.Info("idp-workspace listening", "addr", srv.Addr, "devMode", dev, "tls", srv.TLSConfig != nil, "host", d.Host != nil, "eer", d.EER != nil, "cmi", cmi != nil, "connections", a.Connections != nil, "webhooks", d.WebhookSecret != nil, "web", a.WebDir != "", "oidc", a.OIDC != nil, "appTokens", a.AppTokens != nil, "fileTickets", internal != nil)
+	log.Info("idp-workspace listening", "addr", srv.Addr, "devMode", dev, "tls", srv.TLSConfig != nil, "host", d.Host != nil, "eer", d.EER != nil, "cmi", cmi != nil, "connections", a.Connections != nil, "schedules", a.Schedules != nil, "webhooks", d.WebhookSecret != nil, "web", a.WebDir != "", "oidc", a.OIDC != nil, "appTokens", a.AppTokens != nil, "fileTickets", internal != nil)
 	select {
 	case err := <-errc:
 		return err
@@ -456,7 +491,12 @@ func serve(log *slog.Logger) error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return srv.Shutdown(sctx)
+	err = srv.Shutdown(sctx)
+	select { // the firings in hand are given back, for another replica to go on with at once
+	case <-schedulesDone:
+	case <-sctx.Done():
+	}
+	return err
 }
 
 // fileViews reads the two switches of the view tickets (ADR-0001 D40, D101): for the images attached to a question, and for those of the earlier

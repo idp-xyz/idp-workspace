@@ -341,6 +341,15 @@ func newH6(t *testing.T) *h6 {
 	return h
 }
 
+// withSchedules has the service answer the routes of the schedules, with nothing that could ask an identity provider.
+func (h *h6) withSchedules() {
+	h.t.Helper()
+	h.a.Schedules = &api.Schedules{Limits: postgres.DefaultScheduleLimits}
+	srv := httptest.NewServer(h.a.Handler())
+	h.t.Cleanup(srv.Close)
+	h.api = srv
+}
+
 // openEraser opens the eraser pool and makes the worker, without running it (the API can then take deletions that nothing works on yet).
 func (h *h6) openEraser() {
 	h.t.Helper()
