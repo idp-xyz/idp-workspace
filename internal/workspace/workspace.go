@@ -111,6 +111,8 @@ type ActionContract struct {
 	Target      Target          `json:"target"`
 	Roles       []string        `json:"roles,omitempty"` // workspace-local roles allowed to invoke; empty = every member
 	Confirm     bool            `json:"confirm,omitempty"`
+	// Schedulable: a member may have it run at set times, without being there (D132). Only a host.run can be.
+	Schedulable bool `json:"schedulable,omitempty"`
 }
 
 // Target kinds.
@@ -194,6 +196,9 @@ func (m *Manifest) Validate() error {
 		}
 		if err := a.Target.validate(); err != nil {
 			return fmt.Errorf("action %q: %w", a.Name, err)
+		}
+		if a.Schedulable && a.Target.Kind != TargetHostRun {
+			return fmt.Errorf("action %q: only a host.run can be schedulable", a.Name)
 		}
 		for i, r := range a.Roles {
 			if !Name.MatchString(r) {

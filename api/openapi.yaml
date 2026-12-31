@@ -5,7 +5,7 @@ info:
   description: >-
     The enterprise work entry point (ADR-0001): workspaces and members, the app registry and
     installations, the work inbox, work contexts and action invocation. Objects are defined by the
-    contract idp.telos.workspace 1.10.0 (api/contracts/schema.json); errors are {"error": Problem}.
+    contract idp.telos.workspace 1.11.0 (api/contracts/schema.json); errors are {"error": Problem}.
     Roles: ws-admin (administration; passes every role check except an action contract's roles),
     ws-member (works in the workspaces it belongs to), ws-producer (services that put items into
     inboxes and close them). {ws} is a workspace id or name; a non-member gets 404.
@@ -18,6 +18,8 @@ components:
   parameters:
     ws: {name: ws, in: path, required: true, schema: {type: string}}
     run: {name: run, in: path, required: true, schema: {type: string}, description: 'an idp-host run the caller started from this workspace'}
+    schedule: {name: schedule, in: path, required: true, schema: {type: string}, description: 'one of the caller''s own schedules'}
+    idempotencyKey: {name: Idempotency-Key, in: header, required: false, schema: {type: string, maxLength: 200}, description: 'the same key with the same request is answered as before and does nothing again'}
     thread: {name: thread, in: path, required: true, schema: {type: string}, description: 'an idp-host thread the caller''s runs from this workspace named'}
   schemas:
     Workspace: {$ref: 'contracts/schema.json#/$defs/Workspace'}
@@ -35,6 +37,15 @@ components:
     KnowledgeBaseList: {$ref: 'contracts/schema.json#/$defs/KnowledgeBaseList'}
     ConnectionAuthorization: {$ref: 'contracts/schema.json#/$defs/ConnectionAuthorization'}
     ConnectionResult: {$ref: 'contracts/schema.json#/$defs/ConnectionResult'}
+    Schedule: {$ref: 'contracts/schema.json#/$defs/Schedule'}
+    ScheduleRule: {$ref: 'contracts/schema.json#/$defs/ScheduleRule'}
+    ScheduleFiring: {$ref: 'contracts/schema.json#/$defs/ScheduleFiring'}
+    ScheduleList: {$ref: 'contracts/schema.json#/$defs/ScheduleList'}
+    ScheduleFirings: {$ref: 'contracts/schema.json#/$defs/ScheduleFirings'}
+    ScheduleGrant: {$ref: 'contracts/schema.json#/$defs/ScheduleGrant'}
+    ScheduleGrantStart: {$ref: 'contracts/schema.json#/$defs/ScheduleGrantStart'}
+    ScheduleMember: {$ref: 'contracts/schema.json#/$defs/ScheduleMember'}
+    ScheduleAdminView: {$ref: 'contracts/schema.json#/$defs/ScheduleAdminView'}
     Problem: {$ref: 'contracts/schema.json#/$defs/Problem'}
     Error: {type: object, required: [error], properties: {error: {$ref: '#/components/schemas/Problem'}}}
   responses:
@@ -92,7 +103,7 @@ paths:
     get: {summary: 'Administrative audit of the tenant. ws-admin', responses: {'200': {description: '{events}'}}}
 
   /v1/me:
-    get: {summary: 'The caller as the token states it: {subject, tenant, roles}. A hint for navigation; the server decides every call', responses: {'200': {description: ok}}}
+    get: {summary: 'The caller as the token states it: {subject, tenant, roles, schedules: whether this service runs scheduled tasks (D129)}. A hint for navigation; the server decides every call', responses: {'200': {description: ok}}}
   /v1/me/memory:
     get:
       summary: 'The conversation memory idp-host stored about the caller in idp-cmi (D21), newest first, content as stored; the CMI is called with the caller''s own (exchanged) token. 404 NOT_CONFIGURED without targets.cmi; 502 TARGET_REJECTED | TARGET_UNAVAILABLE. ws-member'
@@ -333,6 +344,58 @@ paths:
   /v1/workspaces/{ws}/threads/{thread}/runs:
     parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/thread'}]
     get: {summary: 'The conversation''s runs, as idp-host keeps them. ws-member', responses: {'200': {description: '{runs}. D41, additive: a run this workspace sent files with also has attachments [{position, name, mediaType, withheld?: true}] (1-based, in the order sent, withheld files included) and unopenable [position] (positions past the end of the files sent stand for numbers of idp-host that are none of the files it kept; the attachments the assistant could not open, from idp-host''s idp.host/attachments.unopenable, as positions as sent); a run without files has neither field. Only the caller''s own rows are read.'}, '404': {$ref: '#/components/responses/Error'}}}
+
+  # Scheduled runs (D129 to D132, contract 1.11.0). None of these is there unless IDP_WORKSPACE_SCHEDULES is on; GET /v1/me says so in schedules.
+  # They take a member's own token: an app's token (D15) is refused with 401, and the app bridge has no method for them.
+  /v1/workspaces/{ws}/schedules:
+    parameters: [{$ref: '#/components/parameters/ws'}]
+    get: {summary: 'The caller''s own schedules of the workspace, each with its latest firing (last). ws-member', responses: {'200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleList'}}}}, '404': {$ref: '#/components/responses/Error'}}}
+    post:
+      summary: 'Have an action run at set times, as the caller. The action must be schedulable in the installed release (409 NOT_SCHEDULABLE), the caller''s workspace roles must allow it (403 FORBIDDEN, also for an administrator who is not a member), and the input must fit it and name no file (422 INVALID_INPUT). Without an active consent the schedule is made and waits: status paused, pausedCode no_grant; the consent starts it. 409 SCHEDULE_LIMIT: too many active schedules (10 by default) or 100 in all; 409 SCHEDULES_HELD: an administrator has stopped them; 409 SUBJECT_ERASED; 409 CONFLICT: the key was used for another request. ws-member'
+      parameters: [{$ref: '#/components/parameters/idempotencyKey'}]
+      requestBody: {required: true, description: 'read strictly; never logged', content: {application/json: {schema: {type: object, additionalProperties: false, required: [app, action, name, rule], properties: {app: {type: string}, action: {type: string}, name: {type: string, minLength: 1, maxLength: 80}, input: {type: object, description: 'an empty object when missing'}, rule: {$ref: '#/components/schemas/ScheduleRule'}}}}}}
+      responses: {'201': {description: made, content: {application/json: {schema: {$ref: '#/components/schemas/Schedule'}}}}, '200': {description: 'made before with this key: as it is now, with Idempotent-Replayed: true', content: {application/json: {schema: {$ref: '#/components/schemas/Schedule'}}}}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+  /v1/workspaces/{ws}/schedules/{schedule}:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/schedule'}]
+    get: {summary: 'One of the caller''s schedules. Another''s is a 404. ws-member', responses: {'200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/Schedule'}}}}, '404': {$ref: '#/components/responses/Error'}}}
+    patch:
+      summary: 'Change what is given of name, input, rule and status; the app and the action stay. A new rule counts from now. status paused: nothing of it starts any more, and a firing that waits is left out; active: it goes on from now with failures at 0 (409 SCHEDULE_LIMIT, SCHEDULES_HELD, and what POST refuses of the action); without an active consent it stays paused with pausedCode no_grant and the answer is a 200 that says so. ws-member'
+      parameters: [{name: If-Match, in: header, schema: {type: string}, description: 'the version that was read; 409 CONFLICT when it is another by now'}]
+      requestBody: {required: true, description: 'read strictly; never logged', content: {application/json: {schema: {type: object, additionalProperties: false, minProperties: 1, properties: {name: {type: string, minLength: 1, maxLength: 80}, input: {type: object}, rule: {$ref: '#/components/schemas/ScheduleRule'}, status: {type: string, enum: [active, paused]}}}}}}
+      responses: {'200': {description: changed, content: {application/json: {schema: {$ref: '#/components/schemas/Schedule'}}}}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+    delete: {summary: 'Delete it. A run that goes on goes on; its conversations and inbox items stay. ws-member', responses: {'204': {description: deleted}, '404': {$ref: '#/components/responses/Error'}}}
+  /v1/workspaces/{ws}/schedules/{schedule}/run:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/schedule'}]
+    post:
+      summary: 'Run it once now, whatever its times are and also when it is paused; it counts towards the runs of the day. The answer comes before the run does: read the firings for its runId. 409 SCHEDULE_NO_GRANT: there is no active consent; 409 SCHEDULE_RUNNING: a firing of it has not ended; 409 SCHEDULES_HELD, CONFLICT. ws-member'
+      parameters: [{$ref: '#/components/parameters/idempotencyKey'}]
+      requestBody: {required: false, description: 'none, or an empty object'}
+      responses: {'201': {description: 'taken, status due', content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleFiring'}}}}, '200': {description: 'asked before with this key: as it is now, with Idempotent-Replayed: true', content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleFiring'}}}}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
+  /v1/workspaces/{ws}/schedules/{schedule}/firings:
+    parameters: [{$ref: '#/components/parameters/ws'}, {$ref: '#/components/parameters/schedule'}]
+    get: {summary: 'Its latest 50 firings, the newest first; runId and threadId are the conversation to open. ws-member', responses: {'200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleFirings'}}}}, '404': {$ref: '#/components/responses/Error'}}}
+  /v1/schedules/grant:
+    get: {summary: 'The caller''s consent to scheduled runs, in every workspace of the tenant. ws-member', responses: {'200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleGrant'}}}}, '403': {$ref: '#/components/responses/Error'}}}
+    post:
+      summary: 'Begin a consent (D129): the address of the identity provider''s page, with PKCE and a state of 10 minutes that only the caller can use. Send the browser there (no frame, no popup of an app). A consent there is stays in use until the new one is finished. 409 SUBJECT_ERASED. ws-member'
+      requestBody: {required: false}
+      responses: {'200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleGrantStart'}}}}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+    delete: {summary: 'Stop it: nothing of the caller''s starts any more and their schedules are paused with no_grant. The identity provider is asked to take it back at once; when that fails the state is revoking and it is asked again until it has. A run that goes on ends when its credential does. ws-member', responses: {'200': {description: 'none, or revoking', content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleGrant'}}}}, '403': {$ref: '#/components/responses/Error'}}}
+  /v1/schedules/grant/finish:
+    post:
+      summary: 'Finish the consent the caller began, with what the identity provider sent to /schedules/callback. 400 SCHEDULE_GRANT_STATE_INVALID (not theirs, or used), SCHEDULE_GRANT_STATE_EXPIRED, SCHEDULE_GRANT_DENIED (they said no), SCHEDULE_GRANT_FAILED (begin again); 409 SCHEDULE_GRANT_MISMATCH: another account answered in the browser; what it gave is not kept; 502 SCHEDULE_GRANT_UNAVAILABLE. The schedules that waited for a consent go on. ws-member'
+      requestBody: {required: true, description: 'the parameters of the callback as they came, each at most 4096 bytes; never logged', content: {application/json: {schema: {type: object, additionalProperties: false, required: [state], properties: {code: {type: string}, state: {type: string}, iss: {type: string}, error: {type: string}}}}}}
+      responses: {'200': {description: active, content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleGrant'}}}}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}, '502': {$ref: '#/components/responses/Error'}}
+  /schedules/callback:
+    get: {security: [], summary: 'Where the identity provider sends the browser back to: the shell''s page (no-store), which finishes the consent with the member''s own token. A plain 404 while the feature is off', responses: {'200': {description: 'text/html'}, '404': {description: 'the feature is off'}}}
+  /v1/admin/schedules:
+    get: {summary: 'Who has scheduled runs in the tenant: consents, schedules, times and counts; no names, no inputs, no rules. ws-admin', responses: {'200': {description: ok, content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleAdminView'}}}}, '403': {$ref: '#/components/responses/Error'}}}
+  /v1/admin/schedules/members/{subject}:
+    parameters: [{name: subject, in: path, required: true, schema: {type: string}}]
+    put:
+      summary: 'Stop everything scheduled of a member, or let it go on. While held nothing starts: a time that passes leaves no firing, one that waits is left out with held, a run that goes on is cancelled, and the member is told in GET /v1/schedules/grant; their schedules are not changed. ws-admin'
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [held], properties: {held: {type: boolean}}}}}}
+      responses: {'200': {description: 'the member as GET /v1/admin/schedules shows them', content: {application/json: {schema: {$ref: '#/components/schemas/ScheduleMember'}}}}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '422': {$ref: '#/components/responses/Error'}}
 
   /v1/workspaces/{ws}/apps/{app}/token:
     parameters: [{$ref: '#/components/parameters/ws'}, {name: app, in: path, required: true, schema: {type: string}}]

@@ -29,7 +29,7 @@ var update = flag.Bool("update", false, "regenerate api/contracts/examples.json 
 
 const (
 	contractDir = "../../api/contracts"
-	contractID  = "urn:idp:telos:workspace:1.10.0"
+	contractID  = "urn:idp:telos:workspace:1.11.0"
 )
 
 type noLoader struct{}
@@ -83,7 +83,8 @@ func (k *contract) schema(def string) *jsonschema.Schema {
 	return s
 }
 
-var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true, "ConversationDeletion": true, "Erasure": true, "SurfaceRefresh": true, "QuestionAnswer": true}
+var roots = map[string]bool{"Workspace": true, "AppManifest": true, "AppRelease": true, "Installation": true, "InboxItem": true, "WorkContext": true, "Invocation": true, "BridgeMessage": true, "Problem": true, "MemberFile": true, "ConnectionList": true, "ConnectionAuthorization": true, "ConnectionResult": true, "KnowledgeBaseList": true, "ConversationDeletion": true, "Erasure": true, "SurfaceRefresh": true, "QuestionAnswer": true,
+	"Schedule": true, "ScheduleFiring": true, "ScheduleList": true, "ScheduleFirings": true, "ScheduleGrant": true, "ScheduleAdminView": true}
 
 func (k *contract) validate(def string, raw []byte) error {
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -117,7 +118,7 @@ func exampleManifest() workspace.Manifest {
 		Capabilities: []string{workspace.CapContextRead, workspace.CapContextWrite, workspace.CapActionsInvoke, workspace.CapInboxRead, workspace.CapNotify, workspace.CapIdentityToken},
 		Actions: []workspace.ActionContract{
 			{Name: "order.review", Title: "Ask the order assistant", Input: json.RawMessage(`{"type":"object","required":["message"],"properties":{"message":{"type":"string","minLength":1,"maxLength":4000}},"additionalProperties":false}`),
-				Target: workspace.Target{Kind: workspace.TargetHostRun, Agent: "order-assistant"}},
+				Target: workspace.Target{Kind: workspace.TargetHostRun, Agent: "order-assistant"}, Schedulable: true},
 			{Name: "approval.approve", Title: "Approve", Input: json.RawMessage(`{"type":"object","properties":{"executionId":{"type":"string"}},"additionalProperties":false}`),
 				Target: workspace.Target{Kind: workspace.TargetEERDecision, Decision: "approve"}, Roles: []string{"approver"}, Confirm: true},
 			{Name: "approval.reject", Title: "Reject", Input: json.RawMessage(`{"type":"object","properties":{"executionId":{"type":"string"}},"additionalProperties":false}`),
@@ -153,6 +154,26 @@ func exampleRunItem() workspace.InboxItem {
 			{N: 4, Title: "Rate sheet", DocumentID: "doc_1a07", Where: "sheet Q3 A12:F40", Locator: &workspace.SourceLocator{Sheet: "Q3", Range: "A12:F40"}},
 			{N: 6, Title: "Order handbook", DocumentID: "doc_1b11"}},
 		UnverifiedCitations: []int{7}, UnlistedCitations: []int{5}, Status: workspace.ItemOpen, Version: 3, CreatedAt: at.Add(-5 * time.Minute), UpdatedAt: at}
+}
+
+// exampleSchedules are a schedule that runs and one that three failures have paused, and firings of the first in different states.
+func exampleSchedules() ([]workspace.Schedule, []workspace.ScheduleFiring) {
+	const first, second = "6071a2b3-0000-4000-8000-000000000009", "71a2b3c4-0000-4000-8000-00000000000a"
+	run := func(n string) (string, string) { return "ws_" + strings.Repeat(n, 32), "sch_" + strings.Repeat(n, 32) }
+	started, ended, next := at.Add(4*time.Second), at.Add(3*time.Minute), at.Add(24*time.Hour)
+	r1, t1 := run("a")
+	r2, t2 := run("b")
+	firings := []workspace.ScheduleFiring{
+		{ID: "82b3c4d5-0000-4000-8000-00000000000b", ScheduleID: first, DueAt: at, Origin: workspace.FiringByTime, Status: workspace.FiringRunning, RunID: r1, ThreadID: t1, StartedAt: &started},
+		{ID: "93c4d5e6-0000-4000-8000-00000000000c", ScheduleID: first, DueAt: at.Add(-time.Hour), Origin: workspace.FiringByHand, Status: workspace.FiringDone, RunID: r2, ThreadID: t2, StartedAt: &started, EndedAt: &ended},
+		{ID: "a4d5e6f7-0000-4000-8000-00000000000d", ScheduleID: first, DueAt: at.Add(-24 * time.Hour), Origin: workspace.FiringByTime, Status: workspace.FiringSkipped, Code: workspace.FiringStillRunning, EndedAt: &ended},
+	}
+	return []workspace.Schedule{
+		{ID: first, WorkspaceID: wsID, App: "orders", Action: "order.review", Name: "晨报", Input: json.RawMessage(`{"message":"昨天有哪些订单晚了？"}`), Rule: workspace.ScheduleRule{Days: []int{1, 2, 3, 4, 5}, At: []string{"09:00"}, TZ: "Asia/Shanghai"},
+			Status: workspace.ScheduleActive, NextDue: &next, Version: 2, CreatedAt: at, UpdatedAt: at, Last: &firings[0]},
+		{ID: second, WorkspaceID: wsID, App: "orders", Action: "order.review", Name: "月末汇总", Input: json.RawMessage(`{"message":"本月有多少订单？"}`), Rule: workspace.ScheduleRule{MonthDay: workspace.LastDay, At: []string{"08:00", "18:00"}, TZ: "Europe/Berlin"},
+			Status: workspace.SchedulePaused, PausedCode: workspace.PausedFailures, Failures: 3, Version: 5, CreatedAt: at, UpdatedAt: at},
+	}, firings
 }
 
 type example struct {
@@ -237,7 +258,7 @@ func buildExamples(t *testing.T) []byte {
 	add("ConversationDeletion", workspace.ConversationDeletion{ThreadID: "thr_ops_44", Status: "done", RequestedAt: at, DoneAt: &finished})
 	pending := map[string]workspace.ErasureDomain{}
 	verified := map[string]workspace.ErasureDomain{}
-	for _, dom := range []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "invocations", "verify"} {
+	for _, dom := range []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "invocations", "schedules", "verify"} {
 		pending[dom] = workspace.ErasureDomain{Status: "pending"}
 		verified[dom] = workspace.ErasureDomain{Status: "done", Rows: 2, At: &finished}
 	}
@@ -251,7 +272,26 @@ func buildExamples(t *testing.T) []byte {
 	add("QuestionAnswer", workspace.QuestionAnswer{Answers: []workspace.OneAnswer{{Selected: []int{1}}, {Selected: []int{0, 2}, Text: "还有备件"}, {Text: "2026-12-24"}, {}}})
 	add("QuestionAnswer", workspace.QuestionAnswer{Reply: &reply})
 	add("QuestionAnswer", workspace.QuestionAnswer{Skip: &skip})
-	f := examplesFile{Description: "idp.telos.workspace 1.10.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
+	// D129 to D132: a member's scheduled tasks, one of each state, their consent, and what an administrator sees
+	schedules, firings := exampleSchedules()
+	for _, x := range schedules {
+		add("Schedule", x)
+	}
+	for _, x := range firings {
+		add("ScheduleFiring", x)
+	}
+	add("ScheduleList", workspace.ScheduleList{Schedules: schedules})
+	add("ScheduleList", workspace.ScheduleList{Schedules: []workspace.Schedule{}})
+	add("ScheduleFirings", workspace.ScheduleFirings{Firings: firings})
+	until := at.Add(90 * 24 * time.Hour)
+	add("ScheduleGrant", workspace.ScheduleGrant{State: workspace.GrantNone})
+	add("ScheduleGrant", workspace.ScheduleGrant{State: workspace.GrantActive, GrantedAt: &at, ExpiresAt: &until})
+	add("ScheduleGrant", workspace.ScheduleGrant{State: workspace.GrantRefused, GrantedAt: &at, Held: true})
+	add("ScheduleGrantStart", workspace.ScheduleGrantStart{URL: "https://login.example/realms/idp/protocol/openid-connect/auth?response_type=code&client_id=idp-workspace-schedules&scope=openid+offline_access&code_challenge_method=S256"})
+	add("ScheduleAdminView", workspace.ScheduleAdminView{Members: []workspace.ScheduleMember{{Subject: "bob", Grant: workspace.GrantActive, Active: 1, Started: 2}},
+		Schedules: []workspace.ScheduleOverview{{ID: schedules[0].ID, WorkspaceID: wsID, Subject: "bob", App: "orders", Action: "order.review", Status: workspace.ScheduleActive, NextDue: schedules[0].NextDue, LastDue: &firings[0].DueAt, LastStatus: firings[0].Status, Started: 2, CreatedAt: at},
+			{ID: schedules[1].ID, WorkspaceID: wsID, Subject: "bob", App: "orders", Action: "order.review", Status: workspace.SchedulePaused, PausedCode: workspace.PausedFailures, Failures: 3, CreatedAt: at}}})
+	f := examplesFile{Description: "idp.telos.workspace 1.11.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。", GeneratedBy: "go test ./internal/workspace -run TestContract -update", Examples: xs}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +353,9 @@ func TestContractFieldsMatchGo(t *testing.T) {
 		"Installation": workspace.Installation{}, "Ref": workspace.Ref{}, "Assignees": workspace.Assignees{}, "ItemAction": workspace.ItemAction{},
 		"Resolution": workspace.Resolution{}, "Entity": workspace.Entity{}, "InboxItem": workspace.InboxItem{}, "WorkContext": workspace.WorkContext{},
 		"Problem": workspace.Problem{}, "Invocation": workspace.Invocation{}, "BridgeMessage": workspace.BridgeMessage{}, "MemberFile": workspace.MemberFile{}, "RunSource": workspace.RunSource{}, "KnowledgeSource": workspace.KnowledgeSource{}, "Connection": workspace.Connection{}, "ConnectionAccount": workspace.ConnectionAccount{},
-		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}, "ConversationDeletion": workspace.ConversationDeletion{}, "Erasure": workspace.Erasure{}, "ErasureDomain": workspace.ErasureDomain{}, "SurfaceRefresh": workspace.SurfaceRefresh{}, "QuestionAnswer": workspace.QuestionAnswer{}, "OneAnswer": workspace.OneAnswer{}}
+		"ConnectionList": workspace.ConnectionList{}, "ConnectionAuthorization": workspace.ConnectionAuthorization{}, "ConnectionResult": workspace.ConnectionResult{}, "KnowledgeBase": workspace.KnowledgeBase{}, "SourceLocator": workspace.SourceLocator{}, "KnowledgeBaseList": workspace.KnowledgeBaseList{}, "ConversationDeletion": workspace.ConversationDeletion{}, "Erasure": workspace.Erasure{}, "ErasureDomain": workspace.ErasureDomain{}, "SurfaceRefresh": workspace.SurfaceRefresh{}, "QuestionAnswer": workspace.QuestionAnswer{}, "OneAnswer": workspace.OneAnswer{},
+		"Schedule": workspace.Schedule{}, "ScheduleRule": workspace.ScheduleRule{}, "ScheduleFiring": workspace.ScheduleFiring{}, "ScheduleList": workspace.ScheduleList{}, "ScheduleFirings": workspace.ScheduleFirings{}, "ScheduleGrant": workspace.ScheduleGrant{}, "ScheduleGrantStart": workspace.ScheduleGrantStart{},
+		"ScheduleOverview": workspace.ScheduleOverview{}, "ScheduleMember": workspace.ScheduleMember{}, "ScheduleAdminView": workspace.ScheduleAdminView{}}
 	for def, zero := range closed {
 		d, ok := defs[def].(map[string]any)
 		if !ok {
@@ -613,6 +655,68 @@ func TestContractTakesOneFormOfAnAnswer(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"reply":"x","skip":true}`, `{"answers":[{}],"reply":"x"}`, `{"answers":[{}],"skip":true}`, `{"skip":false}`, `{"answers":[]}`, `{"answers":[{"label":"x"}]}`} {
 		if err := k.validate("QuestionAnswer", []byte(raw)); err == nil {
 			t.Errorf("%s: the schema takes it", raw)
+		}
+	}
+}
+
+// TestContractAndGoAgreeOnARule (D130): what Check refuses the schema refuses, but for what a schema cannot say: how far apart two times are, and which
+// time zones there are.
+func TestContractAndGoAgreeOnARule(t *testing.T) {
+	k := loadContract(t)
+	for raw, want := range map[string]struct{ schema, check bool }{
+		`{"days":[1,7],"at":["00:00","23:59"],"tz":"UTC"}`:                       {true, true},
+		`{"days":[7,1],"at":["18:00","08:00"],"tz":"Asia/Shanghai"}`:             {true, true},
+		`{"monthDay":28,"at":["09:00"],"tz":"America/Argentina/Buenos_Aires"}`:   {true, true},
+		`{"monthDay":"last","at":["09:00"],"tz":"Europe/Berlin"}`:                {true, true},
+		`{"days":[1],"at":["09:00","09:59"],"tz":"UTC"}`:                         {true, false},
+		`{"days":[1],"at":["09:00"],"tz":"Mars/Base"}`:                           {true, false},
+		`{"at":["09:00"],"tz":"UTC"}`:                                            {},
+		`{"days":[],"at":["09:00"],"tz":"UTC"}`:                                  {},
+		`{"days":[1],"monthDay":1,"at":["09:00"],"tz":"UTC"}`:                    {},
+		`{"days":[0],"at":["09:00"],"tz":"UTC"}`:                                 {},
+		`{"days":[8],"at":["09:00"],"tz":"UTC"}`:                                 {},
+		`{"days":[1,1],"at":["09:00"],"tz":"UTC"}`:                               {},
+		`{"monthDay":0,"at":["09:00"],"tz":"UTC"}`:                               {},
+		`{"monthDay":29,"at":["09:00"],"tz":"UTC"}`:                              {},
+		`{"monthDay":"first","at":["09:00"],"tz":"UTC"}`:                         {},
+		`{"days":[1],"at":[],"tz":"UTC"}`:                                        {},
+		`{"days":[1],"at":["01:00","03:00","05:00","07:00","09:00"],"tz":"UTC"}`: {},
+		`{"days":[1],"at":["09:00","09:00"],"tz":"UTC"}`:                         {},
+		`{"days":[1],"at":["9:00"],"tz":"UTC"}`:                                  {},
+		`{"days":[1],"at":["24:00"],"tz":"UTC"}`:                                 {},
+		`{"days":[1],"at":["09:00"],"tz":"+08:00"}`:                              {},
+		`{"days":[1],"at":["09:00"],"tz":"Local"}`:                               {},
+		`{"days":[1],"at":["09:00"],"tz":""}`:                                    {},
+		`{"days":[1],"at":["09:00"],"tz":"UTC","cron":"* * * * *"}`:              {},
+	} {
+		if got := k.validate("ScheduleRule", []byte(raw)) == nil; got != want.schema {
+			t.Errorf("%s: the schema says %v", raw, got)
+		}
+		var r workspace.ScheduleRule
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if got := dec.Decode(&r) == nil && r.Check() == nil; got != want.check {
+			t.Errorf("%s: Check says %v", raw, got)
+		}
+	}
+}
+
+// TestContractListsTheCodesOfTheSchedules (D131): the closed sets of the schema are those of the package.
+func TestContractListsTheCodesOfTheSchedules(t *testing.T) {
+	defs := loadContract(t).raw["$defs"].(map[string]any)
+	for _, c := range []struct {
+		def, prop string
+		want      []string
+	}{
+		{"Schedule", "pausedCode", workspace.SchedulePausedCodes}, {"ScheduleOverview", "pausedCode", workspace.SchedulePausedCodes}, {"ScheduleFiring", "code", workspace.FiringCodes},
+		{"ScheduleGrant", "state", workspace.GrantStates}, {"ScheduleMember", "grant", workspace.GrantStates},
+	} {
+		var got []string
+		for _, v := range defs[c.def].(map[string]any)["properties"].(map[string]any)[c.prop].(map[string]any)["enum"].([]any) {
+			got = append(got, v.(string))
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s.%s: the schema has %v, the package %v", c.def, c.prop, got, c.want)
 		}
 	}
 }

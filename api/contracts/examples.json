@@ -1,5 +1,5 @@
 {
-  "description": "idp.telos.workspace 1.10.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
+  "description": "idp.telos.workspace 1.11.0 的示例：每一个都是 idp-workspace 的 Go 值序列化的结果（API 返回或应用桥发送的形状）。",
   "generatedBy": "go test ./internal/workspace -run TestContract -update",
   "examples": [
     {
@@ -53,7 +53,8 @@
             "target": {
               "kind": "host.run",
               "agent": "order-assistant"
-            }
+            },
+            "schedulable": true
           },
           {
             "name": "approval.approve",
@@ -213,7 +214,8 @@
               "target": {
                 "kind": "host.run",
                 "agent": "order-assistant"
-              }
+              },
+              "schedulable": true
             },
             {
               "name": "approval.approve",
@@ -352,7 +354,8 @@
               "target": {
                 "kind": "host.run",
                 "agent": "order-assistant"
-              }
+              },
+              "schedulable": true
             },
             {
               "name": "approval.approve",
@@ -1025,6 +1028,10 @@
             "status": "pending",
             "rows": 0
           },
+          "schedules": {
+            "status": "pending",
+            "rows": 0
+          },
           "verify": {
             "status": "pending",
             "rows": 0
@@ -1079,6 +1086,11 @@
             "at": "2026-11-04T09:00:03Z"
           },
           "marks": {
+            "status": "done",
+            "rows": 2,
+            "at": "2026-11-04T09:00:03Z"
+          },
+          "schedules": {
             "status": "done",
             "rows": 2,
             "at": "2026-11-04T09:00:03Z"
@@ -1152,6 +1164,299 @@
       "definition": "QuestionAnswer",
       "value": {
         "skip": true
+      }
+    },
+    {
+      "definition": "Schedule",
+      "value": {
+        "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+        "workspaceId": "0a1b2c3d-0000-4000-8000-000000000001",
+        "app": "orders",
+        "action": "order.review",
+        "name": "晨报",
+        "input": {
+          "message": "昨天有哪些订单晚了？"
+        },
+        "rule": {
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "at": [
+            "09:00"
+          ],
+          "tz": "Asia/Shanghai"
+        },
+        "status": "active",
+        "nextDue": "2026-11-05T09:00:00Z",
+        "failures": 0,
+        "version": 2,
+        "createdAt": "2026-11-04T09:00:00Z",
+        "updatedAt": "2026-11-04T09:00:00Z",
+        "last": {
+          "firingId": "82b3c4d5-0000-4000-8000-00000000000b",
+          "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+          "dueAt": "2026-11-04T09:00:00Z",
+          "origin": "time",
+          "status": "running",
+          "runId": "ws_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "threadId": "sch_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "startedAt": "2026-11-04T09:00:04Z"
+        }
+      }
+    },
+    {
+      "definition": "Schedule",
+      "value": {
+        "scheduleId": "71a2b3c4-0000-4000-8000-00000000000a",
+        "workspaceId": "0a1b2c3d-0000-4000-8000-000000000001",
+        "app": "orders",
+        "action": "order.review",
+        "name": "月末汇总",
+        "input": {
+          "message": "本月有多少订单？"
+        },
+        "rule": {
+          "monthDay": "last",
+          "at": [
+            "08:00",
+            "18:00"
+          ],
+          "tz": "Europe/Berlin"
+        },
+        "status": "paused",
+        "pausedCode": "failures",
+        "failures": 3,
+        "version": 5,
+        "createdAt": "2026-11-04T09:00:00Z",
+        "updatedAt": "2026-11-04T09:00:00Z"
+      }
+    },
+    {
+      "definition": "ScheduleFiring",
+      "value": {
+        "firingId": "82b3c4d5-0000-4000-8000-00000000000b",
+        "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+        "dueAt": "2026-11-04T09:00:00Z",
+        "origin": "time",
+        "status": "running",
+        "runId": "ws_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "threadId": "sch_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "startedAt": "2026-11-04T09:00:04Z"
+      }
+    },
+    {
+      "definition": "ScheduleFiring",
+      "value": {
+        "firingId": "93c4d5e6-0000-4000-8000-00000000000c",
+        "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+        "dueAt": "2026-11-04T08:00:00Z",
+        "origin": "manual",
+        "status": "done",
+        "runId": "ws_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "threadId": "sch_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "startedAt": "2026-11-04T09:00:04Z",
+        "endedAt": "2026-11-04T09:03:00Z"
+      }
+    },
+    {
+      "definition": "ScheduleFiring",
+      "value": {
+        "firingId": "a4d5e6f7-0000-4000-8000-00000000000d",
+        "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+        "dueAt": "2026-11-03T09:00:00Z",
+        "origin": "time",
+        "status": "skipped",
+        "code": "still_running",
+        "endedAt": "2026-11-04T09:03:00Z"
+      }
+    },
+    {
+      "definition": "ScheduleList",
+      "value": {
+        "schedules": [
+          {
+            "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+            "workspaceId": "0a1b2c3d-0000-4000-8000-000000000001",
+            "app": "orders",
+            "action": "order.review",
+            "name": "晨报",
+            "input": {
+              "message": "昨天有哪些订单晚了？"
+            },
+            "rule": {
+              "days": [
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
+              "at": [
+                "09:00"
+              ],
+              "tz": "Asia/Shanghai"
+            },
+            "status": "active",
+            "nextDue": "2026-11-05T09:00:00Z",
+            "failures": 0,
+            "version": 2,
+            "createdAt": "2026-11-04T09:00:00Z",
+            "updatedAt": "2026-11-04T09:00:00Z",
+            "last": {
+              "firingId": "82b3c4d5-0000-4000-8000-00000000000b",
+              "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+              "dueAt": "2026-11-04T09:00:00Z",
+              "origin": "time",
+              "status": "running",
+              "runId": "ws_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "threadId": "sch_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "startedAt": "2026-11-04T09:00:04Z"
+            }
+          },
+          {
+            "scheduleId": "71a2b3c4-0000-4000-8000-00000000000a",
+            "workspaceId": "0a1b2c3d-0000-4000-8000-000000000001",
+            "app": "orders",
+            "action": "order.review",
+            "name": "月末汇总",
+            "input": {
+              "message": "本月有多少订单？"
+            },
+            "rule": {
+              "monthDay": "last",
+              "at": [
+                "08:00",
+                "18:00"
+              ],
+              "tz": "Europe/Berlin"
+            },
+            "status": "paused",
+            "pausedCode": "failures",
+            "failures": 3,
+            "version": 5,
+            "createdAt": "2026-11-04T09:00:00Z",
+            "updatedAt": "2026-11-04T09:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "definition": "ScheduleList",
+      "value": {
+        "schedules": []
+      }
+    },
+    {
+      "definition": "ScheduleFirings",
+      "value": {
+        "firings": [
+          {
+            "firingId": "82b3c4d5-0000-4000-8000-00000000000b",
+            "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+            "dueAt": "2026-11-04T09:00:00Z",
+            "origin": "time",
+            "status": "running",
+            "runId": "ws_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "threadId": "sch_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "startedAt": "2026-11-04T09:00:04Z"
+          },
+          {
+            "firingId": "93c4d5e6-0000-4000-8000-00000000000c",
+            "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+            "dueAt": "2026-11-04T08:00:00Z",
+            "origin": "manual",
+            "status": "done",
+            "runId": "ws_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "threadId": "sch_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "startedAt": "2026-11-04T09:00:04Z",
+            "endedAt": "2026-11-04T09:03:00Z"
+          },
+          {
+            "firingId": "a4d5e6f7-0000-4000-8000-00000000000d",
+            "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+            "dueAt": "2026-11-03T09:00:00Z",
+            "origin": "time",
+            "status": "skipped",
+            "code": "still_running",
+            "endedAt": "2026-11-04T09:03:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "definition": "ScheduleGrant",
+      "value": {
+        "state": "none",
+        "held": false
+      }
+    },
+    {
+      "definition": "ScheduleGrant",
+      "value": {
+        "state": "active",
+        "grantedAt": "2026-11-04T09:00:00Z",
+        "expiresAt": "2027-02-02T09:00:00Z",
+        "held": false
+      }
+    },
+    {
+      "definition": "ScheduleGrant",
+      "value": {
+        "state": "refused",
+        "grantedAt": "2026-11-04T09:00:00Z",
+        "held": true
+      }
+    },
+    {
+      "definition": "ScheduleGrantStart",
+      "value": {
+        "url": "https://login.example/realms/idp/protocol/openid-connect/auth?response_type=code\u0026client_id=idp-workspace-schedules\u0026scope=openid+offline_access\u0026code_challenge_method=S256"
+      }
+    },
+    {
+      "definition": "ScheduleAdminView",
+      "value": {
+        "members": [
+          {
+            "subject": "bob",
+            "grant": "active",
+            "held": false,
+            "active": 1,
+            "started": 2
+          }
+        ],
+        "schedules": [
+          {
+            "scheduleId": "6071a2b3-0000-4000-8000-000000000009",
+            "workspaceId": "0a1b2c3d-0000-4000-8000-000000000001",
+            "subject": "bob",
+            "app": "orders",
+            "action": "order.review",
+            "status": "active",
+            "nextDue": "2026-11-05T09:00:00Z",
+            "lastDue": "2026-11-04T09:00:00Z",
+            "lastStatus": "running",
+            "failures": 0,
+            "started": 2,
+            "createdAt": "2026-11-04T09:00:00Z"
+          },
+          {
+            "scheduleId": "71a2b3c4-0000-4000-8000-00000000000a",
+            "workspaceId": "0a1b2c3d-0000-4000-8000-000000000001",
+            "subject": "bob",
+            "app": "orders",
+            "action": "order.review",
+            "status": "paused",
+            "pausedCode": "failures",
+            "failures": 3,
+            "started": 0,
+            "createdAt": "2026-11-04T09:00:00Z"
+          }
+        ]
       }
     }
   ]
