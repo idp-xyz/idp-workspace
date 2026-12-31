@@ -358,7 +358,7 @@ func (f *Follower) Recover(r Run, s postgres.StuckRun, mayRead bool) (read bool,
 		if !mayRead || !(state == stateRunning || state == stateUnavailable || overdue) {
 			return false, nil
 		}
-		waits, err := f.lastInterruption(ctx, r)
+		waits, _, err := f.lastInterruption(ctx, r)
 		if err != nil {
 			return true, err
 		}
@@ -438,29 +438,30 @@ func (f *Follower) replay(ctx context.Context, r Run) (out outcome, withheld []s
 }
 
 // lastInterruption is what a run that waits for its member asks now; nil when the run has gone on since its status was read. After the last
-// interruption an event stream stays open and silent, so what follows an interruption is first read as a page, which is answered at once.
-func (f *Follower) lastInterruption(ctx context.Context, r Run) ([]interrupt, error) {
+// interruption an event stream stays open and silent, so what follows an interruption is first read as a page, which is answered at once. at is the
+// interruption's event.
+func (f *Follower) lastInterruption(ctx context.Context, r Run) (waits []interrupt, at int64, err error) {
 	var last int64
 	for {
 		out, err := f.readWith(ctx, r, last, "", nil, nil, nil)
 		if err != nil || out.waiting == nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if out.last <= last {
-			return nil, errNoResume
+			return nil, 0, errNoResume
 		}
 		last = out.last
 		types, more, err := f.eventTypes(ctx, r, last)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if more || slices.Contains(types, "RUN_FINISHED") || slices.Contains(types, "RUN_ERROR") {
 			continue
 		}
 		if slices.Contains(types, "RUN_STARTED") { // decided a moment ago: its stream would stay open for as long as the run goes on
-			return nil, nil
+			return nil, 0, nil
 		}
-		return out.waiting, nil // nothing, or a decision on one of several calls: the others still wait
+		return out.waiting, last, nil // nothing, or a decision on one of several calls: the others still wait
 	}
 }
 

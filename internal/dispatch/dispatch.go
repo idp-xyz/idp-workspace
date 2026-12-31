@@ -83,6 +83,9 @@ func (d *Downstream) bearer(p authorization.Principal) (string, error) {
 		if d.Exchange == nil {
 			return "", errors.New("no token exchange configured")
 		}
+		if p.Offline {
+			return d.Exchange.Plain(context.Background(), p.Token)
+		}
 		return d.Exchange.Exchange(context.Background(), p.Token)
 	case AuthStatic:
 		if d.Token == nil {
@@ -143,6 +146,10 @@ type Request struct {
 	FileFields map[string]bool
 	// Earlier are images of the member's that earlier runs of this conversation were sent, newest first (D101). They are sent on only with EarlierImages.
 	Earlier []workspace.MemberFile
+	// Thread is the conversation of a run a schedule starts (D131); it goes before the work context's. Unattended says that nobody is there for the run
+	// (idp.host/unattended, idp.telos.host 1.28.0): an idp-host that does not know the option refuses the request.
+	Thread     string
+	Unattended bool
 }
 
 // Failure is a dispatch that did not succeed: a stable code and a safe message.
@@ -152,6 +159,8 @@ type Failure struct {
 	Status  int // the downstream HTTP status, 0 when it was not reached
 	// Cause is why, for the log and for nobody else: it may name an address or a file (transport.Cause). Never a token, never a body.
 	Cause error
+	// given is the downstream's own code, as far as it is one.
+	given string
 	// said is the downstream's own message. It is never told: it is compared with sentences the workspace knows.
 	said string
 	// credential: there was nothing to call the target with, so the target was not called (D103). It is for Outcome; the code and the text do not say it.
@@ -159,6 +168,9 @@ type Failure struct {
 }
 
 func (f *Failure) Error() string { return f.Code + ": " + f.Message }
+
+// Given is the code the downstream gave for its refusal; "" when it gave none, or was not reached.
+func (f *Failure) Given() string { return f.given }
 
 // How a dispatch ended, for the metric and the log (ADR-0001 D99, D103): these five values and no more. It is not recorded and not told to a member.
 const (
@@ -252,7 +264,7 @@ func (d *Dispatcher) startRun(ctx context.Context, r Request) (json.RawMessage, 
 			}
 		}
 	}
-	runID := "ws_" + strings.ReplaceAll(r.InvocationID, "-", "")
+	runID := RunIDOf(r.InvocationID)
 	props, f := d.fileOptions(r, runID)
 	if f != nil {
 		return nil, f
@@ -265,6 +277,13 @@ func (d *Dispatcher) startRun(ctx context.Context, r Request) (json.RawMessage, 
 			ctxEntries = append(ctxEntries, map[string]string{"description": "idp.workspace/entities", "value": string(b)})
 		}
 		threadID = r.Context.Thread
+	}
+	threadID = cmp.Or(r.Thread, threadID)
+	if r.Unattended {
+		if props == nil {
+			props = map[string]any{}
+		}
+		props["idp.host/unattended"] = true
 	}
 	if r.Item != nil {
 		b, _ := json.Marshal(map[string]any{"itemId": r.Item.ID, "ref": r.Item.Ref, "title": r.Item.Title})
@@ -297,8 +316,12 @@ func (d *Dispatcher) startRun(ctx context.Context, r Request) (json.RawMessage, 
 		}
 		return nil, f
 	}
-	res, _ := json.Marshal(map[string]any{"system": "host", "kind": "run", "id": out.RunID, "threadId": out.ThreadID, "status": out.Status, "httpStatus": status})
-	return res, nil
+	return out.result(status), nil
+}
+
+func (r hostRun) result(status int) json.RawMessage {
+	res, _ := json.Marshal(map[string]any{"system": "host", "kind": "run", "id": r.RunID, "threadId": r.ThreadID, "status": r.Status, "httpStatus": status})
+	return res
 }
 
 // threadBusy is what idp-host says when the conversation's last run has not ended. Its code, CONFLICT, is also that of a conversation of another agent,
@@ -601,7 +624,7 @@ func (ds *Downstream) send(ctx context.Context, token string, timeout time.Durat
 		// the page and the operator go by the status and the code (D80): they stay; what is no code is its status (D93), and the log has it
 		f := failure(kind, resp.StatusCode, "%s answered %d %s", ds.name(), resp.StatusCode, code).
 			because(fmt.Errorf("%s answered %d %s", ds.Endpoint, resp.StatusCode, workspace.Shorten(cmp.Or(given, code), 200)))
-		f.said = downstreamMessage(answer)
+		f.given, f.said = given, downstreamMessage(answer)
 		return resp.StatusCode, f
 	}
 	if out != nil && len(answer) > 0 {

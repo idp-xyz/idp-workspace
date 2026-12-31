@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"idp-workspace/adapters/store/postgres"
+	"idp-workspace/internal/actions"
 	"idp-workspace/internal/authorization"
-	"idp-workspace/internal/canonical"
 	"idp-workspace/internal/dispatch"
 	"idp-workspace/internal/observability"
 	"idp-workspace/internal/schema"
@@ -80,7 +80,7 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		return a.answer(prior, true)
 	}
 
-	inst, contract, err := a.actionOpen(r, p, m, in.App, in.Action)
+	inst, contract, err := actions.Open(r.Context(), a.Store, p.Tenant, m.Workspace.ID, m.Roles, in.App, in.Action)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -109,12 +109,8 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 			return 0, nil, err
 		}
 	}
-	s, err := schema.Compile(contract.Input)
-	if err != nil {
-		return 0, nil, transport.Fail(http.StatusConflict, "INVALID_MANIFEST", err.Error())
-	}
-	if err := schema.Validate(s, input); err != nil {
-		return 0, nil, transport.Fail(http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
+	if err := actions.CheckInput(contract, input); err != nil {
+		return 0, nil, err
 	}
 	// D23: the files the input names must be the member's own, in this workspace
 	var attached []workspace.MemberFile
@@ -155,13 +151,12 @@ func (a *API) invoke(r *http.Request, p authorization.Principal) (int, any, erro
 		c.Thread = in.ThreadID
 		wctx = &c
 	}
-	canon, err := canonical.Canonical(input)
+	digest, err := actions.Digest(input)
 	if err != nil {
 		return 0, nil, err
 	}
-	digest := sha256.Sum256(canon)
 	v := workspace.Invocation{ID: postgres.NewUUID(), WorkspaceID: m.Workspace.ID, Subject: p.Subject, App: inst.App, AppVersion: inst.Version, Action: contract.Name,
-		InputDigest: "sha256:" + hex.EncodeToString(digest[:]), Target: contract.Target}
+		InputDigest: digest, Target: contract.Target}
 	if item != nil {
 		v.ItemID = item.ID
 	}
@@ -223,30 +218,6 @@ func (a *API) earlierImages(ctx context.Context, p authorization.Principal, work
 	return out
 }
 
-// actionOpen is what lets the member use an app's action now: the app is installed here, its installed release is still published, and it has the
-// action, whose roles the member holds. invoke asks it before it starts anything, and a surface's refresh before it pulls data (D53).
-func (a *API) actionOpen(r *http.Request, p authorization.Principal, m *postgres.Membership, app, action string) (*workspace.Installation, *workspace.ActionContract, error) {
-	inst, err := a.Store.GetInstallation(r.Context(), p.Tenant, m.Workspace.ID, app)
-	if err != nil {
-		return nil, nil, transport.Fail(http.StatusNotFound, "APP_NOT_INSTALLED", app+" is not installed in this workspace")
-	}
-	if inst.ReleaseStatus != "published" {
-		return nil, nil, transport.Fail(http.StatusConflict, "APP_REVOKED", app+" "+inst.Version+" is revoked")
-	}
-	rel, err := a.Store.GetRelease(r.Context(), p.Tenant, inst.App, inst.Version)
-	if err != nil {
-		return nil, nil, err
-	}
-	contract, ok := rel.Manifest.Action(action)
-	if !ok {
-		return nil, nil, transport.Fail(http.StatusNotFound, "ACTION_NOT_FOUND", app+" "+inst.Version+" has no action "+action)
-	}
-	if len(contract.Roles) > 0 && !overlaps(contract.Roles, m.Roles) {
-		return nil, nil, transport.Fail(http.StatusForbidden, "FORBIDDEN", "action "+action+" needs one of the workspace roles "+strings.Join(contract.Roles, ", "))
-	}
-	return inst, contract, nil
-}
-
 // notErased refuses a member whose erasure was approved: they start nothing and pull nothing more.
 func (a *API) notErased(r *http.Request, p authorization.Principal) error {
 	erased, err := a.Store.SubjectErased(r.Context(), p.Tenant, p.Subject)
@@ -292,17 +263,6 @@ func merge(preset, input json.RawMessage) (json.RawMessage, error) {
 		base[k] = v
 	}
 	return json.Marshal(base)
-}
-
-func overlaps(a, b []string) bool {
-	for _, x := range a {
-		for _, y := range b {
-			if x == y {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func wctxThread(c *workspace.WorkContext) string {

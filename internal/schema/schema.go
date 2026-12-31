@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -46,6 +47,18 @@ func FileFields(raw json.RawMessage) map[string]bool {
 		}
 	}
 	return out
+}
+
+// NeedsFile says that an input has to name a file: one of the schema's required fields is a file field.
+func NeedsFile(raw json.RawMessage) bool {
+	var s struct {
+		Required []string `json:"required"`
+	}
+	if json.Unmarshal(raw, &s) != nil {
+		return false
+	}
+	fields := FileFields(raw)
+	return slices.ContainsFunc(s.Required, func(name string) bool { _, file := fields[name]; return file })
 }
 
 // FileRefs returns the file ids an input gives in the schema's file fields, in field-name order then array order, without

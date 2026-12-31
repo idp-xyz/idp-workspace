@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"idp-workspace/internal/actions"
 	"idp-workspace/internal/authorization"
 	"idp-workspace/internal/dispatch"
 	"idp-workspace/internal/transport"
@@ -87,7 +88,7 @@ func (a *API) surfaceRefresh(r *http.Request, p authorization.Principal) (int, a
 	if err != nil {
 		return 0, nil, err
 	}
-	if _, _, err := a.actionOpen(r, p, m, started.App, started.Action); err != nil {
+	if _, _, err := actions.Open(r.Context(), a.Store, p.Tenant, m.Workspace.ID, m.Roles, started.App, started.Action); err != nil {
 		return 0, nil, err
 	}
 	if err := a.notErased(r, p); err != nil {

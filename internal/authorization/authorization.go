@@ -34,6 +34,9 @@ type Principal struct {
 	// Token is the caller's bearer credential; forwarded only to targets configured to receive the
 	// caller's identity (ADR-0001 D4), never to apps.
 	Token string `json:"-"`
+	// Offline: the member is not here; the token came from the offline grant of their schedules (D129). It has no session a session-bound exchange could
+	// use, so it is exchanged plainly (D131). Nothing a request brings sets it.
+	Offline bool `json:"-"`
 }
 
 // Has reports whether the principal holds role.

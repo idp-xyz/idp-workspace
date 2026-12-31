@@ -51,11 +51,24 @@ func (e *Exchanger) now() time.Time {
 
 // Exchange returns a token for the audience on behalf of subjectToken's holder.
 func (e *Exchanger) Exchange(ctx context.Context, subjectToken string) (string, error) {
+	return e.exchange(ctx, subjectToken, e.SessionBound)
+}
+
+// Plain is Exchange for the token of an offline grant (D131): never bound to a session, whatever is configured, because the identity provider refuses that
+// for an offline session.
+func (e *Exchanger) Plain(ctx context.Context, subjectToken string) (string, error) {
+	return e.exchange(ctx, subjectToken, false)
+}
+
+func (e *Exchanger) exchange(ctx context.Context, subjectToken string, sessionBound bool) (string, error) {
 	if subjectToken == "" {
 		return "", errors.New("no caller token to exchange")
 	}
 	sum := sha256.Sum256([]byte(subjectToken))
 	key := hex.EncodeToString(sum[:]) + "|" + e.Audience
+	if sessionBound != e.SessionBound {
+		key += "|plain"
+	}
 	e.mu.Lock()
 	if c, ok := e.cache[key]; ok && e.now().Before(c.until) {
 		e.mu.Unlock()
@@ -70,7 +83,7 @@ func (e *Exchanger) Exchange(ctx context.Context, subjectToken string) (string, 
 	form.Set("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
 	form.Set("subject_token", subjectToken)
 	form.Set("subject_token_type", "urn:ietf:params:oauth:token-type:access_token")
-	if e.SessionBound { // the refresh token is not kept: asking for it binds the exchange to the member's session
+	if sessionBound { // the refresh token is not kept: asking for it binds the exchange to the member's session
 		form.Set("requested_token_type", "urn:ietf:params:oauth:token-type:refresh_token")
 	} else {
 		form.Set("requested_token_type", "urn:ietf:params:oauth:token-type:access_token")

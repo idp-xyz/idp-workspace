@@ -540,6 +540,7 @@ type event struct {
 	ToolCallID string          `json:"toolCallId"`
 	// of an ACTIVITY_SNAPSHOT only its type: the content is never read here
 	ActivityType string `json:"activityType"`
+	id           int64  // its place in the run's stream
 }
 
 // interrupted returns the interrupts of a RUN_FINISHED outcome ({"type":"interrupt","interrupts":
@@ -668,6 +669,7 @@ func (f *Follower) readWith(ctx context.Context, r Run, after int64, text string
 		if json.Unmarshal([]byte(raw), &ev) != nil {
 			continue
 		}
+		ev.id = id
 		if resumed != nil && id > after && resumed(ev) {
 			resumed = nil
 		}
