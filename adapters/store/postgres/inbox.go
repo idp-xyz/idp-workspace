@@ -37,6 +37,9 @@ type ItemInput struct {
 	// Allow, if set, is asked about the item that is already stored, inside the transaction that holds its row's lock (D71): false leaves the row
 	// as it is (no new version, no event) and PutItem returns it. It is not asked about a new item. It must not use the store.
 	Allow func(stored *workspace.InboxItem) bool `json:"-"`
+	// Lease, if set, is the firing the item is written for (D131): PutItem writes only while the firing is still under this mark, and answers
+	// ErrLeaseLost otherwise. The firing's row stays locked until the item is written.
+	Lease *FiringLease `json:"-"`
 }
 
 // validate checks an item before the database does. A title and a summary are counted in characters, as the CHECKs of the columns (length()) and the
@@ -198,6 +201,15 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 	if err := in.validate(); err != nil {
 		return nil, false, err
 	}
+	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		out, created, err = putItem(ctx, tx, tenant, workspaceID, producer, in)
+		return err
+	})
+	return out, created, err
+}
+
+// putItem is PutItem in a transaction of the caller's, of an input that was validated.
+func putItem(ctx context.Context, tx pgx.Tx, tenant, workspaceID, producer string, in ItemInput) (out *workspace.InboxItem, created bool, err error) {
 	ref, _ := json.Marshal(in.Ref)
 	actions, _ := json.Marshal(in.Actions)
 	entities, _ := json.Marshal(in.Entities)
@@ -216,61 +228,62 @@ func (s *Store) PutItem(ctx context.Context, tenant, workspaceID, producer strin
 	if len(in.KnowledgeSources) > 0 {
 		knowledge, _ = json.Marshal(in.KnowledgeSources)
 	}
-	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		// H6: a run that was deleted (or erased) never gets an item again. The locks are the ones the deletion job takes, in its order, so the
-		// check and the insert are one step as far as the job is concerned: the job either sees this item (and deletes it) or this sees the tombstone.
-		if in.Thread != "" {
-			if err := lockThread(ctx, tx, tenant, in.Thread); err != nil {
-				return err
+	if in.Lease != nil {
+		if err := in.Lease.hold(ctx, tx); err != nil {
+			return nil, false, err
+		}
+	}
+	// H6: a run that was deleted (or erased) never gets an item again. The locks are the ones the deletion job takes, in its order, so the
+	// check and the insert are one step as far as the job is concerned: the job either sees this item (and deletes it) or this sees the tombstone.
+	if in.Thread != "" {
+		if err := lockThread(ctx, tx, tenant, in.Thread); err != nil {
+			return nil, false, err
+		}
+	}
+	if run, ok := strings.CutPrefix(in.ExternalRef, "run:"); ok {
+		if err := lockRun(ctx, tx, tenant, run); err != nil {
+			return nil, false, err
+		}
+		var gone bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_tombstones WHERE run = $1) OR ($2 <> '' AND EXISTS (SELECT 1 FROM thread_deletions WHERE thread_id = $2))`, run, in.Thread).Scan(&gone); err != nil {
+			return nil, false, err
+		}
+		if gone {
+			return nil, false, fail("GONE", "the run was deleted")
+		}
+	}
+	var id, status string
+	err = tx.QueryRow(ctx, `SELECT id::text, status FROM inbox_items WHERE workspace_id = $1 AND producer = $2 AND external_ref = $3 FOR UPDATE`, workspaceID, producer, in.ExternalRef).Scan(&id, &status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		id, created = NewUUID(), true
+		if _, err := tx.Exec(ctx, `INSERT INTO inbox_items (id, tenant_id, workspace_id, producer, external_ref, kind, title, summary, ref, assignee_subjects, assignee_roles, priority, due_at, actions, entities, sources, unverified_citations, knowledge_sources, unlisted_citations)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+			id, tenant, workspaceID, producer, in.ExternalRef, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
+			return nil, false, err
+		}
+	case err != nil:
+		return nil, false, err
+	default:
+		if status != workspace.ItemOpen {
+			return nil, false, fail("CONFLICT", "item %s is %s; a closed item is not reopened", in.ExternalRef, status)
+		}
+		if in.Allow != nil { // the row is locked above: what is read here is what the update below would replace
+			stored, err := scanItem(tx.QueryRow(ctx, `SELECT `+itemCols+itemFrom("$2")+` WHERE i.id = $1`, id, producer))
+			if err != nil {
+				return nil, false, err
+			}
+			if !in.Allow(stored) {
+				return stored, false, nil
 			}
 		}
-		if run, ok := strings.CutPrefix(in.ExternalRef, "run:"); ok {
-			if err := lockRun(ctx, tx, tenant, run); err != nil {
-				return err
-			}
-			var gone bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_tombstones WHERE run = $1) OR ($2 <> '' AND EXISTS (SELECT 1 FROM thread_deletions WHERE thread_id = $2))`, run, in.Thread).Scan(&gone); err != nil {
-				return err
-			}
-			if gone {
-				return fail("GONE", "the run was deleted")
-			}
+		if _, err := tx.Exec(ctx, `UPDATE inbox_items SET kind = $2, title = $3, summary = $4, ref = $5, assignee_subjects = $6, assignee_roles = $7, priority = $8, due_at = $9,
+			actions = $10, entities = $11, sources = $12, unverified_citations = $13, knowledge_sources = $14, unlisted_citations = $15, version = version + 1, updated_at = now() WHERE id = $1`,
+			id, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
+			return nil, false, err
 		}
-		var id, status string
-		err := tx.QueryRow(ctx, `SELECT id::text, status FROM inbox_items WHERE workspace_id = $1 AND producer = $2 AND external_ref = $3 FOR UPDATE`, workspaceID, producer, in.ExternalRef).Scan(&id, &status)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			id, created = NewUUID(), true
-			if _, err := tx.Exec(ctx, `INSERT INTO inbox_items (id, tenant_id, workspace_id, producer, external_ref, kind, title, summary, ref, assignee_subjects, assignee_roles, priority, due_at, actions, entities, sources, unverified_citations, knowledge_sources, unlisted_citations)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
-				id, tenant, workspaceID, producer, in.ExternalRef, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
-				return err
-			}
-		case err != nil:
-			return err
-		default:
-			if status != workspace.ItemOpen {
-				return fail("CONFLICT", "item %s is %s; a closed item is not reopened", in.ExternalRef, status)
-			}
-			if in.Allow != nil { // the row is locked above: what is read here is what the update below would replace
-				stored, err := scanItem(tx.QueryRow(ctx, `SELECT `+itemCols+itemFrom("$2")+` WHERE i.id = $1`, id, producer))
-				if err != nil {
-					return err
-				}
-				if !in.Allow(stored) {
-					out = stored
-					return nil
-				}
-			}
-			if _, err := tx.Exec(ctx, `UPDATE inbox_items SET kind = $2, title = $3, summary = $4, ref = $5, assignee_subjects = $6, assignee_roles = $7, priority = $8, due_at = $9,
-				actions = $10, entities = $11, sources = $12, unverified_citations = $13, knowledge_sources = $14, unlisted_citations = $15, version = version + 1, updated_at = now() WHERE id = $1`,
-				id, in.Kind, in.Title, in.Summary, ref, in.Assignees.Subjects, in.Assignees.Roles, in.Priority, in.DueAt, actions, entities, sources, unverified, knowledge, unlisted); err != nil {
-				return err
-			}
-		}
-		out, err = scanItem(tx.QueryRow(ctx, `SELECT `+itemCols+itemFrom("$2")+` WHERE i.id = $1`, id, producer))
-		return err
-	})
+	}
+	out, err = scanItem(tx.QueryRow(ctx, `SELECT `+itemCols+itemFrom("$2")+` WHERE i.id = $1`, id, producer))
 	return out, created, err
 }
 

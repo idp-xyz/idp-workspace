@@ -65,6 +65,15 @@ func (s *Store) PriorInvocation(ctx context.Context, tenant, subject, key string
 // RecordInvocation stores an invocation. A concurrent request with the same key loses: the stored
 // one is returned instead (replayed = true).
 func (s *Store) RecordInvocation(ctx context.Context, tenant string, v workspace.Invocation, key, requestHash string) (out *workspace.Invocation, replayed bool, err error) {
+	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		out, replayed, err = recordInvocation(ctx, tx, tenant, v, key, requestHash)
+		return err
+	})
+	return out, replayed, err
+}
+
+// recordInvocation is RecordInvocation in a transaction of the caller's.
+func recordInvocation(ctx context.Context, tx pgx.Tx, tenant string, v workspace.Invocation, key, requestHash string) (out *workspace.Invocation, replayed bool, err error) {
 	target, _ := json.Marshal(v.Target)
 	var perr []byte
 	if v.Error != nil { // a message may hold what the member wrote (an executionId): it is cut to what the contract's Problem holds, and what jsonb refuses goes (D92)
@@ -87,28 +96,25 @@ func (s *Store) RecordInvocation(ctx context.Context, tenant string, v workspace
 	if v.ItemID != "" {
 		itemArg = v.ItemID
 	}
-	err = s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO action_invocations (id, tenant_id, workspace_id, subject, app, app_version, action, item_id, input_digest, target, status, result, error, idempotency_key, request_sha256)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) ON CONFLICT (tenant_id, subject, idempotency_key) DO NOTHING`,
-			v.ID, tenant, v.WorkspaceID, v.Subject, v.App, v.AppVersion, v.Action, itemArg, v.InputDigest, target, v.Status, result, perr, keyArg, requestHash)
-		if err != nil {
-			return err
+	tag, err := tx.Exec(ctx, `INSERT INTO action_invocations (id, tenant_id, workspace_id, subject, app, app_version, action, item_id, input_digest, target, status, result, error, idempotency_key, request_sha256)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) ON CONFLICT (tenant_id, subject, idempotency_key) DO NOTHING`,
+		v.ID, tenant, v.WorkspaceID, v.Subject, v.App, v.AppVersion, v.Action, itemArg, v.InputDigest, target, v.Status, result, perr, keyArg, requestHash)
+	if err != nil {
+		return nil, false, err
+	}
+	if tag.RowsAffected() == 1 {
+		if err := insertRunFiles(ctx, tx, tenant, v); err != nil {
+			return nil, false, err
 		}
-		if tag.RowsAffected() == 1 {
-			if err := insertRunFiles(ctx, tx, tenant, v); err != nil {
-				return err
-			}
+	}
+	id := v.ID
+	if tag.RowsAffected() == 0 {
+		replayed = true
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM action_invocations WHERE subject = $1 AND idempotency_key = $2`, v.Subject, key).Scan(&id); err != nil {
+			return nil, false, err
 		}
-		id := v.ID
-		if tag.RowsAffected() == 0 {
-			replayed = true
-			if err := tx.QueryRow(ctx, `SELECT id::text FROM action_invocations WHERE subject = $1 AND idempotency_key = $2`, v.Subject, key).Scan(&id); err != nil {
-				return err
-			}
-		}
-		out, err = scanInvocation(tx.QueryRow(ctx, `SELECT `+invocationCols+` FROM action_invocations WHERE id = $1`, id))
-		return err
-	})
+	}
+	out, err = scanInvocation(tx.QueryRow(ctx, `SELECT `+invocationCols+` FROM action_invocations WHERE id = $1`, id))
 	return out, replayed, err
 }
 

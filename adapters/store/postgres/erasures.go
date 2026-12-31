@@ -29,7 +29,7 @@ var IdempotencyKeyRE = regexp.MustCompile(`^[A-Za-z0-9_.:-]{8,200}$`)
 func ErasedMarker(erasureID string) string { return "erased-" + erasureID[:8] }
 
 // ErasureDomains are the purge domains, in order; "verify" is the last.
-var ErasureDomains = []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "references", "invocations", "verify"}
+var ErasureDomains = []string{"files", "inbox", "marks", "contexts", "connections", "jobs", "audit", "references", "invocations", "schedules", "verify"}
 
 // MaxErasureAttempts is how many times an erasure is tried: while it still retries it is pending; after the last attempt it is failed, for good,
 // with its reasons in its domains, for an operator (a new request for the subject then makes a new erasure).
@@ -175,9 +175,9 @@ func (e *Eraser) RequestErasure(ctx context.Context, tenant, subject, reason, by
 	return &row.Erasure, created, nil
 }
 
-// ApproveErasure is the second pair of eyes: another eraser than the requester. In this transaction the subject's runs get a tombstone (the
-// run follower cannot create their items again) and the erasure becomes pending; the purge is the worker's. An erasure that was already
-// approved comes back as it is; the requester approving their own is a CONFLICT.
+// ApproveErasure is the second pair of eyes: another eraser than the requester. In this transaction the subject's schedules stop and their grant is used no
+// more (D129), the subject's runs get a tombstone (the run follower cannot create their items again) and the erasure becomes pending; the purge is the
+// worker's. An erasure that was already approved comes back as it is; the requester approving their own is a CONFLICT.
 func (e *Eraser) ApproveErasure(ctx context.Context, tenant, id, by string) (*workspace.Erasure, error) {
 	if err := e.needKeys(); err != nil {
 		return nil, err
@@ -209,6 +209,9 @@ func (e *Eraser) ApproveErasure(ctx context.Context, tenant, id, by string) (*wo
 		}
 		if by == string(plain) {
 			return fail("CONFLICT", "the subject of an erasure cannot approve it")
+		}
+		if err := e.stopSchedules(ctx, tx, tenant, id, string(plain)); err != nil {
+			return err
 		}
 		if err := tombstoneSubject(ctx, tx, tenant, id, string(plain)); err != nil {
 			return err
@@ -445,6 +448,7 @@ var purgeDomains = []purgeDomain{
 			WHERE subject = $1`, p.subject, p.marker, tombstoneInvocation)
 		return int(tag.RowsAffected()), err
 	}},
+	{"schedules", purgeSchedulesOf},
 }
 
 // verifyExcluded are the tables the verification does not read, and why: the record of the processing (an HMAC), the memberships (they
@@ -606,7 +610,14 @@ func (e *Eraser) PurgeErasure(ctx context.Context, tenant, id string) error {
 		if row.Domains[dom.name].Status == "done" {
 			continue
 		}
-		err := e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
+		var err error
+		if dom.name == "schedules" { // nothing is locked while the identity provider is asked
+			err = e.revokeGrants(ctx, p)
+		}
+		if err != nil {
+			return e.failErasure(ctx, tenant, id, dom.name, err)
+		}
+		err = e.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 			n, err := dom.run(ctx, e, tx, p)
 			if err != nil {
 				return err
@@ -699,8 +710,9 @@ func (s *Store) SubjectErased(ctx context.Context, tenant, subject string) (bool
 		return false, nil
 	}
 	var erased bool
-	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM erasures WHERE subject_hmac = $1 AND status <> 'awaiting_approval')`, s.Keys.HMAC(tenant, "subject", subject)).Scan(&erased)
+	err := s.InTenant(ctx, tenant, func(tx pgx.Tx) (err error) {
+		erased, err = s.erased(ctx, tx, tenant, subject)
+		return err
 	})
 	return erased, err
 }

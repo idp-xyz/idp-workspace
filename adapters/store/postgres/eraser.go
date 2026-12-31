@@ -34,6 +34,9 @@ type Eraser struct {
 	ErasureBackoff func(attempts int) time.Duration
 	// PersonTypes are the entity types whose id names a person (default member, employee, user, person): only such references to an erased subject are pseudonymized.
 	PersonTypes []string
+	// RevokeGrant has the identity provider take back every offline grant of a subject that is still there (D129); nil = this service cannot. An erasure
+	// does not end while there is one.
+	RevokeGrant func(ctx context.Context, tenant, subject string) error
 }
 
 // OpenEraser connects as the eraser login and verifies the role: it must be a member of idp_ws_eraser and able to neither bypass
