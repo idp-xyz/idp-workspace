@@ -41,6 +41,16 @@ describe('the entry in the shell', () => {
     expect(off.calls.filter((c) => /schedules/.test(c.path))).toEqual([]);
     await waitFor(() => expect(window.location.pathname).toBe('/'));
   });
+  it('off: neither the launcher nor an item from before leads to a page that is not there', async () => {
+    const svc = service({ me: { schedules: false }, apps: [app([action()])], inbox: [{ itemId: 'i', workspaceId: 'w1', producer: 'idp-workspace', externalRef: 'e', kind: 'notification', title: '晨报 — not run', summary: '',
+      ref: { system: 'app:orders', kind: 'schedule', id: ID(1) }, priority: 'normal', actions: [], entities: [], status: 'open', version: 1, createdAt: '', updatedAt: '' }] });
+    render(<App api={svc.api} />);
+    await screen.findByText('晨报');
+    expect(screen.queryByRole('button', { name: '打开定时任务' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '发起' }));
+    await screen.findByRole('form');
+    expect(screen.queryByRole('button', { name: '定时运行' })).toBeNull();
+  });
   it('opens the page at its address, one task at its own, and leaves the address with the page', async () => {
     const svc = service({ schedules: [schedule({ scheduleId: ID(2), name: '别的' }), schedule()] });
     window.history.replaceState(null, '', `/schedules/${ID(1)}`);
@@ -325,6 +335,22 @@ describe('while something runs', () => {
     expect(svc.of('GET', OWN)).toHaveLength(n);
     show(true);
     await pass(0);
+    expect(svc.of('GET', OWN)).toHaveLength(n + 1);
+  });
+  it('nor when it was opened in the background, or left while an answer was on its way', async () => {
+    show(false);
+    const svc = service({ schedules: running() });
+    await page(svc);
+    const n = svc.of('GET', OWN).length;
+    await pass(300_000);
+    expect(svc.of('GET', OWN)).toHaveLength(n);
+    let answer!: () => void;
+    svc.answer(`GET ${OWN}`, () => new Promise<Response>((r) => { answer = () => r(json({ schedules: running() })); }));
+    show(true);
+    await pass(0);
+    show(false);
+    answer();
+    await pass(300_000);
     expect(svc.of('GET', OWN)).toHaveLength(n + 1);
   });
   it('nothing is asked after the page was left', async () => {

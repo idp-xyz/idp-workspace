@@ -1,7 +1,9 @@
-/* The page of the scheduled tasks (ADR-0001 D133), loaded with it: the base components of styles.css (D64) put in their places. surfaceContrast.test.ts
-   judges its colours with those of the other pages */
+/* The pages of the scheduled tasks (ADR-0001 D133), the member's and the administrator's, loaded with them: the base components of styles.css (D64) put
+   in their places. surfaceContrast.test.ts judges its colours with those of the other pages */
 .schedules { display: grid; gap: 24px; }
 :is(.schedules, .consent) :is(h2, h3, p) { margin: 0; }
+/* a heading takes the keyboard so that it is read out; it is nothing to press */
+:is(.schedules, .consent) h2:focus-visible { outline: none; }
 .schedules h3 { font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
 :is(.consent, .schedule-list > li, .schedule-form) { box-sizing: border-box; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .schedules .actions, .consent .actions { margin: 4px 0 0; }
@@ -39,3 +41,7 @@
 .schedule-form .time button { padding: 4px 8px; }
 .schedule-form .zone { color: var(--ink); font-size: 14px; }
 .schedule-form .next { min-height: 22px; }
+
+/* the administrator's: a moment stays on one line; on a narrow screen the button takes two, so that the state beside it is seen */
+.table .when { white-space: nowrap; }
+@media (max-width: 720px) { .table button.hold { width: calc(5em + 18px); white-space: normal; } }

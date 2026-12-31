@@ -31,7 +31,7 @@ describe('the administrator\'s view', () => {
   it('says who, in which state, when and how often', async () => {
     await open(service({ me: { roles: ['ws-admin'] }, admin: view() }));
     await screen.findByRole('heading', { name: '所有定时任务' });
-    expect(rows(0)).toEqual([['zoe', '有效', '2', '5', '暂停此人的定时任务'], ['a/b c', '已失效 管理员已暂停', '0', '0', '恢复']]);
+    expect(rows(0)).toEqual([['zoe', '有效', '2', '5', '暂停此人的定时任务'], ['a/b c', '已失效 已暂停', '0', '0', '恢复']]);
     expect(rows(1)).toEqual([['zoe', 'Ops', 'orders / order.review', '启用中', '2027年1月1日 周五 00:00', '12月31日 周四 08:00 已完成', '0', '5'], ['a/b c', '别的工作空间', 'orders / order.late', '已暂停：连续失败', '—', '12月30日 周三 08:00 失败', '3', '1']]);
   });
   it('has a word for every reason of the contract', () => {

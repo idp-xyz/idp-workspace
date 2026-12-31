@@ -135,6 +135,13 @@ describe('the consent comes back', () => {
     expect(again.of('GET', OWN).length).toBeGreaterThan(0);
     await waitFor(() => expect(window.location.pathname).toBe('/schedules'));
   });
+  it('is not finished when the service has no scheduled tasks', async () => {
+    const svc = service({ me: { schedules: false } });
+    open(svc);
+    await screen.findByText('收件箱是空的。');
+    expect(svc.calls.filter((c) => /schedules/.test(c.path))).toEqual([]);
+    await waitFor(() => expect(window.location.pathname).toBe('/'));
+  });
   it('an administrator\'s stop is told with it', async () => {
     const svc = service();
     svc.answer(`POST ${FINISH}`, json({ ...ACTIVE, held: true }));

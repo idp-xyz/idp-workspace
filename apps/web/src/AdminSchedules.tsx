@@ -4,6 +4,7 @@ import { lookup } from './classes.ts';
 import { allSchedules, holdMember } from './schedulesApi.ts';
 import { momentWords } from './scheduleTime.ts';
 import { GRANT_CLASS, GRANT_WORD, firingState, scheduleError } from './scheduleWords.ts';
+import './schedules.css';
 import type { ScheduleAdminView, ScheduleMember, Workspace } from './types.ts';
 
 // What an administrator sees of the scheduled tasks (ADR-0001 D132, D133): who, in which state, when and how often. The service gives neither names nor
@@ -53,10 +54,10 @@ export default function AdminSchedules({ api, workspaces, confirm, notify }: Adm
             {view.members.map((m) => (
               <tr key={m.subject}>
                 <td>{m.subject}</td>
-                <td><span className={lookup(GRANT_CLASS, m.grant, 'state')}>{lookup(GRANT_WORD, m.grant, '状态不明')}</span>{m.held && <> <span className="state warn">管理员已暂停</span></>}</td>
+                <td><span className={lookup(GRANT_CLASS, m.grant, 'state')}>{lookup(GRANT_WORD, m.grant, '状态不明')}</span>{m.held && <> <span className="state warn">已暂停</span></>}</td>
                 <td>{m.active}</td>
                 <td>{m.started}</td>
-                <td className="actions"><button className={m.held ? 'secondary' : 'ghost danger'} aria-label={`${m.held ? '恢复' : '暂停'} ${m.subject} 的定时任务`} aria-disabled={busy !== ''} onClick={() => { if (!busy) void hold(m); }}>{m.held ? '恢复' : '暂停此人的定时任务'}</button></td>
+                <td className="actions"><button className={m.held ? 'secondary' : 'ghost danger hold'} aria-label={`${m.held ? '恢复' : '暂停'} ${m.subject} 的定时任务`} aria-disabled={busy !== ''} onClick={() => { if (!busy) void hold(m); }}>{m.held ? '恢复' : '暂停此人的定时任务'}</button></td>
               </tr>
             ))}
           </tbody>
@@ -76,8 +77,8 @@ export default function AdminSchedules({ api, workspaces, confirm, notify }: Adm
                   <td>{placeOf(s.workspaceId)}</td>
                   <td>{s.app} / {s.action}</td>
                   <td><span className={s.status === 'active' ? 'state done' : s.pausedCode ? 'state warn' : 'state'}>{s.status === 'active' ? '启用中' : `已暂停${s.pausedCode ? `：${lookup(WHY, s.pausedCode, '原因不明')}` : ''}`}</span></td>
-                  <td>{s.nextDue ? momentWords(s.nextDue) : '—'}</td>
-                  <td>{s.lastDue ? momentWords(s.lastDue) : '—'}{last && <> <span className={last.tone}>{last.word}</span></>}</td>
+                  <td className="when">{s.nextDue ? momentWords(s.nextDue) : '—'}</td>
+                  <td><span className="when">{s.lastDue ? momentWords(s.lastDue) : '—'}</span>{last && <> <span className={last.tone}>{last.word}</span></>}</td>
                   <td>{s.failures}</td>
                   <td>{s.started}</td>
                 </tr>

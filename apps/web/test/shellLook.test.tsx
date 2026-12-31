@@ -83,7 +83,7 @@ describe('the launcher', () => {
 /** every class these pages write; one that is not here came from somewhere else */
 const CLASSES = new Set(['actions', 'active', 'admin', 'attached', 'awaiting', 'error', 'file-chip', 'file-pick', 'file-problems', 'chat-item', 'chat-item-meta', 'chat-item-title', 'chat-list', 'chat-side', 'chat-side-head', 'cite', 'closed', 'connection-list', 'connections', 'count', 'danger', 'deleting', 'done', 'empty', 'entity', 'failed', 'field', 'ghost', 'head', 'idle',
   'inbox', 'inbox-bar', 'inbox-filters', 'inbox-view', 'item', 'item-head', 'kb-docs', 'kind', 'launch', 'launch-form', 'launch-head', 'launcher', 'lead', 'link', 'md', 'memory', 'memory-bar', 'meta', 'mono', 'muted', 'ok', 'p-high', 'p-normal', 'p-urgent', 'primary-wide', 'prio', 'read', 'reason',
-  'reports', 'reviewer', 'row', 'running', 'bar', 'check', 'chip', 'choices', 'consent', 'firing', 'focus', 'history', 'more', 'next', 'presets', 'schedule-form', 'schedule-list', 'schedules', 'time', 'what', 'when', 'wide', 'zone', 'scope', 'secondary', 'state', 'status', 'summary', 'surface-sr', 'table', 'tabs', 'text', 'title', 'unread', 'uri', 'warn', 'label']);
+  'reports', 'reviewer', 'row', 'running', 'bar', 'check', 'chip', 'choices', 'consent', 'firing', 'focus', 'history', 'hold', 'more', 'next', 'presets', 'schedule-form', 'schedule-list', 'schedules', 'time', 'what', 'when', 'wide', 'zone', 'scope', 'secondary', 'state', 'status', 'summary', 'surface-sr', 'table', 'tabs', 'text', 'title', 'unread', 'uri', 'warn', 'label']);
 /** the attributes that hold a string of data by design: names, tips and what is typed or sent back */
 const WORDS = ['aria-label', 'title', 'value', 'placeholder'];
 

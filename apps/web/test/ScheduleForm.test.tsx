@@ -198,6 +198,22 @@ describe('a refusal, and no answer', () => {
       p.unmount();
     }
   });
+  it('sent twice before the answer, it is sent once, by the button as by the Enter key', async () => {
+    const svc = service();
+    let answer!: () => void;
+    svc.answer(`POST ${OWN}`, () => new Promise<Response>((r) => { answer = () => r(refusal(503, 'HTTP_503', '')); }));
+    await filled(svc);
+    const button = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement, form = button.closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(posts(svc)).toHaveLength(1));
+    expect(button.disabled).toBe(true);
+    fireEvent.submit(form);
+    answer();
+    await screen.findByRole('alert');
+    expect(button.disabled).toBe(false);
+    expect(posts(svc)).toHaveLength(1);
+  });
   it('a second try has the key of the first, so that there is one task', async () => {
     const svc = service();
     svc.answer(`POST ${OWN}`, offline());
