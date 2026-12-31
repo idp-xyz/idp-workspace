@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError } from './api.ts';
 import { friendly, isGone } from './errors.ts';
@@ -32,7 +32,7 @@ export interface Field {
 }
 
 /** what the member has put into a field: the uploaded files of a file field */
-type Value = string | boolean | MemberFile[];
+export type Value = string | boolean | MemberFile[];
 const filesIn = (v: Value | undefined): MemberFile[] => (Array.isArray(v) ? v : []);
 
 const LONG_TEXT = /message|prompt|question|text|content|code|body|note|description/i;
@@ -94,6 +94,24 @@ export function buildInput(fields: Field[], values: Record<string, Value>): Reco
   return input;
 }
 
+/** the actions a member can have run at set times (D133): the app says which, and what needs a file cannot, for the member is away */
+export const schedulable = (a: ActionContract): boolean => a.schedulable === true && !fieldsOf(a.input).some((f) => f.kind === 'file' && f.required);
+
+/** what the member had typed for an action, taken over by the form of a scheduled task */
+export interface ScheduleDraft { app: string; action: string; values: Record<string, Value> }
+
+/** the member's roles in a workspace: undefined until they are known, null when they cannot be (the server decides then) */
+export function useRoles(api: Api, ws: Workspace): string[] | null | undefined {
+  const [roles, setRoles] = useState<string[] | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    setRoles(undefined);
+    api.workspace(ws.name).then((w) => { if (live) setRoles(w.roles); }).catch(() => { if (live) setRoles(null); });
+    return () => { live = false; };
+  }, [api, ws]);
+  return roles;
+}
+
 export interface LauncherProps {
   api: Api;
   ws: Workspace;
@@ -103,14 +121,7 @@ export interface LauncherProps {
 }
 
 export function Launcher({ api, ws, apps, confirm, notify }: LauncherProps) {
-  // the member's roles in this workspace; until they are known nothing is offered
-  const [roles, setRoles] = useState<string[] | null | undefined>(undefined);
-  useEffect(() => {
-    let live = true;
-    setRoles(undefined);
-    api.workspace(ws.name).then((w) => { if (live) setRoles(w.roles); }).catch(() => { if (live) setRoles(null); });
-    return () => { live = false; };
-  }, [api, ws]);
+  const roles = useRoles(api, ws); // until they are known nothing is offered
   if (roles === undefined) return <p className="muted">正在读取你在本工作空间的角色…</p>;
   const offered = apps.flatMap((app) => launchable(app, roles).map((contract) => ({ app, contract })));
   if (offered.length === 0) return <p className="empty">已安装的应用里没有可以直接发起的动作。</p>;
@@ -229,32 +240,36 @@ function FileInput({ field, files, problems, limit, uploading, disabled, onPick,
   );
 }
 
-function FieldInput({ field, value, onChange }: { field: Field; value: Value | undefined; onChange(v: string | boolean): void }) {
+/** problem: what is wrong with the value, for a form that checks before it sends */
+export function FieldInput({ field, value, onChange, problem }: { field: Field; value: Value | undefined; onChange(v: string | boolean): void; problem?: string }) {
+  const id = useId();
+  const about = { 'aria-label': field.label, ...(problem ? { 'aria-invalid': true, 'aria-describedby': id } : {}) };
   const text = typeof value === 'string' ? value : '';
   let control;
   switch (field.kind) {
     case 'textarea':
     case 'json':
-      control = <textarea aria-label={field.label} rows={field.kind === 'json' ? 3 : 4} placeholder={field.kind === 'json' ? 'JSON' : undefined} value={text} onChange={(e) => onChange(e.target.value)} />;
+      control = <textarea {...about} rows={field.kind === 'json' ? 3 : 4} placeholder={field.kind === 'json' ? 'JSON' : undefined} value={text} onChange={(e) => onChange(e.target.value)} />;
       break;
     case 'boolean':
-      control = <input type="checkbox" aria-label={field.label} checked={value === true} onChange={(e) => onChange(e.target.checked)} />;
+      control = <input type="checkbox" {...about} checked={value === true} onChange={(e) => onChange(e.target.checked)} />;
       break;
     case 'select':
       control = (
-        <select aria-label={field.label} value={text} onChange={(e) => onChange(e.target.value)}>
+        <select {...about} value={text} onChange={(e) => onChange(e.target.value)}>
           <option value="">—</option>
           {field.options!.map((o) => <option key={o} value={o}>{o}</option>)}
         </select>
       );
       break;
     default:
-      control = <input type={field.kind === 'text' ? 'text' : 'number'} step={field.kind === 'integer' ? 1 : 'any'} aria-label={field.label} value={text} onChange={(e) => onChange(e.target.value)} />;
+      control = <input type={field.kind === 'text' ? 'text' : 'number'} step={field.kind === 'integer' ? 1 : 'any'} {...about} value={text} onChange={(e) => onChange(e.target.value)} />;
   }
   return (
     <label className="field">
       <span>{field.label}{field.required ? ' *' : ''}</span>
       {control}
+      {problem && <small id={id} className="error">{problem}</small>}
       {field.hint && <small className="muted">{field.hint}</small>}
     </label>
   );

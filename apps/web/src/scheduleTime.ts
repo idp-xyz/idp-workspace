@@ -24,6 +24,8 @@ export function hereZone(): string {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return isZone(tz) ? tz : 'UTC';
 }
+/** the zones a member can choose from: those the browser knows, the ones first that are asked for */
+export const zoneList = (...first: string[]): string[] => [...new Set([...first, 'UTC', ...Intl.supportedValuesOf('timeZone')])].filter((tz) => ZONE.test(tz));
 /** two names may stand for one zone, as Asia/Calcutta and Asia/Kolkata do */
 const canonical = (tz: string): string => { try { return clockOf(tz).resolvedOptions().timeZone; } catch { return tz; } };
 export const isHere = (tz: string): boolean => canonical(tz) === canonical(hereZone());

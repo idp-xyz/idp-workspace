@@ -40,8 +40,8 @@ export function pausedWords(s: Pick<Schedule, 'status' | 'pausedCode'>): string 
   return `${lookup(PAUSED_WHY, s.pausedCode, '它被暂停了')}。${lookup(PAUSED_DO, s.pausedCode, '点“恢复”试试；还不行，请联系管理员。')}`;
 }
 
-const STATUS: Record<string, string> = { due: '等待开始', starting: '正在启动', running: '运行中', done: '已完成', skipped: '没有运行', failed: '失败' };
-export const FIRING_CLASS: Record<string, string> = { due: 'state running', starting: 'state running', running: 'state running', done: 'state done', skipped: 'state warn', failed: 'state failed' };
+export const STATUS: Record<string, string> = { due: '等待开始', starting: '正在启动', running: '运行中', done: '已完成', skipped: '没有运行', failed: '失败' };
+const FIRING_CLASS: Record<string, string> = { due: 'state running', starting: 'state running', running: 'state running', done: 'state done', skipped: 'state warn', failed: 'state failed' };
 /** why a firing ended as it did, besides what pauses a schedule */
 export const FIRING_WHY: Record<string, string> = {
   missed: '那时服务不可用，错过了', still_running: '上一次还没有结束', limit: '最近 24 小时的运行次数用完了', busy: '一小时内没有等到空位', held: '管理员停用了定时任务',
@@ -50,11 +50,14 @@ export const FIRING_WHY: Record<string, string> = {
 };
 /** a firing goes on until it is one of done, skipped and failed; one that waits for the member's confirmation goes on */
 export const goesOn = (f: Pick<ScheduleFiring, 'status'> | undefined): boolean => f?.status === 'due' || f?.status === 'starting' || f?.status === 'running';
-export const statusWords = (status: string | undefined): string => lookup(STATUS, status, '状态不明');
+/** how a firing stands: a word with its tint, and why */
+export function firingState(f: Pick<ScheduleFiring, 'status' | 'code'>): { word: string; tone: string; why: string } {
+  if (f.status === 'done' && f.code === 'cancelled') return { word: '已取消', tone: 'state', why: '' };
+  return { word: lookup(STATUS, f.status, '状态不明'), tone: lookup(FIRING_CLASS, f.status, 'state'), why: lookup(FIRING_WHY, f.code) };
+}
 export function firingWords(f: Pick<ScheduleFiring, 'status' | 'code'>): string {
-  const why = lookup(FIRING_WHY, f.code);
-  if (f.status === 'done' && f.code === 'cancelled') return why;
-  return why ? `${statusWords(f.status)}：${why}` : statusWords(f.status);
+  const { word, why } = firingState(f);
+  return why ? `${word}：${why}` : word;
 }
 
 /** why a call about scheduled tasks was refused, in the member's words; what: what was tried */

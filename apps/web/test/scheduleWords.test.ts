@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../src/api.ts';
-import { FIRING_WHY, PAUSED_DO, PAUSED_WHY, consentError, firingWords, goesOn, pausedWords, ruleWords, scheduleError, statusWords, waitsForConsent } from '../src/scheduleWords.ts';
+import { FIRING_WHY, PAUSED_DO, PAUSED_WHY, consentError, firingState, firingWords, goesOn, pausedWords, ruleWords, scheduleError, waitsForConsent } from '../src/scheduleWords.ts';
 import type { Schedule, ScheduleFiring, ScheduleRule } from '../src/types.ts';
 
 const repo = (p: string) => readFileSync(join(process.cwd(), '../..', p), 'utf8');
@@ -50,12 +50,13 @@ describe('the codes of the contract', () => {
     const { status, code } = defs.ScheduleFiring.properties;
     expect(Object.keys(FIRING_WHY).sort()).toEqual([...code.enum].sort());
     for (const s of status.enum) {
-      expect(statusWords(s)).not.toBe('状态不明');
+      expect(firingState({ status: s } as ScheduleFiring)).not.toMatchObject({ word: '状态不明' });
+      expect(firingState({ status: s } as ScheduleFiring).tone, s).toMatch(/^state \w+$/);
       for (const c of code.enum) expect(firingWords({ status: s, code: c } as ScheduleFiring)).not.toMatch(LATIN);
     }
     expect(status.enum.filter((s) => goesOn({ status: s } as ScheduleFiring))).toEqual(['due', 'starting', 'running']);
     expect(firingWords({ status: 'done' })).toBe('已完成');
-    expect(firingWords({ status: 'done', code: 'cancelled' })).toBe('你取消了');
+    expect(firingWords({ status: 'done', code: 'cancelled' })).toBe('已取消');
     expect(firingWords({ status: 'skipped', code: 'still_running' })).toBe('没有运行：上一次还没有结束');
     expect(firingWords({ status: 'failed', code: 'run_failed' })).toBe('失败：运行出错');
   });

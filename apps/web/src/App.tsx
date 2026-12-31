@@ -18,6 +18,8 @@ import { KnowledgeDocument } from './KnowledgeDocument.tsx';
 import { MemoryView } from './Memory.tsx';
 import { MyKnowledge } from './MyKnowledge.tsx';
 import type { KnowledgeActions } from './Sources.tsx';
+import { onDemand } from './onDemand.tsx';
+import { CONSENT_PATH, readConsent, schedulePath, schedulesOfPath } from './schedulePath.ts';
 import { LEVEL_CLASS, lookup } from './classes.ts';
 import { friendly } from './errors.ts';
 import { InboxList } from './inboxList.ts';
@@ -25,6 +27,8 @@ import { backoff } from './retry.ts';
 import { useTheme } from './theme.ts';
 import type { ShellUI } from './bridgeHandlers.ts';
 import type { InboxItem, InstalledApp, KbBase, KbLocator, Me, Workspace } from './types.ts';
+
+const Schedules = onDemand(() => import('./Schedules.tsx')); // D133: most members open it seldom
 
 const session = () => JSON.parse(sessionStorage.getItem('idp-workspace.session') ?? '{}') as { refreshToken?: string; idToken?: string; expiresAt?: number };
 
@@ -54,7 +58,12 @@ export function App(props: { api?: Api }) {
   const [oauth, setOauth] = useState<OAuthParams | null>(() => readCallback(window.location, sessionStorage));
   const [connFocus, setConnFocus] = useState<string | undefined>(() => connectionsOfPath(window.location.pathname)?.id);
   const [connectionsOn, setConnectionsOn] = useState<boolean | null>(null);
-  const [view, setView] = useState<string>(() => (connectionsOfPath(window.location.pathname) ? '@connections' : 'inbox'));
+  // scheduled tasks (D129, D133): the identity provider's redirect lands on /schedules/callback; a path /schedules[/id] opens the page
+  const [consent, setConsent] = useState(() => readConsent(window.location, sessionStorage));
+  const [ready, setReady] = useState<unknown>(null); // another value for every token that /v1/me has not refused
+  const [schedFocus, setSchedFocus] = useState<string | undefined>(() => schedulesOfPath(window.location.pathname)?.id);
+  const [schedulesOn, setSchedulesOn] = useState<boolean | null>(null);
+  const [view, setView] = useState<string>(() => (connectionsOfPath(window.location.pathname) ? '@connections' : schedulesOfPath(window.location.pathname) ? '@schedules' : 'inbox'));
   // the conversation the member asked to open from the inbox (D22): its idp-host thread
   const [openThread, setOpenThread] = useState<string | null>(null);
   const [theme, setTheme] = useTheme();
@@ -73,7 +82,8 @@ export function App(props: { api?: Api }) {
   // access token fresh with the refresh token until it no longer works
   // the redirect's query holds the authorization code: out of the address bar and the history at once (the shell has it in memory)
   useEffect(() => {
-    if (window.location.pathname === CALLBACK_PATH && window.location.search) window.history.replaceState(null, '', CALLBACK_PATH);
+    const p = window.location.pathname;
+    if ((p === CALLBACK_PATH || p === CONSENT_PATH) && window.location.search) window.history.replaceState(null, '', p);
   }, []);
   const keep = useCallback((t: Tokens) => {
     api.signIn(t.accessToken);
@@ -115,11 +125,12 @@ export function App(props: { api?: Api }) {
     if (to) window.location.assign(to);
   };
   useEffect(() => {
-    if (!token) { setMe(null); setMemoryOn(null); setConnectionsOn(null); setKnowledgeOn(null); setBases([]); return; }
+    if (!token) { setMe(null); setMemoryOn(null); setConnectionsOn(null); setKnowledgeOn(null); setSchedulesOn(null); setReady(null); setBases([]); return; }
     api.me().then((m) => {
-      setMe(m); setMemoryOn(Boolean(m.memory)); setConnectionsOn(Boolean(m.connections)); setKnowledgeOn(Boolean(m.knowledge));
+      setMe(m); setMemoryOn(Boolean(m.memory)); setConnectionsOn(Boolean(m.connections)); setKnowledgeOn(Boolean(m.knowledge)); setSchedulesOn(Boolean(m.schedules)); setReady(m);
+      if (!m.schedules) setConsent(null);
       if (m.knowledge) api.knowledgeBases().then(setBases).catch(() => setBases([])); // a member who manages no base gets an empty list
-    }).catch(() => { setMemoryOn(false); setConnectionsOn(false); setKnowledgeOn(false); });
+    }).catch((e) => { setMemoryOn(false); setConnectionsOn(false); setKnowledgeOn(false); setSchedulesOn((v) => v ?? false); if (!(e instanceof ApiError && e.status === 401)) setReady(e); });
     setError(null); // a new sign-in starts clean: errors of an earlier token are not this session's
     api.workspaces().then((list) => {
       setWorkspaces(list);
@@ -161,28 +172,31 @@ export function App(props: { api?: Api }) {
     return () => abort.abort();
   }, [api, ws, token]);
 
-  // the address follows the page: the connected-services page has its own path (and a connection's own page), every other view the root
+  // the address follows the page: the connected services and the scheduled tasks have their own paths (and one of them its own), every other view the root
   useEffect(() => {
-    if (!token || oauth) return;
+    if (!token || oauth || consent) return;
     const p = window.location.pathname;
-    if (view === '@connections') {
-      const want = connFocus ? connectionPath(connFocus) : CONNECTIONS_PATH;
-      if (p !== want) window.history.replaceState(null, '', want);
-    } else if (connectionsOfPath(p) || p === CALLBACK_PATH) window.history.replaceState(null, '', '/');
-  }, [token, oauth, view, connFocus]);
+    const want = view === '@connections' ? (connFocus ? connectionPath(connFocus) : CONNECTIONS_PATH) : view === '@schedules' ? schedulePath(schedFocus)
+      : connectionsOfPath(p) || schedulesOfPath(p) || p === CALLBACK_PATH ? '/' : p;
+    if (p !== want) window.history.replaceState(null, '', want);
+  }, [token, oauth, consent, view, connFocus, schedFocus]);
   // a path that names the page when the workspace has none shows the inbox
   useEffect(() => { if (connectionsOn === false && view === '@connections') setView('inbox'); }, [connectionsOn, view]);
+  useEffect(() => { if (schedulesOn === false && view === '@schedules') setView('inbox'); }, [schedulesOn, view]);
   const connectionTitle = useCallback(async (id: string) => (await api.connections()).find((c) => c.id === id)?.title, [api]);
   const openDocument = useCallback((id: string, where?: string, locator?: KbLocator) => setKbDoc({ id, where, locator, back: view === '@kbdoc' ? 'inbox' : view }), [view]);
   const knowledgeActions: KnowledgeActions | undefined = useMemo(() => knowledgeOn ? {
     open: (id, where, locator) => { openDocument(id, where, locator); setView('@kbdoc'); },
     report: async (id, where, text) => { await api.reportKnowledge(id, where ? { where, text } : { text }); },
   } : undefined, [knowledgeOn, openDocument, api]);
+  const showThread = useCallback((id: string) => { setOpenThread(id); setView('@chat'); }, []);
+  const onReturned = useCallback(() => { setConsent(null); setView('@schedules'); }, []);
   const finishOAuth = useCallback((path: string) => { clearCallback(sessionStorage); setOauth(null); window.location.assign(path); }, []);
 
   if (!token) return <SignIn devMode={devMode} oidc={oidc} error={error} onToken={(t) => { api.signIn(t); setToken(api.token); }} />;
   const open = items.filter((i) => i.status === 'open' && !i.archivedAt).length;
   const current = apps.find((a) => a.manifest.name === view);
+  const page = !oauth && !consent; // a consent that has come back is finished first
   const canChat = chatAgents(apps, null).length > 0;
   // a run's inbox item opens the conversation it belongs to; the run names its thread
   const openConversation = async (runId: string) => {
@@ -190,8 +204,7 @@ export function App(props: { api?: Api }) {
     try {
       const run = await api.run(ws.name, runId);
       if (!run.threadId) { notify('这次运行不属于任何对话', 'error'); return; }
-      setOpenThread(run.threadId);
-      setView('@chat');
+      showThread(run.threadId);
     } catch (e) {
       notify(friendly(e, '打开对话失败'), 'error');
     }
@@ -215,6 +228,7 @@ export function App(props: { api?: Api }) {
         {knowledgeOn && managed.length > 0 && <button aria-current={view === '@kbadmin' ? 'page' : undefined} onClick={() => setView('@kbadmin')}>知识库管理</button>}
         {memoryOn && <button aria-current={view === '@memory' ? 'page' : undefined} onClick={() => setView('@memory')}>记忆</button>}
         {connectionsOn && <button aria-current={view === '@connections' ? 'page' : undefined} onClick={() => { setConnFocus(undefined); setView('@connections'); }}>已连接的服务</button>}
+        {schedulesOn && <button aria-current={view === '@schedules' ? 'page' : undefined} onClick={() => { setSchedFocus(undefined); setView('@schedules'); }}>定时任务</button>}
         {me?.roles.includes('ws-admin') && <button aria-current={view === '@admin' ? 'page' : undefined} onClick={() => setView('@admin')}>管理</button>}
         {apps.filter((a) => a.manifest.entry).map((a) => (
           <button key={a.manifest.name} aria-current={view === a.manifest.name ? 'page' : undefined} onClick={() => setView(a.manifest.name)}>{a.manifest.title}</button>
@@ -225,18 +239,19 @@ export function App(props: { api?: Api }) {
         <div className="page">
         {error && <p className="error" role="alert">{error}</p>}
         {oauth && <ConnectionCallback api={api} params={oauth} titleOf={connectionTitle} go={finishOAuth} />}
-        {!oauth && !ws && me && <p className="muted">你还不属于任何工作空间。</p>}
-        {!oauth && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => { inbox.current?.changed(it.itemId); setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x)); }} onOpenRun={canChat ? openConversation : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
-        {!oauth && ws && view === '@launch' && <Launcher api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} />}
-        {!oauth && knowledgeOn && view === '@mykb' && <MyKnowledge api={api} confirm={ui.confirm} notify={notify} onOpen={(id) => { openDocument(id); setView('@kbdoc'); }} />}
-        {!oauth && knowledgeOn && managed.length > 0 && view === '@kbadmin' && <KnowledgeAdmin api={api} bases={bases} confirm={ui.confirm} notify={notify} onOpen={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} />}
-        {!oauth && knowledgeOn && view === '@kbdoc' && kbDoc && <KnowledgeDocument key={`${kbDoc.id}|${kbDoc.where ?? ''}|${JSON.stringify(kbDoc.locator ?? null)}`} api={api} documentId={kbDoc.id} where={kbDoc.where} locator={kbDoc.locator} notify={notify} onBack={() => setView(kbDoc.back)} />}
-        {!oauth && memoryOn && view === '@memory' && <MemoryView api={api} confirm={ui.confirm} notify={notify} />}
-        {!oauth && connectionsOn && view === '@connections' && <ConnectionsView api={api} confirm={ui.confirm} notify={notify} focus={connFocus} />}
-        {!oauth && view === '@admin' && me?.roles.includes('ws-admin') && <Admin api={api} workspaces={workspaces} current={ws} notify={notify} onWorkspaces={() => api.workspaces().then(setWorkspaces).catch(() => {})} />}
+        {page && !ws && me && <p className="muted">你还不属于任何工作空间。</p>}
+        {page && ws && view === 'inbox' && <Inbox api={api} ws={ws} items={items} apps={apps} confirm={ui.confirm} notify={notify} onChanged={(it) => { inbox.current?.changed(it.itemId); setItems((cur) => cur.map((x) => x.itemId === it.itemId ? it : x)); }} onOpenRun={canChat ? openConversation : undefined} knowledge={knowledgeOn === true} onOpenDocument={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} knowledgeActions={knowledgeActions} />}
+        {page && ws && view === '@launch' && <Launcher api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} />}
+        {page && knowledgeOn && view === '@mykb' && <MyKnowledge api={api} confirm={ui.confirm} notify={notify} onOpen={(id) => { openDocument(id); setView('@kbdoc'); }} />}
+        {page && knowledgeOn && managed.length > 0 && view === '@kbadmin' && <KnowledgeAdmin api={api} bases={bases} confirm={ui.confirm} notify={notify} onOpen={(id, where) => { openDocument(id, where); setView('@kbdoc'); }} />}
+        {page && knowledgeOn && view === '@kbdoc' && kbDoc && <KnowledgeDocument key={`${kbDoc.id}|${kbDoc.where ?? ''}|${JSON.stringify(kbDoc.locator ?? null)}`} api={api} documentId={kbDoc.id} where={kbDoc.where} locator={kbDoc.locator} notify={notify} onBack={() => setView(kbDoc.back)} />}
+        {page && memoryOn && view === '@memory' && <MemoryView api={api} confirm={ui.confirm} notify={notify} />}
+        {page && connectionsOn && view === '@connections' && <ConnectionsView api={api} confirm={ui.confirm} notify={notify} focus={connFocus} />}
+        {page && view === '@admin' && me?.roles.includes('ws-admin') && <Admin api={api} workspaces={workspaces} current={ws} notify={notify} onWorkspaces={() => api.workspaces().then(setWorkspaces).catch(() => {})} />}
+        {!oauth && (consent || (schedulesOn && view === '@schedules')) && <Schedules api={api} ws={ws} apps={apps} ready={ready} confirm={ui.confirm} notify={notify} focus={schedFocus} onOpenThread={canChat ? showThread : undefined} returned={consent} onReturned={onReturned} />}
         </div>
-        {!oauth && ws && (view === '@chat' || (view === '@kbdoc' && kbDoc?.back === '@chat')) && <div hidden={view !== '@chat'}><Conversations api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} open={openThread} onOpenConnection={connectionsOn ? (id) => { setConnFocus(id); setView('@connections'); } : undefined} knowledge={knowledgeActions} /></div>}
-        {!oauth && ws && current && <AppFrame api={api} ws={ws} app={current} ui={ui} contextVersion={0} />}
+        {page && ws && (view === '@chat' || (view === '@kbdoc' && kbDoc?.back === '@chat')) && <div hidden={view !== '@chat'}><Conversations api={api} ws={ws} apps={apps} confirm={ui.confirm} notify={notify} open={openThread} onOpenConnection={connectionsOn ? (id) => { setConnFocus(id); setView('@connections'); } : undefined} knowledge={knowledgeActions} /></div>}
+        {page && ws && current && <AppFrame api={api} ws={ws} app={current} ui={ui} contextVersion={0} />}
       </main>
       <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={`toast ${lookup(LEVEL_CLASS, t.level)}`}>{t.message}</div>)}</div>
     </div>

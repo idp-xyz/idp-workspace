@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 const read = (p: string): string => { try { return readFileSync(new URL(p, import.meta.url), 'utf8'); } catch { return ''; } };
 const main = read('../src/styles.css');
 const own = read('../src/surface/render/surface.css');
+const schedules = read('../src/schedules.css'); // loaded with its page, D133
 
 interface Rule { selector: string; decls: [string, string][] }
 /** the innermost rules, comments, at-rules and keyframe steps aside */
@@ -117,7 +118,7 @@ describe('contrast of the card that asks (D106, D126)', () => {
 describe('contrast of the shell and its pages', () => {
   const part = /the base components \(D64\)([\s\S]*)the end of the pages/.exec(main)?.[1] ?? '';
   // the side panel stands with the conversation's rules. The conversation's own controls are left out: they keep what D50 to D63 gave them
-  const all = [...rules(`{}${part}`), ...rules(main).filter((r) => /\.chat-(side|list|item)|\.tool-(head|state\.running)|a\.button/.test(r.selector))].filter((r) => !/^:where\(\.(transcript, \.)?composer\)/.test(r.selector));
+  const all = [...rules(`{}${part}`), ...rules(schedules), ...rules(main).filter((r) => /\.chat-(side|list|item)|\.tool-(head|state\.running)|a\.button/.test(r.selector))].filter((r) => !/^:where\(\.(transcript, \.)?composer\)/.test(r.selector));
   const top = (r: Rule) => /^(\.shell > )?header\b|^\.(brand|who)\b/.test(r.selector); // white on the dark bar
   const vars = Object.fromEntries(rules(main).filter((r) => r.selector === 'body').flatMap((r) => r.decls).filter(([k]) => k.startsWith('--')));
   const darkVars = Object.fromEntries(rules(main).filter((r) => r.selector === ':root[data-theme="dark"] body').flatMap((r) => r.decls));
