@@ -96,7 +96,8 @@ IDP_WORKSPACE_GRANT_REVOKE_URL: "https://idp.example.com/realms/idp/protocol/ope
 
 - **Replacing the key** takes two rollouts, because both keys open and only `IDP_WORKSPACE_GRANT_KEY` seals. First: `IDP_WORKSPACE_GRANT_KEY` stays the old one,
   the new one goes into `IDP_WORKSPACE_GRANT_KEY_PREVIOUS`. Then, when every replica has both, the two change places. A consent is sealed with the new key at its
-  next refresh, within 7 days; after that, and with `idp_workspace_schedule_grants{state="revoking"}` at 0, the old one can go.
+  next refresh, within 7 days; after that, and when nothing waits to be revoked (`SELECT count(*) FROM schedule_members WHERE revoke <> '[]'` is 0), the old
+  one can go.
 - **Turning it off** stops the starts at once, and it is what to do in an incident. Runs that go on end when their credential does (about 10 minutes); what became
   of them is written down when it is on again. Leave the grant settings in place: with them the erasure of a member can still take their consent back, and without
   them such an erasure fails and says so. Consents that members stop are taken back only while it is on.

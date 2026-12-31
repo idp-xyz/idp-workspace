@@ -290,8 +290,9 @@ func (s *Store) underRefresh(ctx context.Context, tenant, q string, args ...any)
 	return wrote, err
 }
 
-// RefuseGrant writes that the identity provider takes the grant no more, under the mark of the refresh it said so to: what is sealed goes, the member's
-// schedules pause, and they are told.
+// RefuseGrant writes that the identity provider takes the grant no more, under the mark of the refresh it said so to: the member's schedules pause, and they
+// are told. A refusal is not an end: a provider that refuses because the account is disabled or the role is gone has the grant still, and takes it again when
+// that is put right. So what is sealed waits to be revoked, as if the member had stopped it.
 func (s *Store) RefuseGrant(ctx context.Context, tenant, subject, mark string) error {
 	return s.InTenant(ctx, tenant, func(tx pgx.Tx) error {
 		g, err := s.lockMember(ctx, tx, tenant, subject)
@@ -299,8 +300,8 @@ func (s *Store) RefuseGrant(ctx context.Context, tenant, subject, mark string) e
 			return err
 		}
 		now := s.now()
-		tag, err := tx.Exec(ctx, `UPDATE schedule_members SET state = 'refused', refused_code = 'refused', sealed_token = NULL, sid = NULL, refresh_lease = NULL, refresh_until = NULL, updated_at = $3
-			WHERE subject = $1 AND refresh_lease = $2 AND state = 'active'`, subject, mark, now)
+		tag, err := tx.Exec(ctx, `UPDATE schedule_members SET state = 'refused', refused_code = 'refused', sealed_token = NULL, sid = NULL, refresh_lease = NULL, refresh_until = NULL, revoke = $4, revoke_attempts = 0, revoke_after = $3, updated_at = $3
+			WHERE subject = $1 AND refresh_lease = $2 AND state = 'active'`, subject, mark, now, revocations(append(g.Revoke, Revocation{SID: g.SID, Sealed: g.Sealed})))
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

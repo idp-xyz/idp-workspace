@@ -214,6 +214,26 @@ func TestAnErasureThatCannotRevoke(t *testing.T) {
 	}
 }
 
+// A grant that the identity provider refused, because the account was disabled, is there again when it is enabled: the erasure waits until it was revoked.
+func TestTheErasureOfAMemberWhoseGrantWasRefused(t *testing.T) {
+	s := newSchedules(t)
+	er := s.eraser()
+	s.consent("bob", "s1")
+	s.idp.Put(scheduletest.User{Name: "bob", Sub: "sub-of-bob", Tenant: s.tenantA, Disabled: true})
+	if _, err := s.g.Token(context.Background(), s.tenantA, "bob"); err == nil || s.state("bob") != workspace.GrantRefused {
+		t.Fatalf("a disabled account: %v, %s", err, s.state("bob"))
+	}
+	s.idp.Set(func(k *scheduletest.Knobs) { k.RevokeStatus = 503 })
+	id := approve(t, er, s.tenantA, "bob")
+	if status, dom := purgeOnce(t, er, s.tenantA, id); status == "verified" || dom.Status != "failed" {
+		t.Errorf("while the provider takes nothing back: %s %+v", status, dom)
+	}
+	s.idp.Set(func(k *scheduletest.Knobs) { k.RevokeStatus = 0 })
+	if status, dom := purgeOnce(t, er, s.tenantA, id); status != "verified" || s.idp.Alive("bob") != 0 {
+		t.Errorf("in the end: %s %+v, %d sessions alive", status, dom, s.idp.Alive("bob"))
+	}
+}
+
 // The roles stay apart (H6): the eraser reads and deletes what a subject has, and makes nothing; no role sees another tenant's rows.
 func TestTheRolesOfTheScheduleTables(t *testing.T) {
 	s := newSchedules(t)

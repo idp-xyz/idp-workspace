@@ -512,6 +512,25 @@ func TestAGrantThatIsRefusedAndOneThatCannotBeAsked(t *testing.T) {
 			if after, _, _ := g.idp.Counts(); after != n {
 				t.Error("a refused grant is asked for again")
 			}
+			// the provider may have it still, and take it again once the account is enabled or the role is given back (measured): it is revoked, however long
+			// that takes, and a new consent is a new grant
+			g.idp.Set(func(k *scheduletest.Knobs) { k.RevokeStatus = 503 })
+			g.maintain()
+			if got := g.asOwner(`SELECT state || jsonb_array_length(revoke) FROM schedule_members WHERE subject = 'bob'`); got != "refused1" {
+				t.Errorf("while the provider takes nothing back: %s", got)
+			}
+			g.idp.Set(func(k *scheduletest.Knobs) { k.RevokeStatus, k.RefreshAs = 0, "" })
+			g.clock.Add(time.Hour)
+			g.maintain()
+			if got := g.asOwner(`SELECT state || jsonb_array_length(revoke) FROM schedule_members WHERE subject = 'bob'`); got != "refused0" || g.idp.Alive("bob") != 0 {
+				t.Errorf("afterwards: %s, %d sessions alive", got, g.idp.Alive("bob"))
+			}
+			g.idp.Put(scheduletest.User{Name: "bob", Sub: "sub-of-bob", Tenant: g.tenantA, Roles: []string{authorization.RoleMember}})
+			g.consent("bob", "sid-1")
+			g.maintain()
+			if _, err := g.g.Token(context.Background(), g.tenantA, "bob"); err != nil {
+				t.Errorf("a new consent: %v", err)
+			}
 		})
 	}
 }
