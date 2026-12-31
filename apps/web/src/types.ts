@@ -3,7 +3,7 @@
 export interface Entity { type: string; id: string }
 export interface Workspace { workspaceId: string; name: string; displayName: string }
 export interface Target { kind: 'host.run' | 'eer.decision' | 'webhook'; agent?: string; decision?: 'approve' | 'reject'; url?: string }
-export interface ActionContract { name: string; title: string; description?: string; input: Record<string, unknown>; target: Target; roles?: string[]; confirm?: boolean }
+export interface ActionContract { name: string; title: string; description?: string; input: Record<string, unknown>; target: Target; roles?: string[]; confirm?: boolean; /** a member may have it run at set times without being there (D132) */ schedulable?: boolean }
 export interface Manifest { name: string; version: string; title: string; description?: string; publisher: string; entry?: { url: string }; capabilities: string[]; actions: ActionContract[] }
 export interface InstalledApp { installation: { installationId: string; app: string; version: string }; manifest: Manifest; digest: string; origin?: string }
 export interface ItemAction { app: string; action: string; label?: string; input?: Record<string, unknown> }
@@ -28,7 +28,7 @@ export interface InboxItem {
 export interface WorkContext { workspaceId: string; subject: string; entities: Entity[]; app?: string; thread?: string; itemId?: string; version: number }
 export interface Invocation { invocationId: string; app: string; action: string; target?: Target; status: 'succeeded' | 'failed'; result?: Record<string, unknown>; error?: { code: string; message: string } }
 
-export interface Me { subject: string; tenant: string; roles: string[]; memory?: boolean; knowledge?: boolean; connections?: boolean }
+export interface Me { subject: string; tenant: string; roles: string[]; memory?: boolean; knowledge?: boolean; connections?: boolean; schedules?: boolean }
 export interface Member { subject: string; roles: string[]; addedBy: string; addedAt: string }
 export interface Release { name: string; version: string; digest: string; status: 'published' | 'revoked'; manifest: Manifest; publishedBy: string; publishedAt: string; revocation?: { by: string; at: string; reason: string } }
 export interface InstallationRow { installationId: string; app: string; version: string; config: Record<string, unknown>; revision: number; releaseStatus: 'published' | 'revoked' }
@@ -45,6 +45,28 @@ export type ConnectionStatus = 'not_required' | 'not_connected' | 'connected' | 
 export interface ConnectionAccount { status: ConnectionStatus; reason?: string; scope?: string }
 export interface Connection { id: string; title: string; status: ConnectionStatus; reason?: string; scope?: string; reviewer?: ConnectionAccount }
 export interface ConnectionResult { connection: string; status: 'connected'; returnPath: string; reviewer?: boolean }
+
+// Scheduled tasks (ADR-0001 D129 to D132; contract idp.telos.workspace 1.11.0). Names and inputs are the member's own words, codes the service's: all of it is text to the page.
+/** when a task is due: on days of the week (1 is Monday) or on one day of every month, at one to four times of the day, in a time zone */
+export interface ScheduleRule { days?: number[]; monthDay?: number | 'last'; at: string[]; tz: string }
+export interface ScheduleFiring {
+  firingId: string; scheduleId: string; dueAt: string; origin: 'time' | 'manual'; status: 'due' | 'starting' | 'running' | 'done' | 'skipped' | 'failed'; code?: string;
+  /** once the run was started: every firing is a conversation of its own */
+  runId?: string; threadId?: string; startedAt?: string; endedAt?: string;
+}
+export interface Schedule {
+  scheduleId: string; workspaceId: string; app: string; action: string; name: string; input: Record<string, unknown>; rule: ScheduleRule;
+  status: 'active' | 'paused'; /** absent when the member paused it */ pausedCode?: string; nextDue?: string; failures: number; version: number; createdAt: string; updatedAt: string; last?: ScheduleFiring;
+}
+/** the member's consent to tasks that run while they are away: its state, never the grant itself */
+export interface ScheduleGrant { state: 'none' | 'active' | 'refused' | 'revoking'; grantedAt?: string; expiresAt?: string; /** an administrator has stopped the member's tasks */ held: boolean }
+/** what an administrator reads: who, the states, the times and the counts */
+export interface ScheduleMember { subject: string; grant: ScheduleGrant['state']; held: boolean; active: number; started: number }
+export interface ScheduleOverview {
+  scheduleId: string; workspaceId: string; subject: string; app: string; action: string; status: Schedule['status']; pausedCode?: string;
+  nextDue?: string; lastDue?: string; lastStatus?: ScheduleFiring['status']; failures: number; started: number; createdAt: string;
+}
+export interface ScheduleAdminView { members: ScheduleMember[]; schedules: ScheduleOverview[] }
 
 // The knowledge pages (ADR-0001 D35; agreement docs/adr/kb5-api.md). The documents, reports and imports are idp-cmi's objects, passed through
 // by the Workspace; every field is untrusted text to the page.

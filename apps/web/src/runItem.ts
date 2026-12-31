@@ -9,6 +9,7 @@ import type { InboxItem } from './types.ts';
 const runStates: [string, string, string][] = [
   [' — running', '运行中', 'running'], [' — awaiting confirmation', '等待确认', 'awaiting'], [' — waiting for input', '等待输入', 'awaiting'],
   [' — finished', '已完成', 'done'], [' — failed', '失败', 'failed'], [' — result unavailable', '结果不可用', 'failed'],
+  [' — not run', '没有运行', 'warn'], [' — paused', '已暂停', 'warn'], // a scheduled task's (internal/workspace/schedules.go, D131)
 ];
 const FILES = 'Files delivered: ';
 const STARTED = /^The agent run \S+ has started\.$/;
